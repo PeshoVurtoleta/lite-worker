@@ -77,13 +77,29 @@ names that package as the home of a SAB SPSC ring).
 ## M-03 -- SPSC lane layout + typing (M-D5a)
 
 - **Ring.** Lamport ring, positions only, no `seq` array. Empty is
-  `tail === head`; FULL is `((tail - head) | 0) === CAP`. Every position
-  compare is `(a - b) | 0` against 0, never `a < b` (wrap at 2^31). CAP is a
-  power of two below 2^31.
-- **Header (Int32 words).** Word 0: HEAD, with the consumer's ARMED flag in
-  the same line (consumer-only writes; M3 picks the word). Word 32: TAIL
-  (producer-only line). Word 64 and up: a cold line with GEN, STATE, CAP, W,
-  TYPE (0 = i32, 1 = f64), written at construction and retirement only.
+  `tail === head`. Every position compare is a wrapped difference, never
+  `a < b` (wrap at 2^31). CAP is a power of two below 2^31. FULL, as built in
+  B3-L (2026-12-13; it was `((tail - head) | 0) === CAP`): `push` first
+  tests `(TAIL - copy) >>> 0 >= CAP`, where copy is the producer's last
+  stored HEAD (word 34, below). Only then does it re-read HEAD and test
+  `d = (TAIL - HEAD) >>> 0` again. `d === CAP` is FULL (1); `d > CAP` means
+  HEAD or TAIL is corrupt, so `push` writes nothing, retires the lane and
+  returns RETIRED (4); `d < CAP` stores HEAD in the copy and goes on. The
+  unsigned distance puts a negative or too-large difference above CAP, so one
+  compare covers [0, CAP]. The consumer's `drain` checks the same range with
+  `(TAIL - HEAD) | 0`.
+- **Header (Int32 words).** Word 0: HEAD (consumer-only writes). Word 32:
+  TAIL (producer line; only the producer writes it). Word 33: FBN
+  (fallback count, A4 / 0003). Word 34: the producer's copy of HEAD (B3-L; a
+  producer-only slot, never read by the consumer, zero in a fresh SAB). Word
+  64 and up: a cold line with GEN, STATE, CAP, W, TYPE (0 = i32, 1 = f64),
+  SLOTS, SLOT_BYTES. ARMED is word 72 of the cold line (B3-L; it was word 1,
+  in HEAD's line). The cold line is NOT write-once: the waiting consumer writes
+  ARMED each time it arms and clears it, and STATE goes to 1 on
+  retirement by either side (the producer's `retire`, or the consumer's
+  fail-closed kill). GEN is written at construction only. The B3-L build ships
+  no ARMED writer yet (the waiter is B5); the wake-up cost was measured with
+  a synthetic waiter.
 - **Payload** starts at byte 384 (128- and 8-aligned). Lanes that share one
   SAB use a stride rounded up to 128 B.
 - **Why 128 B.** Hot words 128 B apart sit in different 128 B lines and in
@@ -102,15 +118,21 @@ names that package as the home of a SAB SPSC ring).
   LAYOUT comment (`Worker.js:213-217`). Lane L5 (M-12) drives it directly, so
   changing it is a breaking change.
 - **Zero-box.** HEAD and TAIL stay in Int32Array slots, never cached in JS
-  fields (`RESEARCH.md` 4.6). Callbacks receive `(array, offset)`, never a
-  computed double.
+  fields (`RESEARCH.md` 4.6); the producer's HEAD copy (word 34) is an
+  Int32Array slot too, not a closure variable (B3-L). `full` takes a boolean,
+  not the distance. Callbacks receive `(array, offset)`, never a computed
+  double.
 
 ## M-04 -- FULL is a returned result
 
 `push` reports four distinct outcomes besides success: lane FULL, slab
 exhausted, slot too small, lane RETIRED. None throws on the hot path, none is
 a silent drop or an unbounded buffer, none is `null`. A producer that sees
-RETIRED stops (fails closed). M3 picks the encoding.
+RETIRED stops (fails closed). M3 picks the encoding. RETIRED comes from
+the producer's own `dispose()` and (B3-L, 2026-12-13) from a corrupt distance
+found on the FULL re-read: `push` then writes nothing, retires the lane and
+returns 4. `push` does not read STATE, so a consumer that killed the lane does
+not by itself make it return RETIRED.
 
 Sizing: `CAP >= peak rate / drain rate x safety`. `RESEARCH.md` 4.2's ~61 k
 msgs/s ceiling (CAP 1024 drained once per frame at 60 Hz) is nominal
@@ -163,12 +185,17 @@ with the last-seen value; otherwise the caller drives `drain()` once per
 frame. waitAsync's expected-value check makes the wake race-free only in this
 order: the consumer stores ARMED (`Atomics.store`) BEFORE it calls
 waitAsync, and the producer loads ARMED (`Atomics.load`) AFTER its TAIL
-store, never reusing the value it read with HEAD for the FULL check (that
-read precedes the TAIL store and can lose the wake for a burst's last
-record). With sequentially consistent Atomics, either the waiter's check
-sees the new TAIL or the producer sees ARMED and notifies. ARMED only lets
-the producer skip `Atomics.notify`; the re-load hits a line the producer
-already reads for FULL. An option forces the per-frame path so both paths are gated.
+store, never using a value loaded before it (a read before the TAIL store
+can lose the wake for a burst's last record). With sequentially consistent
+Atomics, either the waiter's check sees the new TAIL or the producer sees
+ARMED and notifies. ARMED only lets the producer skip `Atomics.notify`.
+Since B3-L (2026-12-13) ARMED is no longer in HEAD's line. As before, `push`
+loads it once per record, after the TAIL store: `Atomics.load(i32, 72)`. It
+reads a line of its own (the cold line, word 72) that only the waiting
+consumer writes while the lane runs; STATE shares that line and changes once,
+on retirement, and GEN never changes after construction. The producer reads
+HEAD's line only on the cold FULL re-read. An option forces the per-frame path
+so both paths are gated.
 
 **A worker** never blocks in `Atomics.wait`. A blocked worker stops its event
 loop: `post` / `call` replies, `lw:fc:*`, `lw:canvas*`, pool `lwp:ctl`, and the
@@ -221,6 +248,9 @@ reused.
 - A dead or terminated side's lanes and slab are retired. The next generation
   gets a fresh SAB on the cold path, like the pool's fresh per-start buffers
   (`WorkerPool.js:600-603` in `_start`, `:595-631`).
+- A producer also retires its own lane when the FULL re-read finds HEAD or
+  TAIL corrupt (B3-L, 2026-12-13): STATE goes to 1, the id and the three
+  listeners are freed, and `push` returns RETIRED (4); the SAB is not reused.
 - Late old-generation writes land in memory nobody reads; old-gen-tagged
   messages are ignored (the pool's gen guards, `WorkerPool.js:634`, `:649`).
 - Before retiring, the consumer drains every published record. Publish (the
@@ -400,3 +430,58 @@ design is decisions/0003.
   (c) 2010-2011 Dmitry Vyukov, with the FreeBSD-style "views and conclusions"
   sentence. It matches the libcds / spdlog mirror text in `RESEARCH.md`. The
   remaining M3 gate is the maintainer's explicit approval only.
+
+## Amendment B3-L (2026-12-13)
+
+B3-L changes `push`'s FULL check and moves ARMED. It does not change the
+public surface, the push codes, the stride or the payload offset. The accepted
+text above is edited only where it became false (M-03, M-04, M-07, M-09);
+each edit is marked B3-L. The maintainer ruled Q1-Q4 on 2026-12-12 (L1-plan).
+
+- **B3-L-Q1. ARMED sits in the cold line, word 72.** Reason: with
+  ARMED in HEAD's line, the ARMED load after each TAIL store pulled the
+  consumer's line on every record, even with HEAD cached; with ARMED
+  elsewhere, push touches HEAD only on the cold re-read, and no size,
+  offset or header view moves. Lost: (b) ARMED in a line of its own (96,
+  payload at byte 512, 128-word header views): same speed within noise in L0,
+  and it moves every size and the test strides.
+- **B3-L-Q2. The producer keeps a copy of HEAD at word 34.** Reason: the
+  copy needs no second array and tests can see and seed it. Lost: (b) a
+  private `Int32Array(1)`; (c) a closure variable, which buys nothing in L0
+  and risks a boxed double on every write (zero-box law).
+- **B3-L-Q3. The re-check is guarded; out of range retires the lane.**
+  Reason: against the copy, a bare `=== cap` overwrites an unread record when
+  the copy lags by more than CAP (L0, a lane seeded at 2^31 - 4); against HEAD
+  it does so when a position is corrupt (test B3-L A4). `drain` already fails
+  closed on the same range. Lost: (b)
+  guarded, refuse only: returns FULL forever, which looks like a slow
+  consumer; (c) bare `=== cap`. Limit: `push` checks HEAD only when
+  it re-reads it, at most CAP pushes after HEAD goes wrong; until then nothing
+  unread is overwritten, because the copy is an older true HEAD. If HEAD is
+  outside [TAIL - CAP, TAIL] at that re-read, the lane retires. If it is
+  inside, it is not noticed, even if it was outside when it went wrong (TAIL
+  can catch up with a HEAD that is ahead). A wrong TAIL that still shows room
+  is not noticed either. In both cases unread records can be overwritten.
+- **B3-L-Q4. The sleeping consumer was probed before the code.** Reason: L0
+  saturated the producer, so a consumer that mostly sleeps was unmeasured.
+  Lost: (b) measure before the commit only; (c) a stated limit, measured
+  later (no limit is accepted from prose).
+- **Measured (REPORTED, one run, K = 9, node v26.8.2, Apple M4 Pro,
+  2026-12-12, host quiet at the start).** L0 timed candidate
+  bodies, none of them the one that landed: ns per record, median ratio to
+  the old build .40 to .72 over the six non-closure variants in the six spin
+  cells; four of the six (bare `=== cap`) fail the seeded-wrap check
+  (`.handoff/b3l/l0/RESULT.md`). Q4 timed the body that landed (`spec`), new /
+  old build: spin, ns per record, .49 (M>W) and .52 (W>M); push() median in
+  the five valid sleeping cells (paced M>W, paced200 M>W and W>M, first
+  record of a burst M>W and W>M) 1.00 in four and .92 in one (burst first,
+  W>M); the worst round is 1.18 (paced200 M>W, spread [1.00, 1.18])
+  (`.handoff/b3l/q4/RESULT.md`; the clock ticks 41.67 ns, about 10% of a
+  push). Limits: a synthetic waiter, the i32 lane with W 4 only in Q4, paced
+  worker -> main at 50 us is not valid (80.8% of records followed a sleep, 70.4%
+  at the worst), no browser. These numbers gate nothing.
+- **Anchors** (0003 "M3 decisions"): A_FULL, A_WRAP, A_ARMED change text, and
+  A_CACHE is new. C3c (0003) is the control for the cached check.
+- **A3 unchanged.** C10 still means a producer that uses an ARMED value read
+  before the TAIL store. Only the old reading, "reuses the value read with
+  HEAD", is gone, because ARMED is no longer in HEAD's line.

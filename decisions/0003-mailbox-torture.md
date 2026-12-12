@@ -50,10 +50,11 @@ needs it is blocked and M3 must say so.
   function, like `__makeFrameChannel` (`Worker.js:533`), with stable SPLICE
   anchors so a mutant can be cut from the shipped body.
 - **D2.** The ARMED word is documented (M3's pick; the review nit was header
-  word 1; decided, see "M3 decisions"). C10-s and the layout conformance
-  step depend on it. The 128 B inter-lane stride (a 128 B GAP between hot
-  words, not just rounding) is documented; L2 (lanes sharing one SAB) and
-  conformance depend on it.
+  word 1; decided, see "M3 decisions"; moved to word 72 of the cold line by
+  B3-L, 2026-12-13, with the producer's HEAD copy at word 34). C10-s and the
+  layout conformance step depend on it. The 128 B inter-lane stride (a 128 B
+  GAP between hot words, not just rounding) is documented; L2 (lanes sharing
+  one SAB) and conformance depend on it.
 - **D3.** The slab bitmap layout is documented (C6-s, `slabRestOk`).
 - **D4.** `Atomics.waitAsync` is looked up at construction or later, never at
   module load, so L10's arm counter can wrap it.
@@ -71,7 +72,8 @@ needs it is blocked and M3 must say so.
   1050-line file.
 - `test/torture/mb-layout.mjs`: the ONLY test-side copy of the M-03 layout
   (HEAD at word 0, TAIL at word 32, cold line at word 64 and up, payload at
-  byte 384, plus the slab and ARMED words). A conformance step checks it
+  byte 384, plus the slab and ARMED words; B3-L adds the HEAD copy, word 34,
+  and ARMED is word 72). A conformance step checks it
   against a live lane (T8 precedent, `torture.mjs:935`), so a layout change
   fails one place.
 - `test/torture/mb-entry.mjs`: the worker entry, modes `run`, `inject`,
@@ -216,7 +218,8 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C1-r | real threads | 2 writer workers on one lane, tight loop | `oracleOk` dup / missing | after G4 |
 | C2-s | MODEL | slot pre-filled with a sentinel; writer stores TAIL, the real `drain()` runs, then the writer writes the payload | sentinel delivered (stamp / sentinel mismatch) | DETERMINISTIC |
 | C2-r | SPLICE | TAIL store moved before the write, 1 worker | stamp / sentinel mismatch | after G4 |
-| C3 | SPLICE | `(a-b)\|0` replaced by `<`, run in L3 | `oracleOk` (wrap) | DETERMINISTIC |
+| C3 | SPLICE | `(a-b)\|0` replaced by `<`, run on L3's schedule, single thread (B3-L, 2026-12-13: the push compares are `>>> 0` on A_CACHE and A_WRAP; the `<` mutant is cut from A_WRAP, the HEAD re-read; A_CACHE has C3c) | `oracleOk` (wrap) | DETERMINISTIC |
+| C3c | SPLICE (B3-L, 2026-12-13) | A_CACHE made `if (((t - i32[34]) \| 0) === cap) {`: the HEAD re-read happens only when the copy is exactly CAP behind, so a copy that lags by more (word 34 = 0 beside a TAIL near 2^31) never reloads and an unread record is overwritten | `oracleOk` | DETERMINISTIC |
 | C4 | SPLICE | the FULL return removed | `fullAcctOk` | DETERMINISTIC |
 | C5-s | MODEL (M5) | racy MPMC claim interleaving | `oracleOk` (exactly-once results) | DETERMINISTIC |
 | C5-r | SPLICE (M5) | load + store claim in L6, 4 x 4 | `oracleOk` dup / missing | after G4 |
@@ -226,11 +229,12 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, `torture.mjs:745-770` | mode === "transfer" | DETERMINISTIC |
 | C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per message (T9 T6-control shape, `torture.mjs:645-659`) must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
 | C10-s | MODEL | writer reads ARMED before the real consumer arms, stores TAIL and skips notify; the stranded probe returns 1. Positive half: re-load after the TAIL store; probe returns 0 | `wakeOk` | DETERMINISTIC |
-| C10-r | SPLICE | producer reuses the ARMED value from its FULL read; bursts of 1000, gated by an ack counter in the SAB | rescued wake: delivered < M at the 2 s deadline, === M after a rescue notify | after G4 |
+| C10-r | SPLICE | producer loads ARMED before the TAIL store and reuses it (B3-L, 2026-12-13: ARMED is no longer in the line the FULL read loads, so the splice moves the ARMED load above A_PUBLISH; it was "reuses the ARMED value from its FULL read"); bursts of 1000, gated by an ack counter in the SAB | rescued wake: delivered < M at the 2 s deadline, === M after a rescue notify | after G4 |
 | C11 | MODEL | the trace M-08 used to allow (CAP accepted, then FULL forever, no nak) | `handshakeOk` | DETERMINISTIC |
 
-C1..C11 give 16 rows; C1, C2, C5, C6 and C10 each have -s and -r twins.
-C3, C4, C7, C8, C9, C11 have no real-thread twin.
+C1..C11 plus C3c give 17 rows (16 before B3-L, 2026-12-13); C1, C2, C5, C6
+and C10 each have -s and -r twins. C3, C3c, C4, C7, C8, C9, C11 have no
+real-thread twin.
 
 C5-r and C6-r are L6's contention witnesses (`RESEARCH.md` 4.4): a scripted
 twin cannot replace them. Precedent, not a firing rate: `RESEARCH.md` 7.2's
@@ -335,9 +339,12 @@ proposed; none is code yet.
   line (`Worker.js:535-536`). SPLICE anchors are literal statements that
   each occur exactly once in `_source`: A_PUBLISH (the TAIL store), A_FULL,
   A_WRAP (`((t - h) | 0)`), A_ARMED (re-load + notify), A_CLAIM (the slab
-  CAS). B1 records the exact text of each.
-- **D2 / Q8 (Int32 words).** Consumer line: HEAD 0, ARMED 1. Producer line:
-  TAIL 32, FBN 33. Cold line from 64: GEN 64, STATE 65, CAP 66, W 67,
+  CAS). B1 records the exact text of each. (B3-L, 2026-12-13: A_FULL, A_WRAP
+  and A_ARMED changed text and A_CACHE was added; see the B1 note.)
+- **D2 / Q8 (Int32 words).** Consumer line: HEAD 0, ARMED 1 (superseded
+  2026-12-13, B3-L: ARMED is word 72 of the cold line). Producer line:
+  TAIL 32, FBN 33 (B3-L adds 34, the producer's copy of HEAD). Cold line
+  from 64: GEN 64, STATE 65, CAP 66, W 67,
   TYPE 68, SLOTS 69, SLOT_BYTES 70. Payload starts at byte 384. Lane stride
   = 384 + roundUp128(CAP * W * elt) + a 128 B trailing GAP. The stride
   grows by the slab region of D3 when SLOTS > 0; B1 fixes the exact formula.
@@ -400,6 +407,15 @@ proposed; none is code yet.
   - A_FULL `if (((t - h) | 0) === cap) return 1;`
   - A_WRAP `((t - h) | 0)` (it occurs only inside A_FULL)
   - A_ARMED `if (Atomics.load(i32, 1) !== 0) Atomics.notify(i32, 32, 1);`
+  - Superseded 2026-12-13 (B3-L), each exactly once in `Worker.js` and in a
+    built `_source`:
+    - A_FULL `if (d >= cap) return full(d === cap);`
+    - A_WRAP `(t - h) >>> 0`
+    - A_CACHE `if (((t - i32[34]) >>> 0) >= cap) {` (new)
+    - A_ARMED `if (Atomics.load(i32, 72) !== 0) Atomics.notify(i32, 32, 1);`
+    - A_PUBLISH is unchanged. A_WRAP no longer occurs only inside A_FULL: it
+      is the distance on the re-read line, and the A_CACHE text is a
+      different string.
   - A_CLAIM (the slab CAS) is recorded by B5, which builds the slab.
 - **Round 2 (2026-10-20).** Maintainer picks: `options.id` is an integer
   in [0, 2^30 - 1], with one registry Set per role keyed by id (this
@@ -491,7 +507,11 @@ proposed; none is code yet.
 Deltas to decisions/0002 M-03 (explicit, not silent):
 
 - ARMED is word 1, in the consumer line with HEAD (M-03 left the word to
-  M3).
+  M3). Superseded 2026-12-13 (B3-L): ARMED is word 72, in the cold line,
+  and the cold line now has a consumer writer (decisions/0002 M-03).
+- Word 34 (B3-L, 2026-12-13) is the producer's copy of HEAD, in the
+  producer line. FULL is now `(TAIL - copy) >>> 0 >= CAP`, then a HEAD
+  re-read, `d === CAP` FULL, `d > CAP` retire and return 4 (M-03, M-04).
 - FBN is word 33, in the producer line with TAIL (new; M-03 lists only
   TAIL). The producer writes it, so the line stays producer-only.
 - The cold line gains SLOTS (69) and SLOT_BYTES (70) after TYPE.

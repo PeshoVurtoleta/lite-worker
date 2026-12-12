@@ -27,7 +27,7 @@ function tap(t) {
   return log;
 }
 
-const HEAD = 0, ARMED = 1, TAIL = 32, FBN = 33, GEN = 64, STATE = 65,
+const HEAD = 0, TAIL = 32, FBN = 33, HEADC = 34, GEN = 64, STATE = 65, ARMED = 72,
   CAPW = 66, WW = 67, TYPEW = 68, SLOTS = 69, SLOT_BYTES = 70;
 const r128 = (n) => (n + 127) & ~127;
 
@@ -398,7 +398,7 @@ test("push order: copy before TAIL store; ARMED loaded after it", () => {
   b.post("lw:mb:ack", { id: 0, gen: 1, delivered: 0, attached: true });   // B3a: switch to the SAB path
   assert.equal(p.attached, true);
   const i32 = new Int32Array(sab), orig = Atomics.notify; let tailSeen = -1, calls = 0;
-  const src = { get 0() { tailSeen = Atomics.load(i32, 32); Atomics.store(i32, 1, 1); return 7; } };
+  const src = { get 0() { tailSeen = Atomics.load(i32, 32); Atomics.store(i32, ARMED, 1); return 7; } };
   Atomics.notify = function () { calls++; return 0; };
   try { assert.equal(p.push(src, 0), 0); } finally { Atomics.notify = orig; }
   assert.equal(tailSeen, 0, "TAIL still unpublished during the copy");
@@ -1640,4 +1640,240 @@ test("B3a G7b control: killNoRingNull (kill() keeps ring) -> the ring stays aliv
 test("B3a A7j control: gateNoAcked (drain gate ignores acked) -> A7j FAILS", T, async () => {
   const mb = await mutant(["fbTail !== fbHead || acked !== fbHead", "fbTail !== fbHead"]);
   assert.throws(() => a7j(mb), /the delivered count was posted/);
+});
+
+// ===========================================================================
+// B3-L: cached HEAD in word 34, ARMED in word 72, FULL check with retire.
+// Expected values come from the L1 plan ASSERTIONS (A1-A4) and hand arithmetic,
+// not from the implementation. Each gate is a function of the mailbox factory;
+// each control runs the same gate on a spliced Worker.js and asserts it FAILS.
+// ===========================================================================
+
+const BIG = 2 ** 31 - 4;   // 2147483644: the counters wrap Int32 after 4 more pushes
+const L_CACHE = "if (((t - i32[34]) >>> 0) >= cap) {";
+const L_RELOAD = "var h = Atomics.load(i32, 0), d = (t - h) >>> 0;";
+const L_FULLFN = "var full = function (ok) { if (ok) return 1; retire(false); return 4; };";
+const L_ARMED = "if (Atomics.load(i32, 72) !== 0) Atomics.notify(i32, 32, 1);";
+const L_TAIL = "Atomics.store(i32, 32, (t + 1) | 0);";
+
+// A1: CAP 8, HEAD = TAIL = 2^31 - 4, word 34 = 0 (stale cache). Nine pushes: 8 OK then FULL
+// (hand: the ring holds CAP = 8). The reload stores HEAD into word 34, so it reads 2^31 - 4.
+// drain() reads TAIL - HEAD = 8 (<= CAP, no kill) and returns the 8 values in order.
+function gA1(mb) {
+  const [a, b] = syncPair(true), recs = [];
+  let sab = null; b.on("lw:mb:sab", (m) => { sab = m.sab; });
+  const prod = mb(a, { capacity: 8, words: 1 }, { role: "producer", mode: "shared" });
+  const cons = mb(b, { capacity: 8, words: 1 }, { role: "consumer", mode: "shared", onRecord: (x, o) => { recs.push(x[o]); } });
+  const i32 = new Int32Array(sab);
+  Atomics.store(i32, HEAD, BIG); Atomics.store(i32, TAIL, BIG); Atomics.store(i32, HEADC, 0);
+  const out = [];
+  for (let i = 0; i < 9; i++) out.push(prod.push([100 + i], 0));
+  assert.deepEqual(out, [0, 0, 0, 0, 0, 0, 0, 0, 1], "A1: 8 OK then FULL");
+  assert.equal(Atomics.load(i32, HEADC), BIG, "A1: the reload stored HEAD in word 34");
+  Atomics.store(i32, HEADC, 0);
+  assert.equal(prod.push([999], 0), 1, "A1: still FULL");
+  assert.equal(Atomics.load(i32, HEADC), 0, "A1: FULL does not store word 34");
+  assert.equal(cons.drain(), 8, "A1: drain delivers 8");
+  assert.deepEqual(recs, [100, 101, 102, 103, 104, 105, 106, 107], "A1: values in order");
+}
+test("B3-L A1: stale word 34 at a wrapped seed: 8 OK + FULL, word 34 = HEAD, drain 8 in order", T, () => gA1(mailbox));
+test("B3-L A1 control: bareEq (cache check is (t - w34) | 0 === cap) -> 9 OK -> A1 FAILS", T, async () => {
+  const mb = await mutant([L_CACHE, "if (((t - i32[34]) | 0) === cap) {"]);
+  assert.throws(() => gA1(mb), /A1: 8 OK then FULL/);
+});
+
+// A2: after FULL, one record is drained (onRecord throws on the second, so HEAD moves once);
+// the next two pushes are [OK, FULL]. Word 34 is seeded with the seed so the cache is valid.
+function gA2(mb, seed) {
+  const [a, b] = syncPair(true); let sab = null, calls = 0;
+  b.on("lw:mb:sab", (m) => { sab = m.sab; });
+  const prod = mb(a, { capacity: 8, words: 1 }, { role: "producer", mode: "shared" });
+  const cons = mb(b, { capacity: 8, words: 1 }, { role: "consumer", mode: "shared",
+    onRecord() { if (++calls === 2) throw new Error("stop"); } });
+  const i32 = new Int32Array(sab);
+  Atomics.store(i32, HEAD, seed); Atomics.store(i32, TAIL, seed); Atomics.store(i32, HEADC, seed);
+  for (let i = 0; i < 8; i++) assert.equal(prod.push([i], 0), 0, "A2: fill " + i);
+  assert.equal(prod.push([8], 0), 1, "A2: FULL");
+  assert.throws(() => cons.drain(), /stop/);
+  assert.equal(Atomics.load(i32, HEAD), (seed + 1) | 0, "A2 precondition: exactly one record drained");
+  assert.deepEqual([prod.push([9], 0), prod.push([10], 0)], [0, 1], "A2: after one drain: [OK, FULL]");
+}
+test("B3-L A2: FULL then one record drained: next pushes are [OK, FULL] (seed 0 and 2^31 - 4)", T, () => {
+  gA2(mailbox, 0); gA2(mailbox, BIG);
+});
+test("B3-L A2 control: noReload (reload reads word 34, not HEAD) -> [FULL, FULL] at both seeds", T, async () => {
+  const mb = await mutant([L_RELOAD, "var h = Atomics.load(i32, 34), d = (t - h) >>> 0;"]);
+  assert.throws(() => gA2(mb, 0), /A2: after one drain/);
+  assert.throws(() => gA2(mb, BIG), /A2: after one drain/);
+});
+
+// A3: ARMED (word 72) is set inside the TAIL store: the post-store load sees it, so exactly
+// one notify at index 32. While never armed: no notify. Also checks: the notify count is 1
+// (one waiter), the event order is store -> load of ARMED -> notify, and ARMED is any
+// nonzero value (armed with -1).
+function gA3(mb) {
+  const realStore = Atomics.store, realNotify = Atomics.notify, realLoad = Atomics.load, ev = [];
+  try {
+    const lane = () => {
+      const [a, b] = syncPair(true); let sab = null;
+      b.on("lw:mb:sab", (m) => { sab = m.sab; });
+      const prod = mb(a, { capacity: 4, words: 1 }, { role: "producer", mode: "shared" });
+      mb(b, { capacity: 4, words: 1 }, { role: "consumer", mode: "shared", onRecord() {} });
+      return { prod, sab };
+    };
+    const seen = [];
+    Atomics.notify = function (ta, i, n) { seen.push([ta.buffer, i, n]); ev.push("notify"); return 0; };
+    Atomics.load = function (ta, i) { if (i === ARMED) ev.push("load"); return realLoad.call(Atomics, ta, i); };
+    const u = lane();
+    assert.equal(u.prod.push([1], 0), 0);
+    assert.equal(seen.length, 0, "A3: never armed: 0 notifies");
+    Atomics.store = function (ta, i, v) {
+      const r = realStore.call(Atomics, ta, i, v);
+      if (i === 32 && ta.buffer === s.sab) { realStore.call(Atomics, ta, ARMED, -1); ev.length = 0; ev.push("store"); }
+      return r;
+    };
+    const s = lane();
+    assert.equal(s.prod.push([2], 0), 0);
+    assert.equal(seen.length, 1, "A3: ARMED set inside the TAIL store: exactly 1 notify");
+    assert.equal(seen[0][1], 32, "A3: notify index is TAIL");
+    assert.equal(seen[0][2], 1, "A3: notify wakes 1 waiter");
+    assert.deepEqual(ev, ["store", "load", "notify"], "A3: Atomics.load of ARMED after the TAIL store");
+    assert.equal(seen[0][0], s.sab, "A3: notify is on the lane's SAB");
+  } finally { Atomics.store = realStore; Atomics.notify = realNotify; Atomics.load = realLoad; }
+}
+test("B3-L A3: ARMED set inside the TAIL store gives exactly 1 notify at index 32; never armed gives 0", T, () => gA3(mailbox));
+test("B3-L A3 control: armedEarly (ARMED loaded before the TAIL store) -> 0 notifies -> A3 FAILS", T, async () => {
+  const mb = await mutant([L_TAIL, "var ar = Atomics.load(i32, 72); " + L_TAIL], [L_ARMED, "if (ar !== 0) Atomics.notify(i32, 32, 1);"]);
+  assert.throws(() => gA3(mb), /A3: ARMED set inside the TAIL store: exactly 1 notify/);
+});
+
+// A4: CAP 4, 4 pushes, then HEAD corrupted (5: ahead of TAIL; -1: TAIL - HEAD = 5 > CAP).
+// The 5th push writes nothing, retires the lane and returns 4. off() runs once per listener (3).
+function gA4(mb, headVal, offThrows) {
+  const [a, b] = syncPair(true); let sab = null, offs = 0, thr = offThrows;
+  const on0 = a.on.bind(a);
+  a.on = (ty, fn) => { const o = on0(ty, fn); return () => { offs++; o(); if (thr) throw new Error("off boom"); }; };
+  b.on("lw:mb:sab", (m) => { sab = m.sab; });
+  const cfg = { capacity: 4, words: 1 };
+  const prod = mb(a, cfg, { role: "producer", mode: "shared" });
+  mb(b, cfg, { role: "consumer", mode: "shared", onRecord() {} });
+  const i32 = new Int32Array(sab), pay = new Int32Array(sab, 384, 4);
+  for (let i = 0; i < 4; i++) assert.equal(prod.push([11 + i], 0), 0, "A4: fill " + i);
+  const bytes = Array.from(pay);
+  Atomics.store(i32, HEAD, headVal);
+  assert.equal(prod.push([99], 0), 4, "A4: push returns RETIRED");
+  assert.deepEqual(Array.from(pay), bytes, "A4: payload bytes unchanged");
+  assert.equal(Atomics.load(i32, TAIL), 4, "A4: TAIL unchanged");
+  assert.equal(Atomics.load(i32, STATE), 1, "A4: STATE retired");
+  assert.equal(a.__lwMb.producer.size, 0, "A4: producer registry empty");
+  assert.equal(offs, 3, "A4: exactly 3 off() calls");
+  assert.equal(prod.push([98], 0), 4, "A4: second push returns RETIRED");
+  assert.doesNotThrow(() => prod.dispose());
+  assert.equal(offs, 3, "A4: dispose after retire calls no off()");
+  thr = false;
+  const next = mb(a, cfg, { role: "producer", mode: "shared" });   // the id is reusable
+  prod.dispose();
+  assert.equal(a.__lwMb.producer.size, 1, "A4: a stale dispose() does not free the new lane's id");
+  next.dispose();
+}
+// A4t: corrupt TAIL. CAP 4, 4 pushes, drain 4 (HEAD = 4), one more push reloads: word 34 = HEAD = 4.
+// Then TAIL is set to 2 or 100 and the next push must retire. Hand arithmetic, t = TAIL:
+// t = 2: (2 - 4) >>> 0 = 4294967294 >= 4, reload, d = 4294967294 != 4: retire (a signed (t - w34) | 0 = -2 is < cap and would pass).
+// t = 100: (100 - 4) = 96 >= 4 under both forms, reload, d = 96 != 4: retire.
+function gA4t(mb, tailVal) {
+  const [a, b] = syncPair(true); let sab = null;
+  b.on("lw:mb:sab", (m) => { sab = m.sab; });
+  const cfg = { capacity: 4, words: 1 };
+  const prod = mb(a, cfg, { role: "producer", mode: "shared" });
+  const cons = mb(b, cfg, { role: "consumer", mode: "shared", onRecord() {} });
+  const i32 = new Int32Array(sab), pay = new Int32Array(sab, 384, 4);
+  for (let i = 0; i < 4; i++) assert.equal(prod.push([11 + i], 0), 0, "A4t: fill " + i);
+  assert.equal(cons.drain(), 4);
+  assert.equal(prod.push([15], 0), 0);          // reload: word 34 = HEAD = 4, TAIL = 5
+  const bytes = Array.from(pay);
+  Atomics.store(i32, TAIL, tailVal);
+  assert.equal(prod.push([99], 0), 4, "A4t: push returns RETIRED");
+  assert.deepEqual(Array.from(pay), bytes, "A4t: payload bytes unchanged");
+  assert.equal(Atomics.load(i32, TAIL), tailVal, "A4t: TAIL unchanged");
+  assert.equal(Atomics.load(i32, STATE), 1, "A4t: STATE retired");
+}
+for (const tv of [2, 100]) test("B3-L A4: corrupt TAIL " + tv + " (HEAD 4, CAP 4): push retires the lane and writes nothing", T, () => gA4t(mailbox, tv));
+test("B3-L A4t control: signedCache ((t - w34) | 0 >= cap) lets TAIL 2 through (TAIL 100 does not separate it) -> A4t FAILS", T, async () => {
+  const mb = await mutant([L_CACHE, "if (((t - i32[34]) | 0) >= cap) {"]);
+  assert.throws(() => gA4t(mb, 2), /A4t: push returns RETIRED/);
+});
+
+// A4r: the reload reads HEAD with Atomics.load (one call on a FULL push); a push whose cached
+// word 34 is fresh reads HEAD zero times. CAP 4: pushes 1-4 see t - w34 = 0..3 < 4 (no reload);
+// push 5 sees t - w34 = 4 >= 4: one reload, FULL.
+function gA4r(mb) {
+  const realLoad = Atomics.load;
+  try {
+    const [a, b] = syncPair(true); let sab = null, n = 0;
+    b.on("lw:mb:sab", (m) => { sab = m.sab; });
+    const prod = mb(a, { capacity: 4, words: 1 }, { role: "producer", mode: "shared" });
+    mb(b, { capacity: 4, words: 1 }, { role: "consumer", mode: "shared", onRecord() {} });
+    Atomics.load = function (ta, i) { if (i === HEAD && ta.buffer === sab) n++; return realLoad.call(Atomics, ta, i); };
+    for (let i = 0; i < 4; i++) assert.equal(prod.push([i], 0), 0, "A4r: fill " + i);
+    assert.equal(n, 0, "A4r: a fresh cache reads HEAD 0 times");
+    assert.equal(prod.push([9], 0), 1, "A4r: FULL");
+    assert.equal(n, 1, "A4r: the reload loads HEAD with Atomics.load exactly once");
+  } finally { Atomics.load = realLoad; }
+}
+test("B3-L A4r: the reload loads HEAD once with Atomics.load; a fresh cache loads it 0 times", T, () => gA4r(mailbox));
+test("B3-L A4r control: plainHead (reload reads i32[0]) -> A4r FAILS", T, async () => {
+  const mb = await mutant([L_RELOAD, "var h = i32[0], d = (t - h) >>> 0;"]);
+  assert.throws(() => gA4r(mb), /A4r: the reload loads HEAD/);
+});
+const refuseOnly = () => mutant([L_FULLFN, "var full = function (ok) { return 1; };"]);
+for (const [name, hv] of [["HEAD 5 (past TAIL)", 5], ["HEAD -1 (TAIL - HEAD = 5 > CAP)", -1]]) {
+  test("B3-L A4: " + name + ": push retires the lane (4), writes nothing, frees listeners and id", T, () => gA4(mailbox, hv, false));
+}
+test("B3-L A4: an off() that throws during the retire does not reach push()'s caller", T, () => gA4(mailbox, 5, true));
+test("B3-L A4 control: refuseOnly (full returns 1, no retire) -> A4 FAILS on both lanes", T, async () => {
+  const mb = await refuseOnly();
+  assert.throws(() => gA4(mb, 5, false), /A4: push returns RETIRED/);
+  assert.throws(() => gA4(mb, -1, false), /A4: push returns RETIRED/);
+  assert.throws(() => gA4(mb, 5, true), /A4: push returns RETIRED/);
+});
+
+// A4 retention: 64 corrupted lanes (ids 0-63) on one kept-alive transport pair, never disposed.
+// Each lane's sab offer object (the producer's `meta`) is tracked; after 2 settles none remains
+// only if the retire freed the listeners. Child node: plain `npm test` has no --expose-gc.
+function a4ret(text) {
+  const harness = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "test/torture/harness.mjs")).href;
+  const src = [
+    'import { readFileSync } from "node:fs";',
+    'const { mailbox } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
+    'const { syncPair, settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const { tracker } = makeTracker();',
+    'const [a, b] = syncPair(true), sabs = [], seen = [], codes = [], cfg = { capacity: 4, words: 1 };',
+    'b.on("lw:mb:sab", (m) => { if (!seen[m.id]) { seen[m.id] = 1; sabs[m.id] = m.sab; tracker.track(m, NOOP_CLEANUP, "meta-" + m.id); } });',
+    'function lane(i) {',
+    '  const p = mailbox(a, cfg, { role: "producer", mode: "shared", id: i });',
+    '  mailbox(b, cfg, { role: "consumer", mode: "shared", id: i, onRecord() {} });',
+    '  for (let k = 0; k < 4; k++) if (p.push([k], 0) !== 0) throw new Error("fill " + i);',
+    '  Atomics.store(new Int32Array(sabs[i]), 0, 5);',
+    '  codes.push(p.push([9], 0));',
+    '}',
+    'for (let i = 0; i < 64; i++) lane(i);',
+    'await settle(); await settle();',
+    'console.log(JSON.stringify({ size: tracker.size(), codes, lanes: sabs.length, alive: a.__lwMb.producer.size }));',
+  ].join("\n");
+  const r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", src, harness], { encoding: "utf8", input: text, timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim());
+}
+function gA4ret(text) {
+  const r = a4ret(text);
+  assert.equal(r.lanes, 64, "A4 retention: 64 lanes built");
+  assert.equal(r.size, 0, "A4 retention: tracked lane state retained");
+  assert.deepEqual(r.codes, new Array(64).fill(4), "A4 retention: every lane retired");
+  assert.equal(r.alive, 0, "A4 retention: producer registry empty");
+}
+test("B3-L A4 retention: 64 corrupted lanes on a kept-alive transport leave nothing tracked after 2 settles", T, () => gA4ret(SRC));
+test("B3-L A4 retention control: refuseOnly keeps the lanes' listeners, so tracked state stays > 0", T, () => {
+  const r = a4ret(splice(SRC, L_FULLFN, "var full = function (ok) { return 1; };"));
+  assert.ok(r.size > 0, "tracked state must stay while the lanes are not retired");
+  assert.deepEqual(r.codes, new Array(64).fill(1), "refuseOnly returns FULL");
 });

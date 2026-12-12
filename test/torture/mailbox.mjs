@@ -10,8 +10,9 @@
 //       ops, FULL accounting, RETIRED after dispose, the `slots` tripwire, and
 //       a retention pass with a pinned-lane control.
 //   MC  controls: SPLICE mutants of the live Worker.js text (C3 wrap compare,
-//       C4 FULL return removed), each against its unmutated twin. A control
-//       that does not fail its predicate is decorative and FAILs the tier.
+//       C3c the check against the HEAD copy made a signed `=== cap`, C4 FULL
+//       return removed), each against its unmutated twin. A control that does
+//       not fail its predicate is decorative and FAILs the tier.
 //
 // The predicates below are shared by the tiers AND the controls (the
 // torture.mjs shared-predicate convention), so a control exercises the exact
@@ -40,8 +41,9 @@ const SAB_OK = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "u
 const immediate = () => new Promise((r) => setImmediate(r));
 
 // SPLICE anchors (decisions/0003 B1 note), each exactly once in Worker.js.
-const A_FULL = "if (((t - h) | 0) === cap) return 1;";
-const A_WRAP = "((t - h) | 0)";
+const A_FULL = "if (d >= cap) return full(d === cap);";
+const A_WRAP = "(t - h) >>> 0";
+const A_CACHE = "if (((t - i32[34]) >>> 0) >= cap) {";
 
 // ---------------------------------------------------------------------------
 // Shared predicates.
@@ -192,6 +194,48 @@ export async function m1Tier() {
 // ---------------------------------------------------------------------------
 // M3 -- mb-layout conformance against live lanes, then L3 wrap (real thread).
 // ---------------------------------------------------------------------------
+/** ARMED by what it does: 0 -> no notify; 1 -> one push, one notify at TAIL. */
+function armedStep(tag, sab, h, prod, cons, src) {
+  const realNotify = Atomics.notify, calls = [];
+  const one = (what) => {
+    const r = prod.push(src, 0), n = cons.drain();
+    if (r !== mailbox.OK || n !== 1) throw fail(tag + ": " + what + ": push returned " + r + ", drain " + n + " != 0/1");
+  };
+  Atomics.notify = function (ta, ix, n) { calls.push([ta.buffer, ix]); return realNotify.call(Atomics, ta, ix, n); };
+  try {
+    one("unarmed");
+    if (calls.length !== 0) throw fail(tag + ": " + calls.length + " notifies before arming != 0");
+    Atomics.store(h, L.ARMED, 1);
+    one("armed");
+    if (calls.length !== 1) throw fail(tag + ": ARMED (word " + L.ARMED + ") = 1, one push: " + calls.length + " notifies != 1");
+    if (calls[0][0] !== sab || calls[0][1] !== L.TAIL) throw fail(tag + ": ARMED notify at index " + calls[0][1] + " (this SAB: " + (calls[0][0] === sab) + ") != TAIL " + L.TAIL);
+  } finally {
+    Atomics.notify = realNotify;
+    Atomics.store(h, L.ARMED, 0);
+  }
+}
+
+/**
+ * HEADC by what it does: at FULL and after a full drain the copy is still the
+ * old HEAD, CAP behind; the next push finds no free slot in it, re-reads HEAD
+ * and stores it. FBN, in the same line, stays 0.
+ */
+function headcStep(tag, cap, h, prod, cons, src) {
+  for (let k = 0; k < cap; k++) {
+    const r = prod.push(src, 0);
+    if (r !== mailbox.OK) throw fail(tag + ": fill push " + k + " returned " + r);
+  }
+  const r = prod.push(src, 0), n = cons.drain();
+  if (r !== mailbox.FULL || n !== cap) throw fail(tag + ": push " + cap + " returned " + r + ", drain " + n + " != FULL/" + cap);
+  const head = Atomics.load(h, L.HEAD), old = Atomics.load(h, L.HEADC);
+  if (old !== head - cap) throw fail(tag + ": HEADC (word " + L.HEADC + ") = " + old + " after FULL and a drain != the old HEAD " + (head - cap));
+  if (prod.push(src, 0) !== mailbox.OK) throw fail(tag + ": push after FULL and a drain not OK");
+  const copy = Atomics.load(h, L.HEADC), fbn = Atomics.load(h, L.FBN);
+  if (copy !== head) throw fail(tag + ": HEADC (word " + L.HEADC + ") = " + copy + " after the re-read != HEAD " + head);
+  if (fbn !== 0) throw fail(tag + ": FBN (word " + L.FBN + ") = " + fbn + " != 0 after the HEAD re-read");
+  if (cons.drain() !== 1) throw fail(tag + ": the record after the re-read was not delivered");
+}
+
 function conformance(cap, w, type) {
   const tag = "M3 conformance (" + cap + "," + w + "," + type + ")";
   const [pt, ct] = syncPair(true);
@@ -209,7 +253,7 @@ function conformance(cap, w, type) {
   const h = L.hdr(sab);
   const cold = [[L.GEN, 1, "GEN"], [L.STATE, 0, "STATE"], [L.CAP, cap, "CAP"], [L.W, w, "W"],
     [L.TYPE, L.typeCode(type), "TYPE"], [L.SLOTS, 0, "SLOTS"], [L.SLOT_BYTES, 0, "SLOT_BYTES"],
-    [L.FBN, 0, "FBN"], [L.HEAD, 0, "HEAD"], [L.TAIL, 0, "TAIL"], [L.ARMED, 0, "ARMED"]];
+    [L.FBN, 0, "FBN"], [L.HEAD, 0, "HEAD"], [L.TAIL, 0, "TAIL"], [L.HEADC, 0, "HEADC"], [L.ARMED, 0, "ARMED"]];
   for (const [ix, v, name] of cold) {
     const got = Atomics.load(h, ix);
     if (got !== v) throw fail(tag + ": " + name + " (word " + ix + ") = " + got + " != " + v);
@@ -233,6 +277,8 @@ function conformance(cap, w, type) {
   stepAt(0, 1000);
   L.setPositions(h, 5);
   stepAt(5, 2000);
+  armedStep(tag, sab, h, prod, cons, src);
+  headcStep(tag, cap, h, prod, cons, src);
   prod.dispose();
   if (Atomics.load(h, L.STATE) !== 1) throw fail(tag + ": STATE " + Atomics.load(h, L.STATE) + " != 1 after producer dispose()");
   cons.dispose();
@@ -281,7 +327,7 @@ export async function m3Tier() {
 }
 
 // ---------------------------------------------------------------------------
-// L4 / C3 schedules over any mailbox factory (live, spliced, or twin text).
+// L4 / C3 / C3c schedules over any mailbox factory (live, spliced, or twin text).
 // ---------------------------------------------------------------------------
 const L4 = Object.freeze({ CAP: 16, W: 2, TYPE: "i32", OPS: 100000, CYCLES: 512 });
 
@@ -302,7 +348,7 @@ function l4Prologue(P, C) {
   return { accepted: P.accepted, full: P.full, attempted: P.pushes, delivered: C.delivered, mismatches: C.mismatches };
 }
 
-/** C3 / L3 single-thread: start at 2^31 - 4, `rounds` x (CAP + 1 pushes, drain). */
+/** C3 / C3c / L3 single-thread: start at 2^31 - 4, `rounds` x (CAP + 1 pushes, drain). */
 function wrapRounds(mb, rounds) {
   const { ID, CAP, W, TYPE, START } = L3;
   const [pt, ct] = syncPair(true);
@@ -312,7 +358,7 @@ function wrapRounds(mb, rounds) {
   const P = producerState(mb(pt, layout, { role: "producer", mode: "shared", id: ID }), SEED ^ SALT.L3_KEY, W, TYPE);
   const C = consumerState(SEED ^ SALT.L3_KEY, W, TYPE);
   C.lane = mb(ct, layout, { role: "consumer", mode: "shared", id: ID, onRecord: C.onRecord });
-  if (!C.lane.attached || sab === null) throw fail("C3: the lane never attached");
+  if (!C.lane.attached || sab === null) throw fail("C3 / C3c: the lane never attached");
   const h = L.hdr(sab);
   L.setPositions(h, START);
   for (let r = 0; r < rounds; r++) {
@@ -423,28 +469,42 @@ function mutate(text, anchor, to, id) {
   return m;
 }
 
+/** C3 / C3c: one wrapped round on the mutant MUST fail oracleOk; the twin runs L3's rounds clean. */
+function wrapControl(id, mutant, twin) {
+  const m = wrapRounds(mutant, 1), t = wrapRounds(twin, L3.ROUNDS);
+  log("    MC " + id + " mutant: accepted=" + m.accepted + " FULL=" + m.full + " delivered=" + m.delivered + " mismatches=" + m.mismatches +
+    " TAIL=" + m.tail + " HEAD=" + m.head + " | twin: accepted=" + t.accepted + " FULL=" + t.full +
+    " delivered=" + t.delivered + " mismatches=" + t.mismatches + " TAIL=" + t.tail + " HEAD=" + t.head);
+  if (oracleOk(m.accepted, m.delivered, m.mismatches)) throw fail("MC " + id + ": the mutant passed oracleOk (decorative)");
+  const end = (L3.START + L3.ROUNDS * L3.CAP) | 0;
+  if (!oracleOk(t.accepted, t.delivered, t.mismatches) || t.delivered !== L3.ROUNDS * L3.CAP || t.full !== L3.ROUNDS ||
+      t.tail !== end || t.head !== end) {
+    throw fail("MC " + id + " twin: accepted=" + t.accepted + " delivered=" + t.delivered + " FULL=" + t.full + " TAIL=" + t.tail + " (want " + (L3.ROUNDS * L3.CAP) + "/" + L3.ROUNDS + "/" + end + ")");
+  }
+}
+
 export async function mcTier() {
   if (!SAB_OK) throw fail("MC: no SharedArrayBuffer/Atomics (fail closed)");
   const text = readFileSync(WORKER_JS, "utf8");
   const c3Text = mutate(text, A_WRAP, "(t < h + cap ? 0 : cap)", "C3");
-  if (!c3Text.includes("if ((t < h + cap ? 0 : cap) === cap) return 1;")) throw fail("MC C3: the splice did not land in the FULL check");
+  if (!c3Text.includes("var h = Atomics.load(i32, 0), d = (t < h + cap ? 0 : cap);")) throw fail("MC C3: the splice did not land in the HEAD re-read");
+  const c3cText = mutate(text, A_CACHE, "if (((t - i32[34]) | 0) === cap) {", "C3c");
   const c4Text = mutate(text, A_FULL, ";", "C4");
   const twin = (await importText(text)).mailbox;
   const c3 = (await importText(c3Text)).mailbox;
+  const c3c = (await importText(c3cText)).mailbox;
   const c4 = (await importText(c4Text)).mailbox;
 
-  // C3: the wrap compare made a plain `<`. From 2^31 - 4, push 4 wraps TAIL to
-  // -2^31 and push 9 is the first FULL check across the wrap.
-  const m3 = wrapRounds(c3, 1), t3 = wrapRounds(twin, L3.ROUNDS);
-  log("    MC C3 mutant: accepted=" + m3.accepted + " FULL=" + m3.full + " delivered=" + m3.delivered + " mismatches=" + m3.mismatches +
-    " TAIL=" + m3.tail + " HEAD=" + m3.head + " | twin: accepted=" + t3.accepted + " FULL=" + t3.full +
-    " delivered=" + t3.delivered + " mismatches=" + t3.mismatches + " TAIL=" + t3.tail + " HEAD=" + t3.head);
-  if (oracleOk(m3.accepted, m3.delivered, m3.mismatches)) throw fail("MC C3: the wrap mutant passed oracleOk (decorative)");
-  const end3 = (L3.START + L3.ROUNDS * L3.CAP) | 0;
-  if (!oracleOk(t3.accepted, t3.delivered, t3.mismatches) || t3.delivered !== L3.ROUNDS * L3.CAP || t3.full !== L3.ROUNDS ||
-      t3.tail !== end3 || t3.head !== end3) {
-    throw fail("MC C3 twin: accepted=" + t3.accepted + " delivered=" + t3.delivered + " FULL=" + t3.full + " TAIL=" + t3.tail + " (want " + (L3.ROUNDS * L3.CAP) + "/" + L3.ROUNDS + "/" + end3 + ")");
-  }
+  // C3: the distance to the re-read HEAD made a plain `<`. From 2^31 - 4, push 4
+  // wraps TAIL to -2^31. Push 1 re-reads HEAD (the copy is still 0), pushes 2 to
+  // 8 have room by the copy, and push 9 is the first to re-read HEAD across the
+  // wrap: it must be FULL, the mutant accepts it.
+  wrapControl("C3", c3, twin);
+
+  // C3c: the check against the HEAD copy made a signed `=== cap`. At 2^31 - 4
+  // the copy is still 0, so no push ever matches CAP, HEAD is never re-read and
+  // push 9 overwrites an unread record.
+  wrapControl("C3c", c3c, twin);
 
   // C4: the FULL return removed, then the L4 prologue.
   const mk = l4Lane(c4), tk = l4Lane(twin);

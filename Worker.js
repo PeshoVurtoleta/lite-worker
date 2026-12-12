@@ -440,11 +440,13 @@ function makeFrameChannel(transport, layout, options) {
 // LAYOUT (Int32 word index; one lane per SAB in this release; a breaking change
 // if it moves -- the torture drives it directly):
 //   consumer line   [0] HEAD     next position to read (consumer-only writes)
-//                   [1] ARMED    consumer waits on TAIL when nonzero
 //   producer line  [32] TAIL     next position to write; the store publishes
 //                  [33] FBN      fallback records the producer sent before
 //                                the switch: 0 at construction, stored at
 //                                its attached ack, before the first TAIL store
+//                  [34] HEADC    the producer's copy of HEAD: re-read from
+//                                word 0 only when the copy shows no free slot,
+//                                stored only when there is room
 //   cold line      [64] GEN      generation, 1 at construction
 //                  [65] STATE    0 live, 1 retired
 //                  [66] CAP      capacity in records, a power of two
@@ -452,10 +454,19 @@ function makeFrameChannel(transport, layout, options) {
 //                  [68] TYPE     0 i32, 1 f64
 //                  [69] SLOTS    slab slots (0: no slab)
 //                  [70] SLOT_BYTES  bytes per slab slot (0: no slab)
+//                  [72] ARMED    nonzero while a consumer waits on TAIL: that
+//                                consumer writes it (drain() never waits and
+//                                never writes it); push() loads it after each
+//                                TAIL store
 //   payload        byte 384: CAP * W elements of TYPE; record at position p
 //                  is elements [(p & (CAP - 1)) * W, + W) of the payload view.
-// Positions are Int32 and wrap at 2^31: empty is TAIL === HEAD, full is
-// (TAIL - HEAD) | 0 === CAP; every position compare is a difference | 0.
+// Positions are Int32 and wrap at 2^31, so they are compared by difference,
+// never with <. Empty is TAIL === HEAD. push() takes (TAIL - HEAD) >>> 0: below
+// CAP there is room, CAP is full, above CAP (a negative distance reads as a
+// large one) HEAD or TAIL is corrupt. It does so with the copy first, and with
+// HEAD itself only when the copy shows no free slot, so it can see a corrupt
+// word only then. drain() takes (TAIL - HEAD) | 0 and fails closed outside
+// [0, CAP].
 // roundUp128(x) = (x + 127) & ~127. elt = 4 (i32) or 8 (f64).
 //   SLOTS = 0:  stride = 384 + roundUp128(CAP * W * elt) + 128 (trailing gap)
 //   SLOTS > 0 (fixed here, not built yet): P = 384 + roundUp128(CAP * W * elt);
@@ -465,8 +476,9 @@ function makeFrameChannel(transport, layout, options) {
 //     bitmap word j may be free); slots base S = roundUp128(B + 4 * (hintWords
 //     + nWords)) + 128 (SLOT_BYTES % 8 === 0); stride = roundUp128(S + SLOTS *
 //     SLOT_BYTES) + 128.
-// Hot words sit 128 B apart, so they never share a line or an adjacent-line
-// prefetch pair, whatever the SAB base alignment.
+// The three header lines and the payload start 128 B apart, so HEAD, TAIL and
+// ARMED never share a line or an adjacent-line prefetch pair, whatever the SAB
+// base alignment. FBN and HEADC share TAIL's line: the producer writes all three.
 //
 // Modes: "auto" (default) shares where SharedArrayBuffer + cross-origin
 // isolation exist and falls back otherwise; "shared" throws at construction
@@ -682,6 +694,25 @@ function makeMailbox(transport, layout, options) {
       fbn = (fbn + 1) | 0;
       return 0;
     };
+    // Retire the lane: close the gate, mark STATE retired and release the SAB
+    // and its views (drop), free the id, then remove the three listeners, each
+    // once. rethrow: true = the first throw of an off() reaches the caller
+    // (dispose), false = it is swallowed (push: the caller gets the code 4).
+    var retire = function (rethrow) {
+      gate = 4;
+      drop();
+      reg.delete(id);
+      var oh = offHello, oa = offAck, on = offNak;
+      offHello = null; offAck = null; offNak = null;
+      offAll(oh, oa, on, rethrow);
+    };
+    // Cold path of push: the re-read HEAD leaves no free slot. ok = the distance
+    // is exactly CAP: 1 FULL. Any other distance means HEAD or TAIL is corrupt:
+    // no record is written, the lane retires, 4 RETIRED. push passes a boolean, not
+    // the distance: a large distance is a boxed number when the call is not
+    // inlined. push stores the HEAD copy (word 34) only when there is room: a
+    // producer spinning on FULL then never writes to the line that holds TAIL.
+    var full = function (ok) { if (ok) return 1; retire(false); return 4; };
     try {
       offHello = onOff("lw:mb:hello", function (m) {
         if (gate > 0 || !m || m.id !== id) return;
@@ -730,28 +761,29 @@ function makeMailbox(transport, layout, options) {
       get mode() { return mode; },
       get attached() { return gate === 0; },
       // HOT. Copy W elements src[off .. off + W) into the next slot and publish
-      // with one TAIL store. Returns 0 OK, 1 FULL, 4 RETIRED, 5 REJECTED. HEAD
-      // and TAIL live in the SAB only (never cached in a JS field); ARMED is
-      // re-loaded after the TAIL store, never reused from before it (a lost
-      // wake otherwise). Pre-verdict and "transfer" lanes take slow().
+      // with one TAIL store. Returns 0 OK, 1 FULL, 4 RETIRED (also when the
+      // re-read HEAD shows that HEAD or TAIL is corrupt), 5 REJECTED. HEAD is
+      // cached in word 34, in the SAB; neither HEAD nor TAIL is ever kept in a
+      // JS field. ARMED is loaded after the TAIL store, never reused from
+      // before it (a lost wake otherwise). Pre-verdict and "transfer" lanes
+      // take slow().
       push: function (src, off) {
         if (gate !== 0) return slow(src, off);
-        var t = i32[32], h = Atomics.load(i32, 0);
-        if (((t - h) | 0) === cap) return 1;
+        var t = i32[32];
+        if (((t - i32[34]) >>> 0) >= cap) {
+          var h = Atomics.load(i32, 0), d = (t - h) >>> 0;
+          if (d >= cap) return full(d === cap);
+          i32[34] = h;
+        }
         var b = (t & mask) * w;
         for (var k = 0; k < w; k++) pv[b + k] = src[off + k];
         Atomics.store(i32, 32, (t + 1) | 0);
-        if (Atomics.load(i32, 1) !== 0) Atomics.notify(i32, 32, 1);
+        if (Atomics.load(i32, 72) !== 0) Atomics.notify(i32, 32, 1);
         return 0;
       },
       dispose: function () {
         if (gate === 4) return;
-        gate = 4;
-        drop();
-        reg.delete(id);
-        var oh = offHello, oa = offAck, on = offNak;
-        offHello = null; offAck = null; offNak = null;
-        offAll(oh, oa, on, true);       // once, after teardown: the first throw reaches the caller
+        retire(true);
       }
     };
   }
@@ -1350,7 +1382,9 @@ export function frameChannel(transport, layout, options) {
  *
  * Producer: `push(src, off)` copies `words` elements of `src` from `off` and
  * returns a Smi outcome -- mailbox.OK (0); mailbox.FULL (1) when the ring or
- * the fallback credit window is full; mailbox.RETIRED (4) after dispose();
+ * the fallback credit window is full; mailbox.RETIRED (4) after dispose(), or
+ * when push() finds the lane's HEAD / TAIL positions in the SAB corrupt (the
+ * record is not written and the lane retires for good, as after dispose());
  * mailbox.REJECTED (5) on a "shared" lane whose consumer refused the SAB
  * (naked). mailbox.SLAB_EXHAUSTED (2) and mailbox.SLOT_TOO_SMALL (3) are
  * reserved for the slab and never returned in this release. push() never
@@ -1370,8 +1404,9 @@ export function frameChannel(transport, layout, options) {
  * "transfer" after a nak; a consumer reports "transfer" after any nak it
  * sent, in every configured mode, and keeps delivering the fallback.
  * `attached` getter: producer -- the consumer acked the SAB and push() writes
- * it (false again after dispose()); consumer -- it holds the SAB views (false
- * before the verdict, on the fallback, after dispose() or a fail-closed kill).
+ * it (false again after dispose(), or once push() returned RETIRED);
+ * consumer -- it holds the SAB views (false before the verdict, on the
+ * fallback, after dispose() or a fail-closed kill).
  *
  * @param {{ post: Function, on: Function }} transport
  * @param {{ capacity: number, words: number, type?: "i32"|"f64" }} layout
