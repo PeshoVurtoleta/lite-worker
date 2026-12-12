@@ -641,7 +641,7 @@ function makeMailbox(transport, layout, options) {
     // gate: 0 SAB, -1 fallback (pre-verdict, or "transfer"), 4 RETIRED,
     // 5 REJECTED (a "shared" lane the consumer naked).
     var gate = -1;
-    var open = false, credit = 0, fbn = 0;
+    var open = false, credit = 0, fbn = 0, last = 0;
     if (sab !== null) {
       i32 = new Int32Array(sab, 0, 96);
       pv = tcode === 1 ? new Float64Array(sab, 384, n) : new Int32Array(sab, 384, n);
@@ -686,9 +686,11 @@ function makeMailbox(transport, layout, options) {
       offAck = onOff("lw:mb:ack", function (m) {
         if (gate > 0 || !m || m.id !== id || m.gen !== 1) return;
         opened();
-        var k = m.credit;
-        if (typeof k !== "number" || (k | 0) !== k || k < 0 || k > cap - credit) return;
-        credit += k;
+        var h = m.delivered;
+        if (typeof h !== "number" || (h | 0) !== h) return;
+        var d = (h - last) | 0;
+        if (d < 0 || d > cap - credit) return;
+        credit += d; last = h;
         if (m.attached === true && !vd && i32 !== null) {
           vd = true;
           Atomics.store(i32, 33, fbn);    // FBN before the first TAIL store
@@ -754,12 +756,12 @@ function makeMailbox(transport, layout, options) {
   // records received, fbHead records delivered (both wrap mod 2^32); owed is
   // credit delivered but not yet acked (carried past an onRecord throw or a
   // throwing ack post(), and retried by the next drain()).
-  var ring = null, fbHead = 0, fbTail = 0, owed = 0;
+  var ring = null, fbHead = 0, fbTail = 0, acked = 0;
   // Fail closed: deliver nothing more, ever (drain returns 0; listeners inert).
   function kill() {
     dead = true; vd = true;
     if (i32 !== null) Atomics.store(i32, 65, 1);
-    i32 = null; pv = null; ring = null; fbTail = fbHead;
+    i32 = null; pv = null; ring = null;
   }
   // Deliver the fallback ring, then post one ack for everything delivered.
   function fbDrain() {
@@ -767,11 +769,11 @@ function makeMailbox(transport, layout, options) {
     while (fbHead !== fbTail) {
       onRecord(ring, (fbHead & mask) * w);
       fbHead = (fbHead + 1) | 0;
-      owed++; c++;
+      c++;
       if (dead) return c;               // disposed from inside the callback
     }
-    transport.post("lw:mb:ack", { id: id, gen: 1, credit: owed, attached: pv !== null });
-    owed = 0;
+    transport.post("lw:mb:ack", { id: id, gen: 1, delivered: fbHead, attached: pv !== null });
+    acked = fbHead;
     return c;
   }
   // First SAB read: every fallback record (FBN of them) must be delivered.
@@ -803,7 +805,7 @@ function makeMailbox(transport, layout, options) {
         i32 = hv;
         pv = tcode === 1 ? new Float64Array(buf, 384, n) : new Int32Array(buf, 384, n);
         if (mode === "auto") mode = "shared";
-        transport.post("lw:mb:ack", { id: id, gen: m.gen, credit: 0, attached: true });
+        transport.post("lw:mb:ack", { id: id, gen: m.gen, delivered: fbHead, attached: true });
       } else {
         mode = "transfer";
         transport.post("lw:mb:nak", { id: id, gen: m.gen, why: why });
@@ -826,7 +828,7 @@ function makeMailbox(transport, layout, options) {
     // A sync transport may have attached inside post (offSab already null).
     disposed = true; dead = true; vd = true;
     reg.delete(id);
-    i32 = null; pv = null; ring = null; fbTail = fbHead;
+    i32 = null; pv = null; ring = null;
     // Teardown first, off() last and once: e wins over a throwing off().
     var os = offSab, orr = offRec; offSab = null; offRec = null;
     offAll(os, orr, null, false);
@@ -854,7 +856,7 @@ function makeMailbox(transport, layout, options) {
       draining = true;
       var c = 0;
       try {
-        if (fbTail !== fbHead || owed !== 0) c = fbDrain();
+        if (fbTail !== fbHead || acked !== fbHead) c = fbDrain();
         if (pv === null) return c;
         var hv = i32, v = pv, h = hv[0], end = Atomics.load(hv, 32), fill = (end - h) | 0;
         if (fill < 0 || fill > cap) {
@@ -878,7 +880,7 @@ function makeMailbox(transport, layout, options) {
       if (disposed) return;
       disposed = true; dead = true; vd = true;
       reg.delete(id);
-      i32 = null; pv = null; ring = null; fbTail = fbHead;
+      i32 = null; pv = null; ring = null;
       var os = offSab, orr = offRec; offSab = null; offRec = null;
       offAll(os, orr, null, true);    // once, after teardown: the first throw reaches the caller
     }

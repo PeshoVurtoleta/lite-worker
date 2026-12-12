@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { splice, importText } from "./torture/parity-trace.mjs";
 import { syncPair, settle, makeTracker, NOOP_CLEANUP } from "./torture/harness.mjs";
 
 const NS = await import("../Worker.js");
@@ -393,7 +395,7 @@ test("push order: copy before TAIL store; ARMED loaded after it", () => {
   const [a, b] = syncPair(true);
   let sab = null; b.on("lw:mb:sab", (m) => { sab = m.sab; });
   const p = mailbox(a, { capacity: 4, words: 1 }, { role: "producer", mode: "shared" });
-  b.post("lw:mb:ack", { id: 0, gen: 1, credit: 0, attached: true });   // B3a: switch to the SAB path
+  b.post("lw:mb:ack", { id: 0, gen: 1, delivered: 0, attached: true });   // B3a: switch to the SAB path
   assert.equal(p.attached, true);
   const i32 = new Int32Array(sab), orig = Atomics.notify; let tailSeen = -1, calls = 0;
   const src = { get 0() { tailSeen = Atomics.load(i32, 32); Atomics.store(i32, 1, 1); return 7; } };
@@ -747,7 +749,7 @@ test("B3a A1: transfer lane, credit window of CAP, one ack after drain", T, () =
   assert.equal(cons.drain(), CAP);
   assert.deepEqual(got, [[1, 10], [2, 20], [3, 30], [4, 40]]);
   const acks = bLog.filter((e) => e.type === "lw:mb:ack");
-  assert.deepEqual(acks.map((e) => e.data), [{ id: 0, gen: 1, credit: CAP, attached: false }]);
+  assert.deepEqual(acks.map((e) => e.data), [{ id: 0, gen: 1, delivered: CAP, attached: false }]);
   // AD4: a transfer-mode consumer naks the (sab-less) offer with why 6
   assert.deepEqual(bLog.filter((e) => e.type === "lw:mb:nak").map((e) => e.data), [{ id: 0, gen: 1, why: 6 }]);
   for (let i = 5; i <= 8; i++) assert.equal(prod.push([i, i * 10], 0), 0, "credit returned: push " + i);
@@ -829,7 +831,7 @@ test("B3a A3: offers get exactly one ack or nak with the reason of the first fai
   assert.equal(cons.attached, false);
   a.post("lw:mb:sab", { id: 0, gen: 1, sab: mk(none) });
   assert.deepEqual(log.slice(base).filter(isReply).map((e) => [e.type, e.data]),
-    [["lw:mb:ack", { id: 0, gen: 1, credit: 0, attached: true }]]);
+    [["lw:mb:ack", { id: 0, gen: 1, delivered: 0, attached: true }]]);
   assert.equal(cons.attached, true);
   a.post("lw:mb:sab", { id: 0, gen: 1, sab: mk((v) => { v[CAPW] = 8; }) });
   assert.equal(log.slice(base).filter(isReply).length, 1, "no second verdict");
@@ -1044,39 +1046,44 @@ test("B3a A7d: a rec whose length is not W kills the lane", T, () => {
   assert.deepEqual(r.got, [[3, 4]]);
 });
 
-test("B3a A7e: an ack beyond cap - credit is ignored (window never exceeds CAP)", T, () => {
-  const ack = (r, credit) => r.b.post("lw:mb:ack", { id: 0, gen: 1, credit, attached: false });
+// G5 (AD9): the ack carries the consumer's cumulative delivered count; the producer takes the
+// delta d = (delivered - last) | 0 and accepts only d in [0, cap - credit]. A peer that still
+// sends { credit } has no `delivered` and is ignored (fail closed).
+test("B3a A7e (G5): a delivered count whose delta is outside [0, cap - credit] is ignored", T, () => {
+  const ack = (r, delivered) => r.b.post("lw:mb:ack", { id: 0, gen: 1, delivered, attached: false });
   const fill = (r) => { const o = []; for (let i = 0; i < 6; i++) o.push(r.prod.push([i], 0)); return o; };
   const p = loneProd("transfer"); hello(p);
   assert.deepEqual(fill(p), [0, 0, 0, 0, 1, 1], "window of CAP = 4");
   ack(p, 5);
-  assert.equal(p.prod.push([9], 0), 1, "credit 5 > cap - 0: ignored");
-  ack(p, 4);   // exactly cap - credit: accepted
-  assert.deepEqual(fill(p), [0, 0, 0, 0, 1, 1]);
-  const q = loneProd("transfer"); hello(q);   // credit is full (4): even 1 more would exceed CAP
-  ack(q, 1);
-  assert.deepEqual(fill(q), [0, 0, 0, 0, 1, 1], "credit 1 on a full window: ignored");
-  // ASSUMED (fail closed, not stated by D4): a non-integer / negative / non-number credit is ignored too.
-  for (const k of [NaN, 1.5, -1, "2", Infinity, 1e10]) {
+  assert.equal(p.prod.push([9], 0), 1, "delivered 5: d = 5 > cap - 0, ignored");
+  ack(p, 4);   // d = 4 = cap - credit: accepted
+  assert.deepEqual(fill(p), [0, 0, 0, 0, 1, 1], "delivered 4 refills the window");
+  ack(p, 4);
+  assert.equal(p.prod.push([9], 0), 1, "a second delivered 4: d = 0, adds nothing");
+  ack(p, 3);
+  assert.equal(p.prod.push([9], 0), 1, "a stale delivered 3: d = -1, ignored");
+  p.b.post("lw:mb:ack", { id: 0, gen: 1, credit: 4, attached: false });
+  assert.equal(p.prod.push([9], 0), 1, "the old { credit } field is ignored");
+  for (const k of [NaN, 1.5, "4", Infinity, 1e10, 2 ** 31, null, 4n]) {
     const r = loneProd("transfer"); hello(r);
     assert.deepEqual(fill(r).slice(0, 4), [0, 0, 0, 0]);
     ack(r, k);
-    assert.equal(r.prod.push([9], 0), 1, "credit " + String(k) + " ignored");
+    assert.equal(r.prod.push([9], 0), 1, "delivered " + String(k) + " ignored");
   }
 });
 
 test("B3a A7f: ack / nak with gen 2 have no effect (no attach, no open, no credit, no verdict)", T, () => {
   const a1 = loneProd("auto");
-  a1.b.post("lw:mb:ack", { id: 0, gen: 2, credit: 0, attached: true });
+  a1.b.post("lw:mb:ack", { id: 0, gen: 2, delivered: 0, attached: true });
   assert.equal(a1.prod.attached, false);
   assert.equal(a1.prod.mode, "auto");
   assert.equal(a1.prod.push([1], 0), 1, "a gen-2 ack does not open the window");
   hello(a1);
   assert.equal(a1.prod.push([1], 0), 0);
   assert.equal(a1.prod.push([2], 0), 0);
-  a1.b.post("lw:mb:ack", { id: 0, gen: 2, credit: 2, attached: false });
+  a1.b.post("lw:mb:ack", { id: 0, gen: 2, delivered: 2, attached: false });
   const o = [a1.prod.push([3], 0), a1.prod.push([4], 0), a1.prod.push([5], 0)];
-  assert.deepEqual(o, [0, 0, 1], "credit 2 of the gen-2 ack was not added");
+  assert.deepEqual(o, [0, 0, 1], "delivered 2 of the gen-2 ack was not added");
   assert.equal(a1.prod.attached, false);
   assert.equal(nRec(a1), 4);
   const n1 = loneProd("auto");
@@ -1153,9 +1160,9 @@ test("B3a A7i: dispose / kill inside onRecord during a FALLBACK drain ends it (A
   }
 });
 
-test("B3a A7j: a throwing ack post() in drain re-posts the owed credit on the next drain (AD6 B2)", T, () => {
+function a7j(mb) {
   const [a, b] = syncPair(true);
-  const prod = mailbox(a, CFG6, { role: "producer", mode: "transfer" });
+  const prod = mb(a, CFG6, { role: "producer", mode: "transfer" });
   const p0 = b.post.bind(b), acks = []; let boom = 1;
   b.post = (type, d) => {
     if (type === "lw:mb:ack" && boom-- > 0) throw new Error("ack-boom");
@@ -1163,17 +1170,20 @@ test("B3a A7j: a throwing ack post() in drain re-posts the owed credit on the ne
     return p0(type, d);
   };
   let n = 0;
-  const cons = mailbox(b, CFG6, { role: "consumer", mode: "transfer", onRecord() { n++; } });
+  const cons = mb(b, CFG6, { role: "consumer", mode: "transfer", onRecord() { n++; } });
   for (let i = 0; i < 4; i++) assert.equal(prod.push([i], 0), 0);
   assert.equal(prod.push([9], 0), 1);
   assert.throws(() => cons.drain(), /ack-boom/);
   assert.equal(n, 4, "all four delivered before the ack threw");
   assert.equal(prod.push([9], 0), 1, "no credit yet");
   assert.equal(cons.drain(), 0);
-  assert.deepEqual(acks, [{ id: 0, gen: 1, credit: 4, attached: false }], "the owed credit was posted");
+  assert.deepEqual(acks, [{ id: 0, gen: 1, delivered: 4, attached: false }], "the delivered count was posted");
   for (let i = 0; i < 4; i++) assert.equal(prod.push([i], 0), 0, "accepted again " + i);
   assert.equal(prod.push([9], 0), 1);
   assert.equal(cons.drain(), 4);
+}
+test("B3a A7j: a throwing ack post() in drain re-posts the delivered count on the next drain (AD6 B2)", T, () => {
+  a7j(mailbox);
 });
 
 test("B3a A7k: a nak retires the producer's SAB (STATE 1) and drops meta.sab", T, () => {
@@ -1204,7 +1214,7 @@ test("B3a A7l: a hello after the verdict makes the producer post no new lw:mb:sa
   }
 });
 
-test("B3a A7m: the credit ack of an attached consumer says attached: true", T, () => {
+test("B3a A7m: the ack of an attached consumer says attached: true", T, () => {
   const hp = heldPair(["lw:mb:sab"]), blog = tap(hp.b), got = [];
   const prod = mailbox(hp.a, CFG6, { role: "producer", mode: "shared" });
   const cons = mailbox(hp.b, CFG6, { role: "consumer", mode: "shared", onRecord: (x, o) => got.push(x[o]) });
@@ -1216,9 +1226,9 @@ test("B3a A7m: the credit ack of an attached consumer says attached: true", T, (
   assert.equal(prod.attached, true);
   assert.equal(cons.drain(), 1);   // one fallback record delivered after the attach
   assert.deepEqual(blog.filter((e) => e.type === "lw:mb:ack").map((e) => e.data), [
-    { id: 0, gen: 1, credit: 2, attached: false },
-    { id: 0, gen: 1, credit: 0, attached: true },
-    { id: 0, gen: 1, credit: 1, attached: true },
+    { id: 0, gen: 1, delivered: 2, attached: false },
+    { id: 0, gen: 1, delivered: 2, attached: true },
+    { id: 0, gen: 1, delivered: 3, attached: true },
   ]);
   assert.equal(prod.push([4], 0), 0);
   assert.equal(cons.drain(), 1);
@@ -1359,4 +1369,275 @@ test("B3a A8 PF: dispose / kill inside onRecord during a fallback drain posts no
     assert.equal(cons.drain(), 1);
     assert.equal(blog.filter((e) => e.type === "lw:mb:ack").length, 0, how);
   }
+});
+
+// ===========================================================================
+// B3a-3 (AD9): cumulative delivered count in the ack. Expected values come from the AD9
+// ASSERTIONS and the protocol (producer credit += (delivered - last) | 0, accepted only in
+// [0, cap - credit]; consumer re-posts its current count), not from the implementation.
+// Each gate is a function of the mailbox factory, so a mutant control can run the same gate
+// against a spliced Worker.js text and assert that it FAILS.
+// ===========================================================================
+
+const SRC = readFileSync(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "Worker.js"), "utf8");
+// Mutant factory: splice(text, anchor, to) edits; a missing anchor throws "source drifted".
+const mutant = async (...edits) => (await importText(edits.reduce((t, e) => splice(t, e[0], e[1]), SRC))).mailbox;
+// Remove the first `token` after `anchor` (anchor must occur once; token must follow it).
+function cutAfter(text, anchor, token) {
+  const at = splice(text, anchor, anchor).indexOf(anchor), k = text.indexOf(token, at);
+  if (k < 0) throw new Error("MP: source drifted -- '" + token + "' not found after '" + anchor + "'");
+  return text.slice(0, k) + text.slice(k + token.length);
+}
+const mutantCut = async (anchor, token) => (await importText(cutAfter(SRC, anchor, token))).mailbox;
+const ACK_RANGE = "if (d < 0 || d > cap - credit) return;";
+const ACK_TAKE = "credit += d; last = h;";
+
+test("B3a G0: splice fails closed when an anchor is missing or repeated (source drifted)", T, () => {
+  assert.throws(() => splice(SRC, "no such anchor in Worker.js", "x"), /source drifted/);
+  assert.throws(() => splice(SRC, "var ", "x"), /source drifted/);
+  assert.throws(() => cutAfter(SRC, "function kill() {", "no such token"), /source drifted/);
+  assert.throws(() => cutAfter(SRC, "no such anchor in Worker.js", "ring"), /source drifted/);
+});
+
+// Queued (async) transport pair: post() enqueues, pump() delivers. B.throwAckOnce makes the
+// next lw:mb:ack post() enqueue and THEN throw (delivered, but the caller sees a throw).
+function qpair() {
+  const qA = [], qB = [];
+  function mk(inbox, outbox) {
+    const ls = new Map();
+    const t = {
+      throwAckOnce: false,
+      post(type, data) {
+        outbox.push([type, data]);
+        if (type === "lw:mb:ack" && t.throwAckOnce) { t.throwAckOnce = false; throw new Error("post threw after delivery"); }
+      },
+      on(type, fn) { if (!ls.has(type)) ls.set(type, new Set()); ls.get(type).add(fn); return () => ls.get(type).delete(fn); },
+      pump() { while (inbox.length) { const [ty, d] = inbox.shift(); const s = ls.get(ty); if (s) for (const f of [...s]) f(d); } },
+    };
+    return t;
+  }
+  return { A: mk(qA, qB), B: mk(qB, qA) };
+}
+// CAP 8 transfer lane over qpair. pushN(n) tries n pushes of consecutive values (a value is
+// consumed only when the push was OK) and returns the OK count.
+function qrig(mb) {
+  const { A, B } = qpair(), got = [], acks = [], lay = { capacity: 8, words: 1 };
+  const b0 = B.post.bind(B);
+  B.post = (ty, d) => { if (ty === "lw:mb:ack") acks.push(d.delivered); return b0(ty, d); };
+  const c = mb(B, lay, { role: "consumer", mode: "transfer", onRecord: (x, o) => { got.push(x[o]); } });
+  const p = mb(A, lay, { role: "producer", mode: "transfer" });
+  A.pump(); B.pump(); A.pump(); B.pump(); A.pump();
+  let next = 1; const src = new Int32Array(1);
+  const pushN = (n) => { let ok = 0; for (let i = 0; i < n; i++) { src[0] = next; if (p.push(src, 0) === 0) { ok++; next++; } } return ok; };
+  return { A, B, c, p, got, acks, pushN };
+}
+const expectRange = (a, b) => { const o = []; for (let i = a; i <= b; i++) o.push(i); return o; };
+
+// G1: an ack post() that enqueues and then throws is re-posted by the next drain with the
+// CURRENT count; the producer credits each record once. Hand trace (CAP 8): 4 pushed, delivered
+// 4, ack#1 {4} (threw) -> credit 8, last 4; push 4 more (credit 4); drain re-posts {4}: d = 0;
+// so 4 of the next 20 pushes are OK (a double credit would allow 8); the ring then holds 8.
+function g1(mb) {
+  const r = qrig(mb);
+  assert.equal(r.pushN(4), 4);
+  r.B.pump();
+  r.B.throwAckOnce = true;
+  assert.throws(() => r.c.drain(), /post threw after delivery/);
+  r.A.pump();
+  assert.equal(r.pushN(4), 4, "window is back to 8, 4 in flight");
+  assert.equal(r.c.drain(), 0, "nothing new: the drain only re-posts");
+  r.A.pump();
+  assert.equal(r.pushN(20), 4, "the re-post adds 0: 4 of 20 OK, not 8");
+  r.B.pump();
+  assert.equal(r.c.drain(), 8, "no overflow: all 8 in flight are delivered");
+  assert.equal(r.pushN(10), 0, "no pump: the last ack is not credited yet");
+  r.A.pump();
+  assert.equal(r.pushN(20), 8, "delta 12 - 4 = 8");
+  r.B.pump();
+  assert.equal(r.c.drain(), 8);
+  assert.deepEqual(r.got, expectRange(1, 20));
+  assert.deepEqual(r.acks, [4, 4, 12, 20]);
+}
+test("B3a G1: a re-posted ack credits each record once (no double credit, no overflow kill)", T, () => g1(mailbox));
+test("B3a G1 control: noLastUpdate (last never advances) double-credits -> G1 FAILS", T, async () => {
+  const mb = await mutant([ACK_TAKE, "credit += d;"]);
+  assert.throws(() => g1(mb), /4 of 20 OK/);
+});
+
+// G2: an out-of-range re-post no longer loses credit. After ack#1 {4}: push 2, deliver 2,
+// ack {6}: d = 6 - 4 = 2 <= 8 - 6 = 2, accepted: the window is back to 8, then 8 again.
+function g2(mb) {
+  const r = qrig(mb);
+  assert.equal(r.pushN(4), 4);
+  r.B.pump();
+  r.B.throwAckOnce = true;
+  assert.throws(() => r.c.drain(), /post threw after delivery/);
+  r.A.pump();
+  assert.equal(r.pushN(2), 2);
+  r.B.pump();
+  assert.equal(r.c.drain(), 2);
+  r.A.pump();
+  assert.equal(r.pushN(20), 8, "window back to 8");
+  r.B.pump();
+  assert.equal(r.c.drain(), 8);
+  r.A.pump();
+  assert.equal(r.pushN(20), 8, "and again 8");
+  r.B.pump();
+  assert.equal(r.c.drain(), 8);
+  assert.deepEqual(r.got, expectRange(1, 22));
+  assert.deepEqual(r.acks, [4, 6, 14, 22]);
+}
+test("B3a G2: an ack after a throwing one loses no credit (window stays CAP)", T, () => g2(mailbox));
+
+// G4a: auto lane, window open via hello (credit 4, nothing pushed). An attaching ack with an
+// out-of-range count must neither credit NOR attach.
+function g4a(mb) {
+  const lane = () => {
+    const [a, b] = syncPair(true), log = tap(a);
+    const prod = mb(a, CFG6, { role: "producer", mode: "auto" });
+    b.post("lw:mb:hello", { id: 0 });
+    return { b, log, prod, recs: () => log.filter((e) => e.type === "lw:mb:rec").length };
+  };
+  const att = (r, d) => r.b.post("lw:mb:ack", { id: 0, gen: 1, delivered: d, attached: true });
+  const r = lane();
+  att(r, 1);   // d = 1 > cap - credit = 0
+  assert.equal(r.prod.attached, false, "out of range: no attach");
+  assert.equal(r.prod.mode, "auto");
+  assert.equal(r.prod.push([1], 0), 0);
+  assert.equal(r.recs(), 1, "still the fallback: sent as a rec");
+  att(r, 1);   // credit 3 now: d = 1 <= 1
+  assert.equal(r.prod.attached, true);
+  assert.equal(r.prod.mode, "shared");
+  assert.equal(r.prod.push([2], 0), 0);
+  assert.equal(r.recs(), 1, "attached: the next push posts no rec");
+  for (const k of [1.5, 2 ** 31, "1"]) {
+    const q = lane();
+    assert.equal(q.prod.push([1], 0), 0);
+    att(q, k);
+    assert.equal(q.prod.attached, false, "delivered " + String(k) + " never attaches");
+    assert.equal(q.prod.push([2], 0), 0);
+    assert.equal(q.recs(), 2, String(k));
+  }
+}
+test("B3a G4a: an attaching ack with an out-of-range delivered count does not attach", T, () => g4a(mailbox));
+test("B3a G4a control: attachBeforeRange (attach ignores the range check) -> G4a FAILS", T, async () => {
+  const mb = await mutant([ACK_RANGE, "var bad = d < 0 || d > cap - credit;"], [ACK_TAKE, "if (!bad) { credit += d; last = h; }"]);
+  assert.throws(() => g4a(mb), /out of range: no attach/);
+});
+
+// G4b: transfer lane, NO hello: an ignored ack still opens the window (opened() runs first).
+// 082daed FAILS at the {4} refill (it reads no delivered); the openAfterRange control pins opened() before the range check.
+function g4b(mb) {
+  const lane = () => {
+    const [a, b] = syncPair(true);
+    const prod = mb(a, CFG6, { role: "producer", mode: "transfer" });
+    const ack = (x) => b.post("lw:mb:ack", { id: 0, gen: 1, delivered: x, attached: false });
+    const five = () => { const x = []; for (let i = 0; i < 5; i++) x.push(prod.push([i], 0)); return x; };
+    return { prod, ack, five };
+  };
+  const r = lane();
+  r.ack(7);   // opened() first: credit 4; d = 7 - 0 = 7 > cap - credit = 0: ignored
+  assert.deepEqual(r.five(), [0, 0, 0, 0, 1], "delivered 7 (ignored) still opens the window");
+  r.ack(4);   // d = 4 - 0 = 4 = cap - credit: accepted, last = 4
+  assert.deepEqual(r.five(), [0, 0, 0, 0, 1], "delivered 4 refills the window");
+  r.ack(4);   // d = 4 - 4 = 0: accepted, adds nothing
+  assert.equal(r.prod.push([9], 0), 1, "a repeated delivered 4 adds nothing (d = 0)");
+  const f = lane();
+  f.ack(4);   // fresh lane: opened() gives credit 4; d = 4 > cap - credit = 0: ignored
+  assert.deepEqual(f.five(), [0, 0, 0, 0, 1], "delivered 4 on a full window (ignored) still opens it");
+}
+test("B3a G4b: an ignored ack still opens the window (no hello)", T, () => g4b(mailbox));
+test("B3a G4b control: openAfterRange (window opens only for an accepted ack) -> G4b FAILS", T, async () => {
+  const mb = await mutant(
+    ['offAck = onOff("lw:mb:ack", function (m) {\n        if (gate > 0 || !m || m.id !== id || m.gen !== 1) return;\n        opened();',
+     'offAck = onOff("lw:mb:ack", function (m) {\n        if (gate > 0 || !m || m.id !== id || m.gen !== 1) return;'],
+    [ACK_TAKE, "opened(); " + ACK_TAKE]);
+  assert.throws(() => g4b(mb), /still opens the window/);
+});
+
+// G6: counters seeded 2 away from 2^31 so the Int32 wrap happens inside the test. Seeds are
+// spliced into the declarations (producer `last`, consumer fbHead / fbTail / acked = S; acked
+// must match fbHead or the drain gate would fire a spurious ack). Hand arithmetic: after round
+// k the consumer's count is S + 4k mod 2^32 as Int32 = -2147483646 + 4 * (k - 1); the producer
+// delta (h - last) | 0 is 4 each time; without the `| 0` round 1 gives -2^32 + 4 < 0, ignored.
+const SEED = 2147483646;
+const seeded = (...more) => mutant(["fbn = 0, last = 0;", "fbn = 0, last = " + SEED + ";"],
+  ["fbHead = 0, fbTail = 0, acked = 0;", "fbHead = " + SEED + ", fbTail = " + SEED + ", acked = " + SEED + ";"], ...more);
+function g6(mb) {
+  const [a, b] = syncPair(true), blog = tap(b), got = [], rounds = [];
+  const prod = mb(a, CFG6, { role: "producer", mode: "transfer" });
+  const cons = mb(b, CFG6, { role: "consumer", mode: "transfer", onRecord: (x, o) => got.push(x[o]) });
+  let next = 1;
+  for (let k = 0; k < 3; k++) {
+    const o = [];
+    for (let i = 0; i < 5; i++) { const s = prod.push([next], 0); o.push(s); if (s === 0) next++; }
+    rounds.push(o);
+    cons.drain();
+  }
+  return { rounds, got, delivered: blog.filter((e) => e.type === "lw:mb:ack").map((e) => e.data.delivered) };
+}
+test("B3a G6: the delivered count wraps through 2^31 and the delta stays 4", T, async () => {
+  const r = g6(await seeded());
+  assert.deepEqual(r.rounds, [[0, 0, 0, 0, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1]]);
+  assert.deepEqual(r.got, expectRange(1, 12));
+  assert.deepEqual(r.delivered, [-2147483646, -2147483642, -2147483638]);
+});
+test("B3a G6 control: deltaNoWrap ((h - last) without | 0) -> round 2 is all FULL", T, async () => {
+  const r = g6(await seeded(["(h - last) | 0", "(h - last)"]));
+  assert.deepEqual(r.rounds[1], [1, 1, 1, 1, 1]);
+});
+
+// G7a: a consumer whose rec on() installs the listener and then throws is dead: the leftover
+// listener returns before reading m.id. Regression pin on 082daed (mutant teeth).
+function g7a(mb) {
+  const h = new Map();
+  const t = { post() {}, on(type, fn) { h.set(type, fn); if (type === "lw:mb:rec") throw new Error("rec-on-boom"); return () => {}; } };
+  assert.throws(() => mb(t, CFG6, { role: "consumer", mode: "transfer", onRecord() {} }), /rec-on-boom/);
+  let reads = 0;
+  h.get("lw:mb:rec")({ get id() { reads++; return 0; }, v: new Int32Array([1]) });
+  assert.equal(reads, 0, "a dead consumer's rec listener never reads m.id");
+}
+test("B3a G7a: a consumer whose rec on() throws after installing has an inert rec listener", T, () => g7a(mailbox));
+test("B3a G7a control: ctorCatchNoDead (the ctor catch leaves dead false) -> G7a FAILS", T, async () => {
+  const mb = await mutantCut("// A sync transport may have attached inside post (offSab already null).", "dead = true; ");
+  assert.throws(() => g7a(mb), /never reads m\.id/);
+});
+
+// G7b: kill() drops the fallback ring. Child node with --expose-gc (plain `npm test` has none);
+// the Worker.js text (real or mutant) arrives on stdin. t, h and c are kept alive, so only
+// kill()'s own `ring = null` can release the ring; the undisposed lane is the control.
+function g7b(text) {
+  const src = [
+    'import { readFileSync } from "node:fs";',
+    'const { mailbox } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
+    'const keep = [];',
+    'async function probe(kill) {',
+    '  const h = new Map();',
+    '  const t = { post() {}, on(type, fn) { h.set(type, fn); return () => {}; } };',
+    '  let wr = null;',
+    '  const c = mailbox(t, { capacity: 4, words: 1 }, { role: "consumer", mode: "transfer", onRecord(x) { wr = new WeakRef(x); } });',
+    '  keep.push(t, h, c);',
+    '  h.get("lw:mb:rec")({ id: 0, v: new Int32Array([1]) });',
+    '  if (c.drain() !== 1) throw new Error("drain");',
+    '  if (kill) h.get("lw:mb:rec")({ id: 0, v: [1] });',
+    '  for (let i = 0; i < 8; i++) { globalThis.gc(); await new Promise((r) => setTimeout(r, 5)); }',
+    '  return wr.deref() !== undefined;',
+    '}',
+    'const killedAlive = await probe(true), liveAlive = await probe(false);',
+    'console.log(JSON.stringify({ killedAlive, liveAlive }));',
+  ].join("\n");
+  const r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", src], { encoding: "utf8", input: text, timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim());
+}
+test("B3a G7b: kill() releases the fallback ring (live lane keeps it)", T, () => {
+  assert.deepEqual(g7b(SRC), { killedAlive: false, liveAlive: true });
+});
+test("B3a G7b control: killNoRingNull (kill() keeps ring) -> the ring stays alive", T, () => {
+  assert.deepEqual(g7b(cutAfter(SRC, "function kill() {", "ring = null;")), { killedAlive: true, liveAlive: true });
+});
+
+test("B3a A7j control: gateNoAcked (drain gate ignores acked) -> A7j FAILS", T, async () => {
+  const mb = await mutant(["fbTail !== fbHead || acked !== fbHead", "fbTail !== fbHead"]);
+  assert.throws(() => a7j(mb), /the delivered count was posted/);
 });

@@ -292,8 +292,8 @@ and M-08 (Amendment A4).
   forever, no nak) must fail `handshakeOk`.
 
 Decided (see Q6 in "M3 decisions" and the B3a note): REJECTED is push
-code 5; `lw:mb:nak {id, gen, why}` and `lw:mb:ack {id, gen, credit,
-attached}` are the payloads. (Was: open, M3's pick as M-04 says for the
+code 5; `lw:mb:nak {id, gen, why}` and `lw:mb:ack {id, gen, delivered,
+attached}` (B3a-3; was credit) are the payloads. (Was: open, M3's pick as M-04 says for the
 other four outcomes.)
 
 ## T-08 -- M3 B0 parity
@@ -355,8 +355,9 @@ proposed; none is code yet.
   SLOT_TOO_SMALL 3, RETIRED 4, REJECTED 5. The codes are statics on
   `mailbox`, not new exports. Zero-box: `push(src, off)` takes a typed
   array and a Smi offset. `lw:mb:nak {id, gen, why}`: why 1 byteLength,
-  2 CAP, 3 W, 4 TYPE, 5 GEN, 6 not a SAB. One `lw:mb:ack {id, gen, credit,
-  attached}` carries both the M-08 credit and the A4 verdict. FIFO across
+  2 CAP, 3 W, 4 TYPE, 5 GEN, 6 not a SAB. One `lw:mb:ack {id, gen, delivered,
+  attached}` (B3a-3; was credit) carries both the M-08 credit and the A4
+  verdict. FIFO across
   the fallback -> SAB switch: the producer stores its fallback count in FBN
   before its first SAB TAIL store; the consumer reads the SAB only after it
   has delivered FBN fallback records.
@@ -444,7 +445,8 @@ proposed; none is code yet.
     window is CAP; it opens on the consumer's first message for the id
     (hello, ack or nak), and is decremented only after `post()` returned, so
     a throwing post() accepts nothing.
-  - The verdict is `lw:mb:ack {id, gen, credit, attached}` or
+  - The verdict is `lw:mb:ack {id, gen, delivered, attached}` (B3a-3; was
+    credit; see the B3a-3 bullet below) or
     `lw:mb:nak {id, gen, why}`. On an attached ack the producer stores its
     fallback count in FBN (word 33) before its first TAIL store, then gate
     goes to 0 (the SAB path).
@@ -453,27 +455,38 @@ proposed; none is code yet.
     mode "transfer" and stays lossless on the fallback.
   - AD5: the consumer's `mode` reports "transfer" after ANY nak (every
     configured mode) and keeps delivering the fallback, lossless.
-  - AD6 B2: credit owed by an ack whose post() threw stays in `owed`; the
-    next drain retries it (`fbTail !== fbHead || owed !== 0`).
-  - Limit (AD7 b; AD7 recorded it as accepted on a wrong trace): an ack
-    post() that delivers and THEN throws leaves its credit in `owed`; the
-    next drain re-posts it plus any credit delivered since. If the re-post
-    fits (credit <= CAP - window) the producer is credited twice and can
-    send past CAP: the consumer's overflow check kills the lane, every
-    record the consumer still held and every one pushed OK after the throw
-    is lost, and push ends at FULL forever (scratch probe: 12 OK pushes
-    after the throw, 0 delivered). If it does not fit, the producer
-    ignores it whole and loses the credit it legitimately carried: the
-    window shrinks by that much for the lane's life (FULL forever once
-    the loss reaches CAP). Decided (maintainer,
-    2026-10-21): engine fix in B3a-3 -- the ack carries the consumer's
-    cumulative delivered count (mod 2^32) and the producer takes the delta,
-    so a re-post is idempotent. No test gates it yet.
-  - Known gaps (AD7 c, d): killNoRingNull and ctorCatchNoDead (ring
-    retention after a kill / constructor failure) have no test. Fallback
-    counters past 2^30 box on 31-bit-Smi engines (fallback path only, which
-    already allocates); the wrap at 2^31 is untested (counters cannot be
-    seeded).
+  - AD6 B2 (amended by B3a-3, AD9): an ack whose post() threw is not marked
+    sent (`acked` stays behind `fbHead`); the next drain re-posts it, and the
+    drain gate is `fbTail !== fbHead || acked !== fbHead`. Gated by A7j.
+  - Fixed (B3a-3, AD9; was "Limit (AD7 b)", recorded as accepted on a wrong
+    trace): an ack post() that delivers and THEN throws used to leave its
+    credit in `owed`, and the re-post could credit the producer twice (the
+    consumer's overflow check then killed the lane and every record held or
+    pushed after the throw was lost, FULL forever) or, out of range, be
+    ignored whole and shrink the window for the lane's life. Now the ack
+    carries `delivered` = the consumer's cumulative fallback count (Int32,
+    wraps `| 0`). The producer keeps `last` (starts 0, never reset), takes
+    `d = (delivered - last) | 0`, accepts only `d` in `[0, CAP - credit]`
+    (then `credit += d; last = delivered`), and otherwise ignores the whole
+    ack (credit AND attached) while the window still opens. A re-post
+    carries the current count, so it is idempotent: a throw-after-deliver
+    credits `d` once and the re-post adds 0. Rename, not reuse: a peer that
+    still sends `{credit}` has no `delivered` and is ignored (FULL, fail
+    closed); B3b sealed consumers must ack with `delivered`. The attaching
+    ack carries `delivered: fbHead` and does not write `acked`. Gated by G1
+    and G2 (queued pair, re-post), G4a (out-of-range attaching ack does not
+    attach), G4b (an ignored ack still opens the window), G5 (accept range),
+    G6 (the 2^31 wrap, counters seeded by source splice). Mutant controls in
+    the suite: noLastUpdate (G1), attachBeforeRange (G4a), openAfterRange
+    (G4b), deltaNoWrap (G6), gateNoAcked (A7j).
+  - Gated (B3a-3, AD9 c; was "Known gaps (AD7 c, d)"): ring retention after
+    a kill / constructor failure is gated by G7a (a consumer whose rec on()
+    installs then throws has an inert listener; mutant ctorCatchNoDead) and
+    G7b (child --expose-gc probe: kill() releases the ring, a live lane
+    keeps it; mutant killNoRingNull). Both were written as mutant-teeth
+    gates and pass on 082daed. The wrap at 2^31 is gated by G6. Fallback
+    counters past 2^30 still box on 31-bit-Smi engines (fallback path
+    only, which already allocates); unchanged.
 
 Deltas to decisions/0002 M-03 (explicit, not silent):
 
@@ -488,9 +501,12 @@ Deltas to decisions/0002 M-03 (explicit, not silent):
 
 Maintainer rulings (2026-10-18):
 
-- **Merged ack: DECIDED (accepted).** One `lw:mb:ack {id, gen, credit,
-  attached}`. The first ack is the A4 verdict and carries credit 0; later
-  acks carry the M-08 credit. Amends decisions/0002:209-211 (M-08, one
+- **Merged ack: DECIDED (accepted).** One `lw:mb:ack {id, gen, delivered,
+  attached}` (B3a-3; was credit). The first ack is the A4 verdict and
+  carries the fallback count so far (fbHead: the fallback records
+  delivered before the offer was handled -- e.g. 2 in A7m, 1 after an
+  onRecord throw); later acks carry the cumulative count, which the producer takes as a credit
+  delta (M-08). Amends decisions/0002:209-211 (M-08, one
   credit ack per drain) and decisions/0002:392-395 (A4, ack as verdict).
 - **FBN FIFO rule: DECIDED (accepted).** The producer stores its
   fallback-record count in FBN (word 33) before its first SAB TAIL store.
@@ -507,8 +523,8 @@ Q5-Q8 are decided: see "M3 decisions" above. The original text is kept.
 - **Q5.** Thread count for L10's wake-up bursts beyond "single thread" for
   the arm count; and whether L4 / L10 each need a worker variant.
 - **Q6.** The numeric encoding of REJECTED and the nak / ack payloads (T-07).
-  Decided: REJECTED 5; nak `{id, gen, why}`, ack `{id, gen, credit,
-  attached}` (see Q6 above and the B3a note).
+  Decided: REJECTED 5; nak `{id, gen, why}`, ack `{id, gen, delivered,
+  attached}` (B3a-3; was credit; see Q6 above and the B3a note).
 - **Q7.** The seeds and PRNG for any randomized op stream (L1, L4 mixed
   ops, L6) and the asserted coverage floor; the suite rule wants a seeded
   32-bit PRNG with independent key and op streams, which M3's coder chooses.
