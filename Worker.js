@@ -476,21 +476,26 @@ function makeFrameChannel(transport, layout, options) {
 //               construction (sab null on a producer without a SAB) and
 //               re-posted on every lw:mb:hello with its id until the verdict.
 //   lw:mb:hello { id }             consumer -> producer, at construction.
-//   lw:mb:ack   { id, gen, credit, attached }  consumer -> producer: the
-//               attaching verdict (credit 0, attached true), then one per
-//               fallback drain (credit = records delivered since the last
-//               ack post() returned, attached = the consumer holds the SAB
-//               views).
+//   lw:mb:ack   { id, gen, delivered, attached }  consumer -> producer: the
+//               attaching verdict (delivered = the fallback records delivered
+//               before the offer was handled, attached true), then one per
+//               fallback pass that completes (none when onRecord throws or the
+//               lane dies inside it; delivered = the cumulative count of
+//               fallback records delivered, an Int32 that wraps mod 2^32;
+//               attached = the consumer holds the SAB views).
 //   lw:mb:nak   { id, gen, why }   consumer -> producer, the refusing verdict.
 //   lw:mb:rec   { id, v }          producer -> consumer, one fallback record
 //               (v a fresh Int32Array / Float64Array of W elements).
 // Credit: the producer's window is 0 until the first consumer message for its
 // id (hello, or an ack / nak of gen 1), then opens to CAP; each lw:mb:rec
-// spends one, each ack returns `credit` (not an integer in [0, CAP - window]:
-// its credit and attached are ignored; it still opens the window). push()
-// returns FULL at window 0, so the consumer's CAP-record fallback ring cannot
-// overflow. Before the verdict, and on a "transfer" lane, every push() takes
-// the fallback.
+// spends one, each ack returns the difference between its `delivered` and the
+// last count the producer accepted (a wrapping Int32 subtraction); a
+// `delivered` that is not an Int32, or a difference outside [0, CAP - window],
+// has its credit and attached ignored and still opens the window; a count the
+// producer already accepted adds 0 when re-posted (an ack whose post() threw
+// before sending is credited in full by its re-post). push() returns FULL at
+// window 0, so the consumer's CAP-record fallback ring cannot overflow. Before
+// the verdict, and on a "transfer" lane, every push() takes the fallback.
 // Verdict (consumer, latched once): an offer this end cannot read as a SAB
 // (mode "transfer", no SAB / COI, not a real SharedArrayBuffer) -> nak why 6;
 // a real one whose STATE is not 0 -> ignored (no reply, no verdict); one whose
@@ -753,9 +758,12 @@ function makeMailbox(transport, layout, options) {
 
   var disposed = false, draining = false, dead = false, sw = 0, offSab = null, offRec = null;
   // Fallback ring: CAP records, allocated on the first lw:mb:rec. fbTail counts
-  // records received, fbHead records delivered (both wrap mod 2^32); owed is
-  // credit delivered but not yet acked (carried past an onRecord throw or a
-  // throwing ack post(), and retried by the next drain()).
+  // records received, fbHead records delivered (both wrap mod 2^32); acked is
+  // the count carried by the last fallback-drain ack whose post() returned.
+  // While it differs from fbHead (an onRecord throw after some deliveries, or
+  // a throwing ack post()), drain() runs the fallback pass even with the ring
+  // empty, and the first such pass that completes posts the current count. A
+  // kill or dispose inside onRecord also leaves it behind; nothing is posted.
   var ring = null, fbHead = 0, fbTail = 0, acked = 0;
   // Fail closed: deliver nothing more, ever (drain returns 0; listeners inert).
   function kill() {
@@ -763,7 +771,8 @@ function makeMailbox(transport, layout, options) {
     if (i32 !== null) Atomics.store(i32, 65, 1);
     i32 = null; pv = null; ring = null;
   }
-  // Deliver the fallback ring, then post one ack for everything delivered.
+  // Deliver the fallback ring, then post one ack carrying the cumulative
+  // delivered count (fbHead), not a per-drain amount.
   function fbDrain() {
     var c = 0;
     while (fbHead !== fbTail) {
@@ -846,11 +855,11 @@ function makeMailbox(transport, layout, options) {
     // the SAB's (`view` is the payload view at byte 384). The view is live only
     // inside the callback; HEAD (fbHead on the fallback) is stored after it
     // returns, so a throw leaves that record to be redelivered by the next
-    // drain(). A fallback pass posts one lw:mb:ack returning the credit owed.
-    // Returns the count delivered; 0 when disposed, dead or nested. The SAB is
-    // read only once FBN fallback records were delivered. A TAIL outside
-    // [HEAD, HEAD + CAP] is corrupt: mark STATE retired, detach (attached ->
-    // false) and deliver nothing more, ever (fail closed).
+    // drain(). A fallback pass posts one lw:mb:ack carrying the cumulative
+    // delivered count. Returns the count delivered; 0 when disposed, dead or
+    // nested. The SAB is read only once FBN fallback records were delivered. A
+    // TAIL outside [HEAD, HEAD + CAP] is corrupt: mark STATE retired, detach
+    // (attached -> false) and deliver nothing more, ever (fail closed).
     drain: function () {
       if (draining || dead) return 0;
       draining = true;
@@ -1347,12 +1356,10 @@ export function frameChannel(transport, layout, options) {
  * reserved for the slab and never returned in this release. push() never
  * drops silently and never throws on a valid typed array, except that a
  * transport post() throwing on the fallback propagates (that record is not
- * accepted: no credit spent). Limit (decisions/0003 B3a note, AD7 b; engine
- * fix scheduled as B3a-3): an ack post() that delivers and THEN throws is
- * re-posted by the next drain, which can credit the producer twice; it can
- * then send past CAP, the consumer's overflow check kills the lane, every
- * record it still held and every one pushed OK after is lost, and push() ends
- * at FULL forever. An i32 lane stores ToInt32 of each value (no validation).
+ * accepted: no credit spent). A consumer ack post() that throws in drain(),
+ * before or after the transport sent the ack, is re-posted by a later drain()
+ * with the current count; the producer never credits a record twice. An i32
+ * lane stores ToInt32 of each value (no validation).
  * Consumer: `drain()` calls `options.onRecord(view, offset)` once per
  * record, fallback records first (`view` = the lane's fallback ring), then
  * the SAB's (`view` = the payload view), both Int32Array / Float64Array
