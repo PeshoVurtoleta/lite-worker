@@ -27,7 +27,9 @@
     "check": "node --check Worker.js && tsc --noEmit --strict Worker.d.ts",
     "gate": "node --expose-gc bench/gc-gate.mjs",
     "soak": "node --expose-gc bench/frame-soak.mjs",
-    "torture": "node --expose-gc test/torture.mjs"
+    "torture": "node --expose-gc test/torture.mjs",
+    "import-audit": "node test/tools/import-audit.mjs",
+    "suite-run": "suite-run ."
   },
   "keywords": [
     "worker",
@@ -75,6 +77,7 @@
   },
   "devDependencies": {
     "@zakkster/lite-gc-profiler": "^1.11.0",
-    "@zakkster/lite-leak": "^1.8.1"
+    "@zakkster/lite-leak": "^1.8.1",
+    "@zakkster/lite-utils": "1.5.2"
   }
 }

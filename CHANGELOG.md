@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own-key options, drain TAIL bound, a throwing transport off() (called
   once, after teardown; the constructor keeps the original error), and
   a ctx.mailbox round-trip with a real worker.
+- Repo-only tooling on the exact-pinned devDependency
+  `@zakkster/lite-utils` 1.5.2: `npm run import-audit` (importing `Worker.js`
+  must have no side effects; must-fail control on every run) and
+  `npm run suite-run` (V8 before / after diffs of the mailbox `push` /
+  `drain`; reported, never a gate).
 
 ### Documentation
 

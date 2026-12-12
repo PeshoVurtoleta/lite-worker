@@ -141,10 +141,11 @@ From `RESEARCH.md` section 3:
 
 ### Gates (planned)
 
-DETERMINISTIC tier, gated on every run by two separate scripts: `npm test`
-(`test/Worker.test.js`) and `npm run torture` (`node --expose-gc
-test/torture.mjs`, not part of `npm test`); full list in decisions/0002 M-12;
-design in decisions/0003:
+DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
+(`test/Worker.test.js`), `npm run torture` (`node --expose-gc
+test/torture.mjs`) and `npm run import-audit` (last bullet below); the last two
+are not part of `npm test`. Full list of the mailbox gates in decisions/0002
+M-12; design in decisions/0003:
 
 - Oracle: per-producer exactly-once, in-order `(producerId, counter)` on every
   SPSC lane, both directions, Int32 and Float64. MPMC: exactly-once RESULTS
@@ -173,6 +174,10 @@ design in decisions/0003:
   cannot run FAILS. 0 B/message is the target (expected), not the gate.
 - Parity with 1.4.0 for every existing export (`frameChannel`, `post`,
   `call`) against `git show HEAD:Worker.js`.
+- Import side effects (`sideEffects: false`): `npm run import-audit`
+  (`test/tools/import-audit.mjs`) must read CLEAN on `Worker.js`, with a
+  must-fail control on every run (a copy with one added global write reads
+  DIRTY). Node 24 / 26 / 27 only; NO-VERDICT is a FAIL.
 
 STATISTICAL tier, once per release, under `quiet-lock.mjs`:
 
@@ -189,6 +194,9 @@ REPORTED tier:
 - `Atomics.waitAsync` engine coverage and bytes per arm (engine-owned), with
   provenance.
 - C1-r / C2-r / C10-r firing rates, if they miss 100/100.
+- `npm run suite-run -- --before FROZEN.js --after Worker.js`: V8 bytecode,
+  deopt, shape and inlining diffs of the mailbox `push` / `drain` between two
+  builds (`bench/lite/mailbox/`). Its verdicts are never a gate.
 
 ### Order
 
