@@ -18,7 +18,7 @@
 
 ## Context
 
-`frameChannel` (`Worker.js:148-425`) is single-producer and latest-wins: a
+`frameChannel` (`makeFrameChannel` in `Worker.js`) is single-producer and latest-wins: a
 renderer gets the newest frame and older ones are dropped by design. Every
 lossless path in the package today is `postMessage`. The pool measured that
 transport at ~1.1 KB/job on Node 26 and ~1.4 KB/job on Node 22
@@ -248,7 +248,7 @@ empty -> non-empty edge, not one per message.
   requirement (`:208-211`).
 - **Upgrade.** The consumer starts on the fallback and upgrades only on a
   real `SharedArrayBuffer` whose byteLength, CAP, W, TYPE and GEN all match:
-  the same fail-closed guard as `lw:fc:sab` (`Worker.js:327-328`,
+  the same fail-closed guard as `lw:fc:sab` (`m.sab instanceof SharedArrayBuffer`,
   decisions/0001 W-10). PR-1, 2026-12-13: GEN matches only if `msg.gen` is a
   positive Int32 and equals the SAB word. The verdict is given once per
   generation, not once per consumer; a newer producer on the same id is

@@ -660,3 +660,114 @@ test("31. W4: consumer telemetry (shared) -- read-driven sentinels, not delivery
   assert.ok(!Number.isNaN(cons.received) && !Number.isNaN(cons.lastFrame), "getters never go NaN after dispose");
   prod.dispose();
 });
+
+// --- 32-34. the fence behind readInto() (ARM) -------------------------------
+// On ARM the last SEQ load may run before the plain loads of the copy, unless an
+// Atomics.store stands between them. These three pin WHERE that store is, WHAT it
+// writes to, and what its word costs. They cannot see a torn frame: one thread.
+// test/torture/frame-tear.mjs has the two real threads.
+
+// Synchronous typed pair: a post() is delivered before it returns.
+function pairSync() {
+  const mk = () => ({
+    raw: new Set(), typed: new Map(), other: null,
+    onRaw(fn) { this.raw.add(fn); return () => this.raw.delete(fn); },
+    send(buf) { for (const f of [...this.other.raw]) f(buf); },
+    on(type, fn) { let s = this.typed.get(type); if (!s) this.typed.set(type, s = new Set()); s.add(fn); return () => s.delete(fn); },
+    post(type, data) { for (const f of [...(this.other.typed.get(type) || [])]) f(data); }
+  });
+  const a = mk(), b = mk(); a.other = b; b.other = a; return [a, b];
+}
+
+// SharedArrayBuffer with every construction seen first; `instanceof` still works.
+function watchSab(before) {
+  return new Proxy(SharedArrayBuffer, { construct(T, args) { before(args[0]); return new T(...args); } });
+}
+
+test("32. readInto: SEQ, FRAMES, PUB, copy, a store to the consumer's own word, SEQ", { skip: !SAB_OK }, () => {
+  const [pt, ct] = pairSync();
+  const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+  let lane = null;
+  ct.on("lw:fc:sab", (m) => { lane = m.sab; });
+  const cons = frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "shared" });
+  assert.equal(cons.mode, "shared", "attached over the synchronous pair");
+  assert.ok(lane instanceof SharedArrayBuffer, "the test holds the lane's own buffer");
+  assert.equal(prod.produce((f) => { f.fill(7); }), true);
+
+  const WORD = ["SEQ", "PUB", "FRAMES", "reserved"];
+  const where = (ta, i) => (ta.buffer === lane ? "lane " + WORD[i] : "own word at byte " + (ta.byteOffset + 4 * i));
+  const log = [];
+  const dst = new Float32Array(4);
+  dst.set = function (src) {
+    log.push("copy from " + (src.buffer === lane ? "lane" : "elsewhere"));
+    Float32Array.prototype.set.call(this, src);
+  };
+  const names = Object.getOwnPropertyNames(Atomics).filter((k) => typeof Atomics[k] === "function");
+  const saved = new Map(names.map((k) => [k, Atomics[k]]));
+  let ok;
+  try {
+    for (const k of names) {
+      Atomics[k] = function (ta, i, ...rest) { log.push(k + " " + where(ta, i)); return saved.get(k)(ta, i, ...rest); };
+    }
+    ok = cons.readInto(dst);
+  } finally {
+    for (const k of names) Atomics[k] = saved.get(k);
+  }
+  assert.equal(ok, true);
+  assert.deepEqual([...dst], [7, 7, 7, 7]);
+  assert.deepEqual(log, ["load lane SEQ", "load lane FRAMES", "load lane PUB", "copy from lane", "store own word at byte 128", "load lane SEQ"]);
+  prod.dispose(); cons.dispose();
+});
+
+test("33. readInto: one 256-byte SharedArrayBuffer per attach, none per read", { skip: !SAB_OK }, () => {
+  const [pt, ct] = pairSync();
+  const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+  prod.produce((f) => { f.fill(3); });
+  const dst = new Float32Array(4);
+  const Native = globalThis.SharedArrayBuffer;
+  const sizes = [], cons = [];
+  let good = 0, perAttach;
+  try {
+    globalThis.SharedArrayBuffer = watchSab((n) => { sizes.push(n); });
+    for (let k = 0; k < 3; k++) cons.push(frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "shared" }));
+    perAttach = sizes.slice();
+    for (let i = 0; i < 100000; i++) if (cons[0].readInto(dst)) good++;
+  } finally {
+    globalThis.SharedArrayBuffer = Native;
+  }
+  assert.deepEqual(cons.map((c) => c.mode), ["shared", "shared", "shared"]);
+  // The later hellos are answered to the attached consumers too: they ignore the copy.
+  assert.deepEqual(perAttach, [256, 256, 256], "one per attach, and none for a repeated offer");
+  assert.equal(good, 100000);
+  assert.equal(sizes.length - perAttach.length, 0, "readInto() allocated SharedArrayBuffers");
+  prod.dispose(); for (const c of cons) c.dispose();
+});
+
+test("34. attach: if the consumer's own word cannot be allocated, it stays on the ring", { skip: !SAB_OK }, () => {
+  const [pt, ct] = pairSync();
+  const cons = frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "auto" });
+  const meta = { sab: new SharedArrayBuffer(16 + cons.count * 16), stride: 4, capacity: 1, kind: "f32", count: cons.count, byteLength: 16 };
+  const dst = new Float32Array(4);
+  const Native = globalThis.SharedArrayBuffer;
+  const boom = new RangeError("no shared memory left");
+  try {
+    globalThis.SharedArrayBuffer = watchSab(() => { throw boom; });
+    assert.throws(() => pt.post("lw:fc:sab", meta), (e) => e === boom, "the allocation ran and its error came out");
+  } finally {
+    globalThis.SharedArrayBuffer = Native;
+  }
+  assert.equal(cons.mode, "transfer", "a failed attach left the consumer half shared");
+  pt.send(new Float32Array([5, 6, 7, 8]).buffer);
+  assert.deepEqual([...cons.read()], [5, 6, 7, 8], "the ring still delivers");
+  assert.equal(cons.readInto(dst), true);
+  assert.deepEqual([...dst], [5, 6, 7, 8]);
+
+  pt.post("lw:fc:sab", meta);
+  assert.equal(cons.mode, "shared", "a re-sent offer attaches");
+  const hdr = new Int32Array(meta.sab, 0, 4);
+  new Float32Array(meta.sab, 16 + 16, 4).fill(9);
+  hdr[0] = 2; hdr[1] = 1; hdr[2] = 1;
+  assert.equal(cons.readInto(dst), true);
+  assert.deepEqual([...dst], [9, 9, 9, 9]);
+  cons.dispose();
+});

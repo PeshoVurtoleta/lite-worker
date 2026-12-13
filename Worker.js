@@ -313,6 +313,7 @@ function makeFrameChannel(transport, layout, options) {
   var onFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
   var lastFrame = -1;        // shared mode: last FRAMES counter observed
   var torn = 0;              // shared mode: reads that lost the seqlock race
+  var fence = null;          // shared mode: this consumer's own word, see readInto()
 
   // A consumer always starts on the transferable path and upgrades in place if
   // the producer hands over a SharedArrayBuffer, so neither side has to agree
@@ -326,6 +327,9 @@ function makeFrameChannel(transport, layout, options) {
       // the transferable ring.
       if (disposed || hdr || !m || !m.sab || !(m.sab instanceof SharedArrayBuffer)) return;
       if (m.byteLength !== byteLength || (m.count | 0) !== count) return; // layout mismatch: stay on transfer
+      // First: if this throws, hdr is still null and the consumer stays on the ring. Word at byte 128
+      // of 256: nothing else can share its 128-byte line, however the block is aligned.
+      fence = new Int32Array(new SharedArrayBuffer(256), 128, 1);
       attachShared(m.sab);
       if (off) { off(); off = null; }   // the raw path is no longer used
       display = null; view = null;
@@ -353,13 +357,14 @@ function makeFrameChannel(transport, layout, options) {
     get mode() { return hdr ? "shared" : "transfer"; },
     get shared() { return !!hdr; },
     kind: kind, stride: stride, capacity: capacity, byteLength: byteLength, count: count,
-    // Non-destructive read of the freshest frame, or null before the first one.
-    // Safe to call every rAF and allocates nothing (views are cached: one per
-    // slot in shared mode, one per buffer in transfer mode).
+    // The newest frame as a live view, or null before the first one. Allocates nothing.
+    // Shared: the slot held a complete frame when PUB was loaded. After that nothing protects it, on any
+    // CPU: the producer may refill it at any time, also while you read it, and `hasNew` does not say so.
+    // Transfer: yours until the next frame arrives (a message); then it is sent back, and a real
+    // transport detaches the view. To keep or compare a frame, use readInto().
     read: function () {
       if (hdr) {
-        // Seqlock acquire: an odd SEQ means a publish is mid-flight, so take the
-        // previous stable slot rather than a half-swung pointer.
+        // An odd SEQ only bumps `torn`: no wait, no retry. PUB names a slot that was complete when stored.
         var s0 = Atomics.load(hdr, SEQ);
         if (s0 & 1) { torn++; s0 = Atomics.load(hdr, SEQ); }
         var f = Atomics.load(hdr, FRAMES);
@@ -372,11 +377,11 @@ function makeFrameChannel(transport, layout, options) {
       readSinceSwap = true;
       return view;
     },
-    // Tear-free snapshot: copies the newest frame into `dst` and re-checks the
-    // seqlock, retrying if the producer published mid-copy. Use this when the
-    // consumer holds the data across a yield; read() is the fast path for a
-    // renderer that consumes it immediately. Returns false if nothing is
-    // published yet or the retries were exhausted.
+    // Copies the newest frame into `dst`, re-checks SEQ, retries (4 tries) if a publish landed during the
+    // copy. false: nothing published yet, or every try lost the race.
+    // Shared mode is tear-free by ARM's rules (x86: its load order) and V8's code, NOT by the JS spec: the
+    // copy races with the fill. The store to `fence` keeps the copy's loads before the SEQ re-check.
+    // test/torture/frame-tear.mjs matches that store and the re-check by text.
     readInto: function (dst) {
       if (!hdr) {
         if (display === null) return false;
@@ -388,6 +393,7 @@ function makeFrameChannel(transport, layout, options) {
         var f = Atomics.load(hdr, FRAMES);
         if (f === 0) return false;
         dst.set(slots[Atomics.load(hdr, PUB)]);
+        Atomics.store(fence, 0, 0);
         if (Atomics.load(hdr, SEQ) === s0) {        // nothing published mid-copy
           if (lastFrame >= 0 && f > lastFrame + 1) dropped += f - lastFrame - 1;
           lastFrame = f;
@@ -402,7 +408,7 @@ function makeFrameChannel(transport, layout, options) {
       return display !== null && !readSinceSwap;
     },
     get dropped() { return dropped; },
-    /** Shared mode only: reads that raced an in-flight publish and retried. */
+    /** Shared mode only: readInto() tries a publish landed in, plus read() calls that met one in progress. */
     get torn() { return torn; },
     // Consumer telemetry. transfer: frames arrived on the ring (arrival-driven).
     // shared: frames observed as of the last read (read-driven, NOT publish-driven --
@@ -419,7 +425,7 @@ function makeFrameChannel(transport, layout, options) {
       if (offSab) offSab();
       display = null;
       view = null;
-      hdr = null; slots = null; sab = null;
+      hdr = null; slots = null; sab = null; fence = null;
     }
   };
 }
