@@ -7,6 +7,7 @@ clears **every** gate the entry names.*
 Scope: `@zakkster/lite-worker` (frameChannel, post / call / on, and the unreleased `mailbox()`
 lane of track M), state at ba40d8d (2026-12-13);
 A11, B5, C4, D7 and F4 come from wave 2 (B3b-1, af7b911), A12 to A15, C5, D8 and F5 from wave 3.
+A16, A17, B6, C6 to C9, D9, D10, E3 to E5 and F6 to F8 come from wave 3b (PR-1 ae59ab5, a24d22d).
 The `bye` half of B3b, B5 (slab, waitAsync) and M5 (MPMC) are designs, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -274,10 +275,40 @@ the current TAIL that notifies itself.
 **Evidence.** One M4 Pro, Node v26.8.2, 2026-12-13. Producer disposes with `lw:mb:rec` messages in
 flight, main busy in short slices, 40 lanes per cell: 30 and 40 of 40 lanes were left with records;
 0 of 40 with the rule below. The first suite had an idle main and missed it.
-**Verdict.** DO NOT. Teardown stores FBN before STATE 1; the consumer stops only when fbHead has
-reached FBN.
-**Source.** `.handoff/research/b5/raw/w1b.txt`, `review1/r4.out`.
-**Reopen only if:** another signal tells the consumer how many fallback records are still coming.
+**Update 2026-12-13.** The first repair (teardown stores FBN, the consumer stops once fbHead has
+reached it) is refused too. On a PR-1 build a watched consumer that stops when its producer ends
+leaves the replacement at FULL: 30 of 40 chains of 10 producers stuck, in each of 3 cells, two runs,
+no record lost. A consumer that keeps watching passed 40 of 40 (5,613 of 5,613 records). Keeping the
+watch without the FBN store left 0 of 120 lanes short.
+**Verdict.** DO NOT. The watch goes on across producers, with no waiter armed while there is none,
+and teardown does not store FBN (rulings Q-W5, Q-W6).
+**Source.** `.handoff/research/b5/raw/w1b.txt`, `review1/r4.out`; `.handoff/b5/probe/RESULT.md`
+cell 5, `probe/raw/run1/t-c5.txt`, `raw/run2/t-c5.txt`, `t-w1b.txt`; `.handoff/b5/RULINGS-w3b.md`.
+**Reopen only if:** a build that stops passes the replacement chains and leaves no lane short.
+
+### A16. The lost-offer repair, first two forms
+
+**Tried.** Two ways to let a producer recover when its offer or its answer is lost (PR-1b).
+**Evidence.** 2026-12-13, deterministic transport, CAP 4. (1) The hello listener drops the whole SAB:
+if the attaching ack is already behind that hello, the window opens with no SAB, 4 records go to
+nobody, then FULL for ever (0,0,0,0,1,1), also after a second consumer exists. With only the offer's
+SAB nulled the lane ends RETIRED (0,0,0,0,4,4). (2) Repeating the offer while there is no verdict
+yet, instead of while the window has never opened: a remounted consumer attaches with FBN 4 against
+0 delivered, 8 accepted, 0 delivered.
+**Verdict.** REFUSED. Null the offer's SAB only, and repeat only while the window has never opened.
+**Source.** `decisions/0002` Amendment PR-1; tests "PR-1b A22", "PR-1b A24" (mutants dropNow,
+owedVd); `.handoff/lanes-w3b/A/b1/sched-new.log`.
+**Reopen only if:** a mechanism strands no lane with an ack in flight and repeats nothing on a
+generation whose window has opened.
+
+### A17. Slab: the slot size in the header rounded up to 8 bytes
+
+**Tried.** The slab prototype stored SLOT_BYTES rounded, as 0003 D3 had it.
+**Evidence.** 2026-12-13, prototype on a PR-1 build. i32 `slotWords` 1 and 2 then both read 8: a
+producer with 2 and a consumer with 1 attach with no nak, 8 records accepted, 0 delivered.
+**Verdict.** DO NOT. The header holds the exact size; only the region is rounded.
+**Source.** `.handoff/b5/probe/RESULT.md`, `probe/raw/run1/c3-c6.txt`.
+**Reopen only if:** another header word tells the two layouts apart.
 
 ---
 
@@ -354,6 +385,28 @@ off() that leaves its listener ...", control recUnsealed.
 **Source.** `.handoff/lanes-w2/A/rvw1/`; `.handoff/b3/b3b/fix1/`.
 **Reopen only if:** a listener is added to either role without the retired-state check.
 
+### B6. A replacement producer never got going, and the consumer took any GEN (was F4 and F1)
+
+**Found.** F1: 2026-12-12, audit F-02. F4: 2026-12-13, review 2 of B3b-1, widened by the main
+session. A consumer gave one verdict per life and its counts did not restart, so a second producer
+with the same id got FULL for ever. It also compared the SAB's GEN with `m.gen` only: offers with
+gen 2, 0 and -1 attached.
+**Evidence.** Main probe, CAP 4, on 626e4413: after a first producer had finished its handshake, the
+second got FULL on all 12 pushes, in transfer and in shared mode. On 81ce2778 all 12 arrive in each
+cell. PR-1 stopped once at review: the takeover lost nothing, but one lost handshake message left a
+replacement at FULL for ever. Both such cases are repaired. Main's own run: 74 of the 215 tests in
+test/mailbox.test.js fail on 626e4413, 0 on 81ce2778. The thread-order checker (C9) found 10,052 of
+10,052 orders bad on 626e4413 and 0 of 21,482 on 81ce2778.
+**Verdict.** FIXED in ae59ab5. GEN counts the producers that ended on the transport; the consumer
+gives one verdict per generation and delivers the old producer's records first. A valid GEN is a
+positive Int32 equal to the SAB word. The fix first planned for F1 ("also require m.gen === 1")
+would refuse every replacement: never apply it (law 7). What stays open: E3, E5, F5, and a
+replacement stays at FULL when a dead consumer's why-7 nak is lost (pinned by a test).
+**Source.** `decisions/0002` Amendment PR-1; `decisions/0003` PR-1 note; tests "PR-1 A1" to
+"PR-1b A29"; `.handoff/lanes-w3b/A/gate2/`, `fix1/run.log`.
+**Reopen only if:** a replacement stays at FULL on a schedule that loses no message, or a gate of
+those tests is dropped.
+
 ---
 
 ## C. Gates given teeth
@@ -429,6 +482,50 @@ at FULL forever. The reviewer's fuzz, with throwing posts, found 12 and 8 bad se
 `.handoff/lanes-w3/A/NEXT-A.md`.
 **Reopen only if:** never read "0 bad" from a fuzz that has no mutant per throw site.
 
+### C6. Three repair mutants that the fuzz cannot reach
+
+**Found.** 2026-12-13, PR-1b. Mutants owedAfter, owedVd and owedStays survive the re-entrant fuzz
+(owedAfter: 0 bad of 20,000 seeds), although that fuzz arms its throws per post site and depth (C5).
+**Verdict.** Directed tests kill them: A23, A24, A25, and A22 for dropNow. Keep those tests.
+**Source.** tests "PR-1b A22" to "PR-1b A25"; `.handoff/lanes-w3b/A/fuzz2.mjs`, `b1/`.
+**Reopen only if:** the fuzz arms those schedules and kills the three on its own.
+
+### C7. A replacement hides a missing teardown notify
+
+**Found.** 2026-12-13, B5 probe. The control for "the producer's teardown must notify TAIL" passed:
+20 of 20 chains, twice in both runs. The next producer's adoption wakes the waiter by itself; only a
+build without both wakes failed (15 and 13 of 20 chains short).
+**Verdict.** Gate that notify on the waiter after the producer's end, with no replacement: without it
+one waiter stays and ARMED reads 1.
+**Source.** `.handoff/b5/probe/RESULT.md` cell 5, `probe/raw/run1/t-c5.txt`.
+**Reopen only if:** adoption stops waking the waiter.
+
+### C8. T3 is close to blind to the readInto() defect (F6)
+
+**Found.** 2026-12-13. Torture tier T3 uses 512-float frames. On the shipped code two 16-cell probe
+runs returned torn frames at 16 and 64 floats and none at 512 or 4,096. T3 itself failed 1 of 200
+loaded torture runs of HEAD, with one torn frame in 418,754 (TORTURE_SEED=190056). A seed does not
+replay a race between threads.
+**Verdict.** A seqlock gate needs short frames, two slots and a producer with no pause, beside the
+old text and a no-re-check build that must fail. Planned with the fix.
+**Source.** `.handoff/research/resources-2026-12-13/RESULT.md` P2;
+`.handoff/lanes-w3b/C/evidence/m9-head-t3-torn-seed-190056.err`, `m9-head-torture-loaded.log`.
+**Reopen only if:** the old text passes the new cell on ARM.
+
+### C9. The thread-order checker, and what it cannot see
+
+**Found.** 2026-12-13. Two threads run the module text with only `Atomics` rebound; a controller walks
+every order of their shared operations up to a bound on forced switches.
+**Evidence.** On 81ce2778, all exhausted, 0 bad: steady CAP 2 141,474 orders, steady CAP 1 71,390,
+fallback to SAB 3,368,526, producer replaced 21,482, consumer disposes 21,415. terminate() during the
+handover: 0 bad in 12,000,000, NOT exhausted. Must-fail builds, all caught: publishFirst 860 of
+4,832, headFirst 197 of 1,567, noFbn 264,775 and sealFbnFirst 275 of 300,000.
+**Verdict.** It proves the order of the atomics within its bound, nothing more. Not covered: orders
+that only weak memory allows (F6 is one), throwing posts, two transports, waiting, the slab, real
+message timing. The first run was invalid (string lane ids): a setup error must abort, not count.
+**Source.** `.handoff/research/resources-2026-12-13/xp.mjs`, `raw/xp.txt`, `raw/xp2.txt`.
+**Reopen only if:** "exhausted" is claimed for a capped run, or a control stops failing.
+
 ---
 
 ## D. Measurement and harness traps
@@ -446,7 +543,10 @@ int32 and was boxed on every record. Making that sum `| 0` was the only change t
 it read 0. So the probe needs a clean lane that reads 0 before its other rows mean anything.
 **Verdict.** Say "retains" or "0 GC events", never "allocates 0", on this gate's word. The limit was
 already in 0003 T-04, yet the tooling batch declined `alloc-per-op` because "the torture GATE
-already covers it": it does not. OPEN as F-07: a transient lane with a must-fail control.
+already covers it": it does not. F-07 is CLOSED by tier M9 (a24d22d, 2026-12-13): 4,000,000 ops on
+each of 7 branches, in main and one worker, 0 GC events; one boxed double per op gives 30 to 61 minor
+GCs and still passes the retention gate. M9 does not cover the fallback, a notify that wakes a real
+waiter, seal / kill, or widths other than 4.
 **Source.** `AV/findings/batch2.out`, `batch.out`, `alloc.mjs`; `decisions/0003` T-04;
 `.handoff/TOOLING-lite-utils.md`; `AV/resources/RESULT.md` A-07.
 **Reopen only if:** a lane fails on one boxed double per op and reads clean on the shipped body in
@@ -545,6 +645,30 @@ broken burst fails in 33 ms and names the broken rule.
 **Source.** `.handoff/lanes-w3/C/evidence/coder-mutants.log`, `window-count-only.log`.
 **Reopen only if:** a tier needs the count of all breaks, not the first.
 
+### D9. One short retention reading, and the two wrong cures
+
+**Trap.** `measureOps` over 10,000 ops can read 27 to 45 B/op with nothing retained: one 256 KB page
+that V8 adds between the two GCs is 26 B/op.
+**Evidence.** 2026-12-13, host PRELIMINARY. Lowest of 3 readings: the control that retains on purpose
+read as low as 9 B/op. Middle of 5: a `Set.add` per push passed 13 of 20 runs, because a Set
+allocates only when it grows. One reading of 100,000 ops caught it 20 of 20, with 0 false fails in
+150 loaded runs.
+**Verdict.** Make the window longer; do not vote over short ones. The control must grow the way real
+leaks do: a Set, not only a linked list. A leak under 8 B/op on average still passes.
+**Source.** `.handoff/lanes-w3b/C/evidence/m9-residue.log`, `m9-min-of-3-rejected.log`,
+`m9-fix1-mutants.log`; `.handoff/lanes-w3b/C/rvw-m9/b1.log` to `b3.log`.
+**Reopen only if:** a Set entry per op passes, or a clean run reads over 8 B/op.
+
+### D10. A sleeping Mac reads as a 30 s timeout
+
+**Trap.** 11 of 60 loaded M9 runs failed at their 30 s limit, and T3 timeouts were first put down to
+load.
+**Evidence.** `pmset -g log`, 2026-12-13: maintenance sleeps from 07:47 to 08:34, one of 688 s. Awake,
+60 of 60 passed.
+**Verdict.** Long batches run under `caffeinate -i`; read that log before blaming load.
+**Source.** `.handoff/lanes-w3b/C/evidence/m9-fix1-clean-host-slept.log`, `m9-fix1-clean.log`.
+**Reopen only if:** a 30 s fail shows up with no sleep in that log.
+
 ---
 
 ## E. Known limits
@@ -576,18 +700,48 @@ worker that calls dispose() and then self.close().
 **Source.** plan.md C-42, C-54, C-55, AD15; `DP/RESULT.md`; `DP/rv.out`, `r2.out`, `final.out`.
 **Reopen only if:** the landed B3b code shows another loss, or the self.close() check loses more.
 
+### E3. A consumer made a task later under a producer that already sent
+
+**Limit.** A consumer ends and a new one with its id is made a task later. Records the producer sent
+to nobody in between are gone (E2), but FBN still counts them: the new consumer attaches, waits for
+them for ever and never reads the SAB. Both ends read `attached: true` and push() ends at FULL.
+**The run.** 2026-12-13, deterministic transport, CAP 4, no throw, "auto" and "shared": 8 accepted,
+1 delivered, then FULL, on 626e4413 and 81ce2778 alike. On the fallback, when the first consumer had
+delivered CAP records or more: CAP more arrive, then FULL for good with a live consumer. Not run over
+a real postMessage.
+**Verdict.** OPEN until B3b-2: the `bye` retires the producer when its consumer ends. Both schedules
+are its red gates.
+**Source.** `.handoff/lanes-w3b/A/b1/sched.mjs` E1; `.handoff/lanes-w3b/A/rvw2/claims.mjs` C.
+**Reopen only if:** B3b-2 lands and either schedule still ends at FULL.
+
+### E4. A source that pushes while it is being copied (SAB)
+
+**Limit.** A getter or Proxy in the source that pushes on the same lane mid-copy: both calls return
+0 and only the outer record arrives. A typed array cannot do this. The fallback case is F8.
+**The run.** 2026-12-13, one run, shared mode, CAP 4, push() with the tokens of the PR-1 base:
+inner 0, outer 0, the inner record never arrives.
+**Verdict.** ACCEPTED by the maintainer (Q-R7). The docs say the source must be a typed array.
+**Source.** `.handoff/b5/review1/out-c.txt`; `.handoff/b5/RULINGS-w3b.md`.
+**Reopen only if:** a repair adds no work to push()'s hot body.
+
+### E5. Two transport objects over one channel, with one lane id
+
+**Limit.** The generation is counted per transport object, so two producers of one id on two of them
+are not told apart.
+**The run.** 2026-12-13, CAP 4: up to 8 of one producer's 8 accepted records lost, 2 x CAP, on
+626e4413 and 81ce2778 alike; 60,000 random schedules per cell show no more. Different ids: 0 lost.
+**Verdict.** ACCEPTED by the maintainer at 2 x CAP (it was first accepted as "up to CAP"). Use one
+transport object per channel, or different ids.
+**Source.** `decisions/0003` PR-1 note; `.handoff/lanes-w3b/A/rvw2/claims.log` A, A2, B.
+**Reopen only if:** a run loses more than 2 x CAP.
+
 ---
 
-## F. Open findings (not fixed at ba40d8d)
+## F. Open findings (not fixed at a24d22d)
 
 ### F1. The consumer accepts any GEN that matches its own message (F-02)
 
-**Found.** The consumer compares the SAB's GEN with `m.gen`, not with 1. Offers with gen 2, 0 and
--1 attach (2026-12-12). Today's producer only sends 1, so this needs a foreign or spoofed offer.
-**State.** OPEN. Still `Atomics.load(hv, 64) !== m.gen` at ba40d8d. The fix (also require
-`m.gen === 1`) naks all three and passes 123 / 123. Planned as its own unit, outside B3-L.
-**Source.** `AV/VERDICTS.md` F-02; `AV/findings/batch.out`; plan.md C-7.
-**Reopen only if:** fixed without a rejected-GEN test and its mutant.
+Moved to B6 (ae59ab5, 2026-12-13).
 
 ### F2. call() leaks its entry when postMessage throws (F-03)
 
@@ -606,7 +760,7 @@ cleaning up in catch / finally, NOT by posting first (A8). Show it on a real wor
 | F-04 gate red, no mailbox lane, no tsc | OPEN, budget is the maintainer's | run | C3 |
 | F-05 i32 / f64 lanes share feedback | PLANNED after B5b, conditional | run, two threads | A5 |
 | F-06 drain() check can be one compare | OPEN, optional | below | - |
-| F-07 gate blind to transient allocation | OPEN, lane planned | run | D1 |
+| F-07 gate blind to transient allocation | CLOSED by tier M9 (a24d22d) | run | D1 |
 | F-08 M4 flake | FIXED by count, cause unknown | run | D6 |
 | F-09 frameChannel: two small holes | OPEN, low priority | below | - |
 
@@ -622,21 +776,7 @@ cleaning up in catch / finally, NOT by posting first (A8). Show it on a real wor
 
 ### F4. A replacement producer on a live consumer never gets going (PR-1)
 
-**Found.** 2026-12-13, review 2 of B3b-1, then widened by the main session. A consumer gives one
-verdict per life, and its record counts do not restart, so a second producer with the same id is not
-served.
-**Evidence.** Main probe, deterministic transport, CAP 4, b71efd73 and 626e4413 alike: after a first
-producer completed its handshake (0 or 3 records sent), the second gets FULL on all 12 pushes in
-transfer and in shared mode; with no earlier producer 12 of 12 arrive. Lane A, where the first
-producer retired before its offer was read: with 2 records still in the ring the consumer fails
-closed and 4 accepted SAB records are lost.
-**State.** OPEN, not caused by B3b-1. RULED by the maintainer: fix before B3b-2 (unit PR-1). Laws 1
-and 3. PR-1 was built and stopped at review 1 (2026-12-13, parked as w3-PR1): every push of the main
-probe arrives, but a replacement producer stays at FULL forever when one handshake message is lost
-because its post() threw; 626e4413 recovers there. Ruled: repair both such cases.
-**Source.** `.handoff/lanes-w2/main-gate/replace.mjs`, `replace.out`;
-`.handoff/lanes-w2/A/rvw2/claims.log` run 2.
-**Reopen only if:** fixed without a gate for each leg above.
+Moved to B6 (ae59ab5, 2026-12-13).
 
 ### F5. FBN is stored one short when a post() delivers the attaching ack
 
@@ -646,8 +786,50 @@ stored without the record in flight.
 **Evidence.** Main run on 626e4413 and on the parked PR-1 build alike, CAP 4, "auto", no
 replacement: pushes 0,0,0,0,0 then 4; the consumer got record 1, accepted records 2 to 5 are lost,
 the consumer detached.
+**Second symptom.** Same cause, 2026-12-13: when the consumer drains inside that post(), the ack for
+the record in flight comes before its credit is spent and is ignored as out of range. The credit is
+never given back: at CAP 1 the producer is at FULL for ever with nothing lost. With such a transport
+the fuzz read 96 bad of 20,000 seeds on the PR-1 build; counting credit and FBN before post(), undone
+on a throw, left 3, all of them E3.
 **State.** OPEN, RULED into the fix unit (2026-12-13). Law 1. It needs a transport whose post()
-delivers incoming messages before it returns; a real postMessage does not.
-**Source.** `.handoff/lanes-w3/A/rvw1/probe2.mjs`; `.handoff/lanes-w3/main-gate/gate.out`.
+delivers incoming messages before it returns; a real postMessage does not. Open for its planner: the
+undo when the ack arrived inside a post() that then threw.
+**Source.** `.handoff/lanes-w3/A/rvw1/probe2.mjs`; `.handoff/lanes-w3/main-gate/gate.out`;
+`.handoff/lanes-w3b/A/b1/s2.log`, `cand/attr.mjs`.
 **Reopen only if:** fixed without a gate for this schedule and one for a throwing post(), which must
 still accept nothing.
+
+### F6. frameChannel readInto() can return a torn frame on ARM (shipped since 1.3.0)
+
+**Found.** 2026-12-13, main session. readInto() copies with plain reads and then loads SEQ. On ARM64
+that load does not hold back earlier plain reads, so the check can run before the copy has ended.
+**Evidence.** Two threads, 1 s per cell, two runs. Frames returned as good but torn: 16 floats,
+count 2, producer with no pause, 123 of 12.3M and 279 of 11.5M; 64 floats 103 of 6.0M and 47 of 5.9M;
+0 at 512 and 4,096 floats. One Atomics.store to a word only this reader uses, placed before that
+load: 0 in all 32 cells; a build without the re-check tore in all 32. The bare pattern in a 40M-read
+litmus: 5,560 and 15,631 violations, 0 with the store.
+**State.** OPEN, RULED into the fix unit (2026-12-13). llms.txt calls readInto() tear-free: not true
+on ARM until the fix is in. T3's one torn frame (C8) fits this cause; that link is not proven. x86
+should be unaffected, by its memory rules; not run. The fix rests on ARM's rules and V8's code, not
+on the JS spec. mailbox() is not affected, by reading: its payload reads sit between two atomics.
+**Source.** `.handoff/research/resources-2026-12-13/RESULT.md` P1, P2, `raw/lit.txt`, `raw/fc.txt`.
+**Reopen only if:** fixed without a cell of 16-float frames in which the old text fails on ARM.
+
+### F7. Torture tier T6 fails now and then on a loaded host
+
+**Found.** 2026-12-13, 20 runs in parallel: T6 "transfer: retention gate" failed 1 of 200 on HEAD and
+13 of 220 with M9 in the tree (9 to 24 B/op). Run one at a time it did not fail.
+**State.** OPEN, cause not proven. T6 judges one reading of 10,000 ops, which is the trap of D9.
+Candidate: 100,000 ops and a Set control.
+**Source.** `.handoff/lanes-w3b/C/evidence/m9-head-torture-loaded.log`, `m9-loaded.log`.
+**Reopen only if:** closed without 200 loaded runs at 0 fails and a control that still fails.
+
+### F8. Fallback: a source that pushes during the copy takes the credit below zero
+
+**Found.** 2026-12-13, review of the B5 plans. With one credit left both calls return 0, the credit
+goes to -1 and the window never closes: 13 accepted, 0 delivered, the consumer overflows and fails
+closed (CAP 4, push() on the PR-1 base).
+**State.** OPEN, RULED into the fix unit (Q-R8): check the credit again between the copy and the post.
+In the prototype that gave inner 0, outer 1 and no loss. push()'s hot body does not change.
+**Source.** `.handoff/b5/review2/out-h.txt`, `a-recheck.mjs`; `.handoff/b5/RULINGS-w3b.md`.
+**Reopen only if:** fixed without a test of this schedule.
