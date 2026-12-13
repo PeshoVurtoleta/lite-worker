@@ -96,8 +96,12 @@ names that package as the home of a SAB SPSC ring).
   SLOTS, SLOT_BYTES. ARMED is word 72 of the cold line (B3-L; it was word 1,
   in HEAD's line). The cold line is NOT write-once: the waiting consumer writes
   ARMED each time it arms and clears it, and STATE goes to 1 on
-  retirement by either side (the producer's `retire`, or the consumer's
-  fail-closed kill). GEN is written at construction only. The B3-L build ships
+  retirement by either side. STATE writers (B3b-1, 2026-12-13; each one is a
+  retirement, and STATE never goes back to 0): on the producer, its teardown
+  (`dispose()`, a nak, a constructor failure, a corrupt distance found at
+  FULL, and `terminate()` on main); on the consumer, its fail-closed kill,
+  `dispose()`, `terminate()` on main, and a constructor failure after it
+  attached. GEN is written at construction only. The B3-L build ships
   no ARMED writer yet (the waiter is B5); the wake-up cost was measured with
   a synthetic waiter.
 - **Payload** starts at byte 384 (128- and 8-aligned). Lanes that share one
@@ -131,8 +135,19 @@ a silent drop or an unbounded buffer, none is `null`. A producer that sees
 RETIRED stops (fails closed). M3 picks the encoding. RETIRED comes from
 the producer's own `dispose()` and (B3-L, 2026-12-13) from a corrupt distance
 found on the FULL re-read: `push` then writes nothing, retires the lane and
-returns 4. `push` does not read STATE, so a consumer that killed the lane does
-not by itself make it return RETIRED.
+returns 4. B3b-1, 2026-12-13: `push` reads STATE only on the FULL path, when
+the distance is exactly CAP. STATE 1 there means the consumer has ended and
+takes no more records, so `push` writes nothing, retires the lane and returns 4.
+A consumer that retired the lane (`dispose()`, a kill, `terminate()` on main,
+a constructor failure after it attached) therefore turns the producer's FULL
+into RETIRED, once the ring is full: after at most CAP more records accepted in
+the SAB (test "B3b A3", both legs). If the consumer ended before the producer
+handled its attaching ack, up to CAP more are accepted on the fallback first:
+2 x CAP in all (run 2026-12-13, CAP 4: 8 accepted, then 4; not a gated test).
+Before the ring is full `push` still returns OK.
+RETIRED also comes from `terminate()` on the handle (M-09). A lane still on
+the fallback has no STATE to read: if its consumer is gone, `push` stays at
+FULL once the credit window is used up; no message tells the producer yet.
 
 Sizing: `CAP >= peak rate / drain rate x safety`. `RESEARCH.md` 4.2's ~61 k
 msgs/s ceiling (CAP 1024 drained once per frame at 60 Hz) is nominal
@@ -232,7 +247,8 @@ empty -> non-empty edge, not one per message.
 - **Namespace.** `lw:mb:*` is reserved and documented exactly like `lw:fc:*`
   and `lw:canvas*`: callers must not post those types.
 - **Same delivery contract** on both paths: lossless, FIFO per producer, the
-  M-05 live-view rule.
+  M-05 live-view rule. (B3b-1, 2026-12-13: after `terminate()` on main the
+  contract is the prefix rule of M-09.)
 - **FULL is kept (M-D6, settled 2026-10-18):** same CAP, enforced by a credit
   window the consumer returns in one ack per drain. Rejected: an unbounded
   postMessage fallback (code tested without COOP/COEP would never see FULL).
@@ -253,12 +269,63 @@ reused.
   listeners are freed, and `push` returns RETIRED (4); the SAB is not reused.
 - Late old-generation writes land in memory nobody reads; old-gen-tagged
   messages are ignored (the pool's gen guards, `WorkerPool.js:634`, `:649`).
-- Before retiring, the consumer drains every published record. Publish (the
-  TAIL store) is the commit point; an unpublished partial write is invisible.
-- Hooks: M3 adds a cold hook to `terminate()` / `destroy()`
-  (`Worker.js:721-736`, `:738-744`; today neither knows about channels). In
-  the pool, retirement goes in `_down` (`WorkerPool.js:653-681`, gen bump
-  `:657`) and new lanes in `_start` via `respawn` (`:994-1012`). That part is
+- Publish (the TAIL store) is the commit point; an unpublished partial write
+  is invisible.
+- Hook (B3b-1, 2026-12-13; it was "M3 adds a cold hook"). `terminate()` on a
+  `WorkerHandle`, also when `destroy()` calls it, retires every mailbox lane
+  built on that handle, every time it runs. The hidden registry
+  `transport.__lwMb` is `{ producer: Map, consumer: Map }`, id -> the lane's
+  retire function (null while the lane is still being constructed; such an
+  entry is skipped). `terminate()` calls the producers' functions first, then
+  the consumers'. No `onRecord` and no other user callback runs; the lanes'
+  transport `off()` functions do, and their throws are swallowed, so the hook
+  never makes `terminate()` throw (tests "B3b hook", incl. a throwing off()).
+  A lane created after `terminate()` and before `spawn()` belongs to the next
+  generation.
+  - Producer: the function is `retire(false)`. From gate 0, -1 or 5 the lane
+    goes to 4: STATE 1, views dropped, id freed, listeners removed. `push`
+    returns 4 from then on, and a later `dispose()` does nothing (test
+    "B3b A1", gates 0 / -1 / 5, SAB and transfer).
+  - Consumer: the function is the seal. It copies TAIL, then FBN, then HEAD
+    into a private header (in that order: the producer stores FBN before its
+    first TAIL, so FBN first can pair an old FBN with a new TAIL and break
+    the FIFO rule; tests "B3b A6b"), stores STATE 1 in the SAB, removes both
+    listeners and frees the id. A sealed consumer posts no more acks. Its
+    `drain()` still delivers the fallback ring, then the SAB records the copy
+    shows, and nothing published later. The SAB's HEAD moves at most once more
+    (the record in flight when `terminate()` ran inside `onRecord`), so a
+    producer that still runs cannot overwrite what is left (tests "B3b A2",
+    "B3b A2'", "B3b A6"). A `terminate()` inside `onRecord` ends that SAB
+    pass after the record in flight; the next `drain()` delivers the rest.
+  - Prefix rule. What a sealed lane delivers is always a prefix of what the
+    producer accepted, in order. One case loses records, and it is stated
+    plainly: when fewer fallback records had arrived than FBN, the missing
+    ones can never arrive (the listener is gone, and `terminate()` drops what
+    the worker still had in flight). The SAB records behind that gap are
+    dropped (at most CAP) instead of being delivered with a hole, and the
+    lane detaches: `attached` turns false and `drain()` returns 0 from then
+    on. The check runs when a `drain()` first reaches the FBN comparison, so
+    `attached` stays true until that call. When only fallback records were in
+    flight and no SAB record waits behind them, nothing signals the loss:
+    `drain()` delivers what had arrived and `attached` stays true. Evidence:
+    test "B3b A9" (r = 0, 1, 3 of 3 fallback records arrived). On real
+    threads the gap was shown only on a prototype build (lane D, 2026-12-13,
+    node v26, one host: before the rule 200 of 200 rounds left the SAB
+    records unread with `attached` true; with it `attached` was false in 200
+    of 200). Review 1 ran, on the build before its last one-line fix (the rec
+    listener's `sealed` check), 160 generations of spawn / terminate / respawn
+    on one handle: 0 corrupt records, 0 records outside the snapshot; that run
+    produced 0 gap rounds, so it shows nothing about the gap.
+  - Out of scope, and not gated: `ctx.close()` in the worker; a worker that
+    dies without main calling `terminate()` (it stores no STATE, so a
+    producer's `push` stays at FULL; main must call `terminate()` on the
+    worker's exit); a custom transport (the retire function is not exported,
+    so there is no public retire call). A throwing `off()` that leaves its
+    listener in place cannot reach a sealed lane: the listeners ignore every
+    message once the lane is sealed.
+- The pool side: retirement goes in `_down` (`WorkerPool.js:653-681`, gen bump
+  `:657`) and new lanes in `_start` via `respawn` (`:994-1012`). The pool
+  retires its handle's lanes through `terminate()`. That part is
   cross-package and lands in the pool's own session.
 - This refines `RESEARCH.md` 4.1's "reset by its consumer": retired and
   replaced, not reset.
@@ -328,6 +395,17 @@ Lanes:
   in one bitmap word, `RESEARCH.md` 4.4). DETERMINISTIC.
 - **L7** respawn: fresh generation, old-gen writes ignored, push after retire
   returns RETIRED, 0 silent drops. DETERMINISTIC.
+  (B3b-1, 2026-12-13, checked against the built `terminate()`.) Holds at
+  `terminate()` on main, in unit tests: a main producer's `push` returns 4
+  and a new lane with the same id constructs ("B3b A1"); a sealed consumer
+  ignores a late TAIL store, which is "old-gen writes ignored" for that side
+  ("B3b A2'", "B3b A6"); a lane that lost fallback records detaches instead
+  of dropping silently ("B3b A9"), the one stated loss (M-09). Still needs
+  the torture tier, which this unit does not change: real worker generations
+  with the tapped old SAB written after the retire, and the 4096-cycle
+  retention run. Not covered by either tier: an old-generation `lw:mb:*`
+  message told apart by GEN (GEN is 1 in every generation; a later unit),
+  and the worker-side lanes after a worker exit without `terminate()`.
 - **L8** transfer fallback under the same oracle, including FULL via the
   credit window, plus the spoof control (C8). DETERMINISTIC.
 - **L9** (G6) allocation: the T6 retention gate (`maxBytesPerOp: 8`,
@@ -485,3 +563,13 @@ each edit is marked B3-L. The maintainer ruled Q1-Q4 on 2026-12-12 (L1-plan).
 - **A3 unchanged.** C10 still means a producer that uses an ARMED value read
   before the TAIL store. Only the old reading, "reuses the value read with
   HEAD", is gone, because ARMED is no longer in HEAD's line.
+
+## Amendment B3b-1 (2026-12-13)
+
+B3b-1 adds the `terminate()` retire hook, sealed consumers and the STATE read
+on the FULL path. The body of `push()` is unchanged (the STATE read is in its
+cold helper); no layout word and no message field changes. The accepted text
+above is edited only where it became false (M-03, M-04, M-08, M-09) or where L7
+was checked; each edit is marked B3b-1. The decision text for the hook, the
+seal and the prefix rule is in M-09; the tests that gate it and the read-order
+and swap notes are in decisions/0003 (B3b-1 note).

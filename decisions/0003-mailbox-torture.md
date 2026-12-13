@@ -171,7 +171,9 @@ the verdict.
   in order.
 - Reverse direction: the worker consumer exits inside its drain callback,
   before the HEAD store. Main's next push returns RETIRED, never FULL
-  forever.
+  forever. (B3b-1, 2026-12-13: only once main has called `terminate()` on
+  the handle, as the 'exit' step above does. A worker that exits stores no
+  STATE, so without that call `push` stays at FULL.)
 - MPMC (M5): CAS TAIL then exit; a consumer that CASes HEAD then exits. The
   layout is D5.
 
@@ -285,7 +287,9 @@ and M-08 (Amendment A4).
   push after the nak returns REJECTED, distinct from FULL and RETIRED. In
   "auto" mode delivery stays lossless on the fallback (mode "transfer", never
   REJECTED). `lw:mb:nak` and `lw:mb:ack` join the reserved `lw:mb:*`
-  namespace.
+  namespace. REJECTED lasts until the producer's `dispose()` or `terminate()`
+  on the handle (B3b-1, 2026-12-13): either retires the lane, and `push` then
+  returns RETIRED (4), also from gate 5 (test "B3b A1").
 - Pre-verdict pushes: the producer STARTS ON THE FALLBACK (transfer path) and
   switches to the SAB only after the consumer's ack. Nothing is re-sent;
   lossless by construction. Rejected: an optimistic SAB write with a re-send
@@ -418,7 +422,8 @@ proposed; none is code yet.
       different string.
   - A_CLAIM (the slab CAS) is recorded by B5, which builds the slab.
 - **Round 2 (2026-10-20).** Maintainer picks: `options.id` is an integer
-  in [0, 2^30 - 1], with one registry Set per role keyed by id (this
+  in [0, 2^30 - 1], with one registry per role keyed by id (a Set then;
+  since B3b-1, 2026-12-13, a Map id -> the lane's retire function) (this
   replaces the coder's 2^29 - 1 bound and the id * 2 + side key); drain
   fails closed when (TAIL - HEAD) falls outside [0, CAP]: it delivers
   nothing, sets STATE to 1, detaches and returns 0. Construction is now
@@ -472,8 +477,10 @@ proposed; none is code yet.
   - AD5: the consumer's `mode` reports "transfer" after ANY nak (every
     configured mode) and keeps delivering the fallback, lossless.
   - AD6 B2 (amended by B3a-3, AD9): an ack whose post() threw is not marked
-    sent (`acked` stays behind `fbHead`); the next drain re-posts it, and the
-    drain gate is `fbTail !== fbHead || acked !== fbHead`. Gated by A7j.
+    sent (`acked` stays behind `fbHead`); the next drain whose fallback pass
+    completes re-posts it, unless the lane was disposed, terminated or failed
+    closed first (B3b-1, 2026-12-13), and the drain gate is
+    `fbTail !== fbHead || acked !== fbHead`. Gated by A7j.
   - Fixed (B3a-3, AD9; was "Limit (AD7 b)", recorded as accepted on a wrong
     trace): an ack post() that delivers and THEN throws used to leave its
     credit in `owed`, and the re-post could credit the producer twice (the
@@ -488,7 +495,8 @@ proposed; none is code yet.
     carries the current count, so it is idempotent: a throw-after-deliver
     credits `d` once and the re-post adds 0. Rename, not reuse: a peer that
     still sends `{credit}` has no `delivered` and is ignored (FULL, fail
-    closed); B3b sealed consumers must ack with `delivered`. The attaching
+    closed). A sealed consumer (`terminate()` on main, B3b-1, 2026-12-13) posts
+    no ack at all, so the rename has no sealed case. The attaching
     ack carries `delivered: fbHead` and does not write `acked`. Gated by G1
     and G2 (queued pair, re-post), G4a (out-of-range attaching ack does not
     attach), G4b (an ignored ack still opens the window), G5 (accept range),
@@ -503,6 +511,63 @@ proposed; none is code yet.
     gates and pass on 082daed. The wrap at 2^31 is gated by G6. Fallback
     counters past 2^30 still box on 31-bit-Smi engines (fallback path
     only, which already allocates); unchanged.
+  - **B3b-1 note (2026-12-13).** Checked against the approved build (code
+    tokens equal to the Worker.js that lands). `npm test` goes 140 -> 172; the
+    new tests are the "B3b ..." titles in `test/mailbox.test.js`, each with the
+    control named after it, except two that have none in the suite: "B3b A2c"
+    (part of it pins behaviour the old code already had) and the A6 throw test
+    (noDefer passes it). Both fail on the old build.
+    - Gated, by title. "B3b A1": `terminate()` retires a main producer at
+      gates 0, -1 and 5 (pushes 4, 0 listeners, id free; SAB STATE 1);
+      control noHook. "B3b A2": a sealed transfer consumer delivers its ring,
+      posts no ack, takes nothing later, keeps no id; controls ackUnsealed,
+      deleteUnguarded. "B3b A2'": a sealed SAB consumer reads its copy, a late
+      TAIL store is not taken; control sealNoCopy. "B3b A2c": nested drain,
+      `dispose()` after a seal, `terminate()` and `dispose()` in one
+      onRecord. "B3b A3": a consumer `dispose()` or kill turns the producer's
+      FULL into 4 with STATE 1; control fullAlways1. "B3b A4": 64 SAB and 64
+      transfer pairs, `terminate()`, drain, no `dispose()`: nothing retained
+      after 2 settles; controls pinned, sealNoOff. "B3b A6": `terminate()`
+      inside onRecord at SAB record 1, 2 and 5 of 5, with a throw at 2, and
+      inside fbDrain at fallback record 1 of 2; controls noDefer,
+      attachedNoSpv, guardLit. "B3b A6b": the read order; control fbnFirst.
+      "B3b A9": the prefix rule (r = 0, 1, 3 of 3); controls gapNoSealed,
+      gapB. "B3b A10": the constructor-failure STATE store; control
+      ctorNoState. "B3b hook": `terminate()` inside a constructor's post()
+      skips the unfinished lane (control nullCalled), and a throwing off()
+      that leaves its listener (controls sealNoVd, recUnsealed, hookRethrow).
+    - Read order. The seal loads TAIL, then FBN, then HEAD. The producer
+      stores FBN before its first TAIL store, so a TAIL that shows a record
+      comes with the final FBN. FBN first can pair FBN 0 with TAIL 1 and
+      break the FIFO rule above: got [4] with records 1..3 missing, or a
+      kill after the ring. Gated by A6b, which also asserts that the patched
+      load fired and the record was published.
+    - Deferred swap. When `terminate()` runs inside a `drain()` (in onRecord
+      or in fbDrain), the lane keeps its SAB header for the record in flight,
+      because that record's HEAD store still goes to the SAB, and the
+      `finally` of `drain()` swaps to the private copy afterwards (one
+      compare per `drain()` call, nothing per record). `attached` stays true
+      while the swap is pending. An onRecord that throws redelivers its
+      record once. fbDrain has no guard on the SAB view: it is null on every
+      transfer lane, and a guard there would stop the fallback ring of
+      lanes that never had a SAB (control guardLit).
+    - Constructor failure. A consumer that attached and then throws stores
+      STATE 1 in its catch, before it drops its views. If the attaching ack
+      reached the producer, `push` returns 4 at FULL, and the records accepted
+      until then (at most CAP) reach nobody, the retry included. If it did not,
+      a retry with the same id ignores the STATE 1 SAB and stays on the
+      fallback: lossless, `attached` false, also in "shared" (before, the retry
+      attached). Gated by A10 (CAP 4, six pushes [0,0,0,0,4,4]).
+    - What the gates cannot see. The real-thread behaviour of a seal racing a
+      running producer: shown by review 1 on the build before its last one-line
+      fix (160 generations of spawn / terminate / respawn on one handle, 0
+      corrupt, 0 records outside the snapshot) and by a prototype probe (400
+      seals, about 76k records, 0 corrupt; lane D, 2026-12-13, node v26, one
+      host), not by a gated test. The gap on real threads: prototype only (200
+      of 200 rounds), and review 1 hit 0 gap rounds; the gated evidence is A9
+      alone (a seeded fuzz run in review showed it too, and is not in the
+      suite).
+      The torture tier is unchanged. No timing claim is made.
 
 Deltas to decisions/0002 M-03 (explicit, not silent):
 
@@ -533,6 +598,13 @@ Maintainer rulings (2026-10-18):
   The consumer reads the SAB only after it has delivered FBN fallback
   records. Nothing is re-sent (Q2b). Amends decisions/0002 A4 (the switch)
   and T-07 above, which said only "nothing is re-sent".
+  Sealed case (B3b-1, 2026-12-13): a consumer sealed by `terminate()` keeps
+  the rule. It delivers its fallback ring, then compares the count it
+  received with its copy of FBN. Equal: it delivers the SAB records its copy
+  of TAIL shows. Fewer received than FBN: the missing records can never
+  arrive, so it delivers no SAB record, detaches (`attached` false) and
+  `drain()` returns 0 from then on. Nothing is delivered out of order, and
+  nothing is delivered with a gap.
 
 No other pick contradicts 0002 M-03..M-09 or A1-A6.
 

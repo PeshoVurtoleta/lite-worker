@@ -7,13 +7,26 @@ import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { splice, importText } from "./torture/parity-trace.mjs";
 import { syncPair, settle, makeTracker, NOOP_CLEANUP } from "./torture/harness.mjs";
 
 const NS = await import("../Worker.js");
 const { mailbox, defineWorker } = NS;
 const T = { timeout: 30000 };
+// Run a child node with the Worker.js text as its stdin. The text goes through a FILE, not a pipe: a
+// piped `input` larger than 64 KiB (Worker.js passed that at B3b-1) hangs spawnSync intermittently
+// (observed: the second child of a run, 60 s timeout, with a 66 KB build; 65 KB never hung).
+let spawnSeq = 0;
+function spawnText(args, text, timeout) {
+  const f = join(tmpdir(), "lw-mb-" + process.pid + "-" + (spawnSeq++) + ".txt");
+  writeFileSync(f, text);
+  const fd = openSync(f, "r");
+  try { return spawnSync(process.execPath, args, { encoding: "utf8", stdio: [fd, "pipe", "pipe"], timeout }); }
+  finally { closeSync(fd); unlinkSync(f); }
+}
 const ERR = (e) => e instanceof Error && e.message.startsWith("lite-worker: mailbox");
 
 // Records every post() on a transport as { type, data } (data shallow-copied so a
@@ -1346,7 +1359,7 @@ test("B3a A8 PD: a lane killed before the verdict never attaches to a later vali
   assert.equal(prod.attached, false);
   assert.equal(blog.filter((e) => e.type === "lw:mb:ack" || e.type === "lw:mb:nak").length, 0);
 });
-test("B3a A8 PE: an attached lane's drain posts no ack when nothing is owed", T, () => {
+test("B3a A8 PE: an attached lane's drain posts no ack when nothing is unacked", T, () => {
   const [a, b] = syncPair(true), blog = tap(b);
   const prod = mailbox(a, CFG6, { role: "producer", mode: "shared" });
   const cons = mailbox(b, CFG6, { role: "consumer", mode: "shared", onRecord() {} });
@@ -1626,7 +1639,7 @@ function g7b(text) {
     'const killedAlive = await probe(true), liveAlive = await probe(false);',
     'console.log(JSON.stringify({ killedAlive, liveAlive }));',
   ].join("\n");
-  const r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", src], { encoding: "utf8", input: text, timeout: 60000 });
+  const r = spawnText(["--expose-gc", "--input-type=module", "-e", src], text, 60000);
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout.trim());
 }
@@ -1652,7 +1665,8 @@ test("B3a A7j control: gateNoAcked (drain gate ignores acked) -> A7j FAILS", T, 
 const BIG = 2 ** 31 - 4;   // 2147483644: the counters wrap Int32 after 4 more pushes
 const L_CACHE = "if (((t - i32[34]) >>> 0) >= cap) {";
 const L_RELOAD = "var h = Atomics.load(i32, 0), d = (t - h) >>> 0;";
-const L_FULLFN = "var full = function (ok) { if (ok) return 1; retire(false); return 4; };";
+// From B3b-1 on, full() reads STATE before it refuses.
+const L_FULLFN = "var full = function (ok) { if (ok && Atomics.load(i32, 65) === 0) return 1; retire(false); return 4; };";
 const L_ARMED = "if (Atomics.load(i32, 72) !== 0) Atomics.notify(i32, 32, 1);";
 const L_TAIL = "Atomics.store(i32, 32, (t + 1) | 0);";
 
@@ -1860,7 +1874,7 @@ function a4ret(text) {
     'await settle(); await settle();',
     'console.log(JSON.stringify({ size: tracker.size(), codes, lanes: sabs.length, alive: a.__lwMb.producer.size }));',
   ].join("\n");
-  const r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", src, harness], { encoding: "utf8", input: text, timeout: 60000 });
+  const r = spawnText(["--expose-gc", "--input-type=module", "-e", src, harness], text, 60000);
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout.trim());
 }
@@ -1876,4 +1890,525 @@ test("B3-L A4 retention control: refuseOnly keeps the lanes' listeners, so track
   const r = a4ret(splice(SRC, L_FULLFN, "var full = function (ok) { return 1; };"));
   assert.ok(r.size > 0, "tracked state must stay while the lanes are not retired");
   assert.deepEqual(r.codes, new Array(64).fill(1), "refuseOnly returns FULL");
+});
+
+// ===========================================================================
+// B3b-1: retire hook (terminate()), sealed consumers, STATE on FULL.
+// Expected values come from the B3b plan and hand arithmetic,
+// not from the implementation. Each gate is a function of the module (or the factory);
+// each control runs the same gate on a spliced Worker.js and asserts the SPECIFIC wrong
+// value or assertion message. The terminate() hook is reached through a real handle, so a
+// control splices the factory AND the handle from one module (importText returns it).
+// ===========================================================================
+
+const TB = { timeout: 30000 };
+const CB = { capacity: 4, words: 1 }, C8 = { capacity: 8, words: 1 };
+// Splice anchors (each occurs once in Worker.js, except L_STATE, which is cut after L_CATCH); L_FULL_NOSTATE is a replacement, not an anchor.
+const L_HOOK = "if (this.__lwMb !== undefined) retireLanes(this.__lwMb);";
+const L_ACKPOST = 'if (!sealed) transport.post("lw:mb:ack", { id: id, gen: 1, delivered: fbHead, attached: pv !== null });';
+const L_REGGUARD = "if (!sealed) reg.delete(id);";
+const L_HC = "hc = new Int32Array(96);";
+const L_FULL_NOSTATE = "var full = function (ok) { if (ok) return 1; retire(false); return 4; };";   // L_FULLFN minus the STATE read
+const L_DEFER = "if (draining) { spv = pv; pv = null; } else i32 = hc;";
+const L_TAILRD = "hc[32] = Atomics.load(i32, 32);";
+const L_FBNRD = "hc[33] = Atomics.load(i32, 33);";
+const L_GAP = "if (d > 0 || sealed) kill();";
+const L_CATCH = "// A sync transport may have attached inside post (offSab already null).";
+const L_STATE = "if (i32 !== null) Atomics.store(i32, 65, 1);";
+const L_FBDEAD = "if (dead) return c;";
+const L_ATTACHED = "get attached() { return pv !== null || spv !== null; },";
+
+const mutantMod = async (...edits) => importText(edits.reduce((t, e) => splice(t, e[0], e[1]), SRC));
+// Remove the first `call ... );` after `anchor` (anchor must occur once).
+function cutCall(text, anchor, call) {
+  const at = splice(text, anchor, anchor).indexOf(anchor), k = text.indexOf(call, at);
+  if (k < 0) throw new Error("MP: source drifted -- '" + call + "' not found after '" + anchor + "'");
+  const e = text.indexOf(");", k);
+  return text.slice(0, k) + text.slice(e + 2);
+}
+// The gate must fail with a message matching `re`; `actual` (when given) is the wrong value it saw.
+function wrong(fn, re, actual) {
+  let e = null;
+  try { fn(); } catch (x) { e = x; }
+  assert.ok(e !== null, "control must make the gate fail");
+  assert.match(e.message, re);
+  if (actual !== undefined) assert.deepEqual(e.actual, actual);
+}
+const hL = (h) => { let n = 0; for (const [k, v] of h._h) if (k.startsWith("lw:mb:")) n += v.size; return n; };
+
+// Handle rig: `h` is a real WorkerHandle (the main end: terminate() runs the hook); `r` is a plain
+// transport (the worker end). Messages are delivered synchronously, by reference, except the types in
+// `hold`, which queue until flush(type, k). rig.sab = the last SAB seen in a message either way.
+function hrig(M, hold) {
+  const h = M.defineWorker(() => {}), held = new Set(hold || []), q = [], rig = { h, sab: null };
+  const r = {
+    _t: new Map(),
+    on(type, fn) { let s = this._t.get(type); if (!s) { s = new Set(); this._t.set(type, s); } s.add(fn); return () => s.delete(fn); },
+  };
+  const toR = (type, data) => { const s = r._t.get(type); if (s) s.forEach((f) => f(data)); };
+  const toH = (type, data) => h._onMessage({ data: { t: type, i: 0, d: data } });
+  const send = (go, type, data) => { if (data && data.sab) rig.sab = data.sab; if (held.has(type)) q.push({ go, type, data }); else go(type, data); };
+  h.post = (type, data) => send(toR, type, data);
+  r.post = (type, data) => send(toH, type, data);
+  rig.r = r;
+  rig.flush = (type, k) => {
+    const mine = q.filter((e) => e.type === type), n = k === undefined ? mine.length : k;
+    for (let i = 0; i < n; i++) { q.splice(q.indexOf(mine[i]), 1); mine[i].go(mine[i].type, mine[i].data); }
+  };
+  rig.unhold = (type) => held.delete(type);
+  return rig;
+}
+
+// --- A1 ---------------------------------------------------------------------
+// CAP 4 transfer producer on a handle, window open by a hello. Two pushes [0,0] (credit 4 -> 2);
+// terminate() retires: the next three pushes are [4,4,4] (without the hook: credit 2 left -> [0,0,1]).
+function gA1b(M) {
+  const mb = M.mailbox, cfg = CB;
+  {
+    const x = hrig(M), p = mb(x.h, cfg, { role: "producer", mode: "transfer" });
+    x.r.post("lw:mb:hello", { id: 0 });
+    assert.deepEqual([p.push([1], 0), p.push([2], 0)], [0, 0], "A1: two pushes before terminate");
+    x.h.terminate();
+    const after = [p.push([3], 0), p.push([4], 0), p.push([5], 0)];
+    assert.deepEqual(after, [4, 4, 4], "A1 transfer: pushes after terminate");
+    assert.equal(hL(x.h), 0, "A1 transfer: no lw:mb listener left");
+    assert.equal(x.h.__lwMb.producer.size, 0, "A1 transfer: producer registry empty");
+    let np; assert.doesNotThrow(() => { np = mb(x.h, cfg, { role: "producer", mode: "transfer" }); }, "A1: a new id-0 producer constructs");
+    p.dispose();
+    assert.equal(x.h.__lwMb.producer.size, 1, "A1: a stale dispose() does not free the new lane's id");
+    assert.throws(() => mb(x.h, cfg, { role: "producer", mode: "transfer" }), ERR, "A1: id 0 is still held by the new lane");
+    np.dispose();
+    assert.equal(x.h.__lwMb.producer.size, 0, "A1: the new lane's own dispose frees it");
+  }
+  // gates 0 (attached), -1 and 5 (rejected) all end at push 4 with no listeners.
+  for (const g of [0, -1, 5]) {
+    const x = hrig(M), name = "A1 gate " + g;
+    let sab = null;
+    const p = mb(x.h, cfg, { role: "producer", mode: g === -1 ? "transfer" : "shared" });
+    if (g === 0) mb(x.r, cfg, { role: "consumer", mode: "shared", onRecord() {} });
+    else if (g === -1) x.r.post("lw:mb:hello", { id: 0 });
+    else x.r.post("lw:mb:nak", { id: 0, gen: 1, why: 1 });
+    assert.equal(p.push([1], 0), g === 5 ? 5 : 0, name + ": before terminate");
+    assert.equal(p.attached, g === 0, name + ": attached");
+    if (g === 0) { sab = new Int32Array(x.sab); assert.equal(Atomics.load(sab, STATE), 0, name + ": STATE live before"); }
+    x.h.terminate();
+    assert.deepEqual([p.push([2], 0), p.push([3], 0)], [4, 4], name + ": pushes after terminate");
+    assert.equal(hL(x.h), 0, name + ": no listener left");
+    assert.equal(x.h.__lwMb.producer.size, 0, name + ": registry empty");
+    if (g === 0) assert.equal(Atomics.load(sab, STATE), 1, name + ": STATE 1 (SAB variant)");
+    assert.doesNotThrow(() => x.h.terminate(), name + ": a second terminate() does nothing");
+    assert.doesNotThrow(() => p.dispose(), name + ": a later dispose() does nothing");
+    assert.equal(p.push([4], 0), 4, name + ": still 4");
+    assert.equal(x.h.__lwMb.producer.size, 0, name + ": still empty");
+  }
+}
+test("B3b A1: terminate() retires the main producer at gates 0 / -1 / 5: pushes 4, 0 listeners, id free", TB, () => gA1b(NS));
+test("B3b A1 control: noHook (terminate() does not retire) -> pushes [0,0,1]", TB, async () => {
+  const M = await mutantMod([L_HOOK, ""]);
+  wrong(() => gA1b(M), /A1 transfer: pushes after terminate/, [0, 0, 1]);
+});
+
+// --- A2 ---------------------------------------------------------------------
+// Transfer consumer on a handle, 2 records in the ring, terminate(): drain 2, 0 acks, a later rec is
+// not taken, a new id-0 consumer constructs, after old.dispose() a third one still throws.
+function gA2b(M) {
+  const x = hrig(M), got = [], acks = { n: 0 };
+  const h0 = x.h.post;
+  x.h.post = (type, data) => { if (type === "lw:mb:ack") acks.n++; return h0(type, data); };
+  const p = M.mailbox(x.r, CB, { role: "producer", mode: "transfer" });
+  const c = M.mailbox(x.h, CB, { role: "consumer", mode: "transfer", onRecord: (v, o) => got.push(v[o]) });
+  assert.deepEqual([p.push([1], 0), p.push([2], 0)], [0, 0], "A2: two records sent");
+  const a0 = acks.n;
+  x.h.terminate();
+  assert.equal(c.drain(), 2, "A2: drain delivers the ring");
+  assert.deepEqual(got, [1, 2], "A2: got");
+  assert.equal(acks.n - a0, 0, "A2: acks after terminate");
+  x.r.post("lw:mb:rec", { id: 0, v: new Int32Array([7]) });
+  assert.equal(c.drain(), 0, "A2: a later rec is not taken");
+  assert.deepEqual(got, [1, 2], "A2: got unchanged");
+  let n2 = null;
+  try { n2 = M.mailbox(x.h, CB, { role: "consumer", mode: "transfer", onRecord() {} }); } catch (e) { assert.fail("A2: a new id-0 consumer constructs (" + e.message + ")"); }
+  c.dispose();
+  assert.throws(() => M.mailbox(x.h, CB, { role: "consumer", mode: "transfer", onRecord() {} }), ERR, "A2: a third id-0 consumer throws");
+  assert.equal(x.h.__lwMb.consumer.size, 1, "A2: the new lane keeps the id");
+  n2.dispose();
+}
+test("B3b A2: a sealed transfer consumer delivers its ring, posts no ack, takes nothing later, keeps no id", TB, () => gA2b(NS));
+test("B3b A2 control: ackUnsealed (a sealed drain still posts the ack) -> 1 ack", TB, async () => {
+  const M = await mutantMod([L_ACKPOST, L_ACKPOST.replace("if (!sealed) ", "")]);
+  wrong(() => gA2b(M), /A2: acks after terminate/, 1);
+});
+test("B3b A2 control: deleteUnguarded (dispose() of a sealed lane frees the id) -> the third consumer constructs", TB, async () => {
+  const M = await mutantMod([L_REGGUARD, "reg.delete(id);"]);
+  wrong(() => gA2b(M), /A2: a third id-0 consumer throws/);
+});
+
+// --- A2' --------------------------------------------------------------------
+// SAB, CAP 8: push 1..3, terminate(); write record 4 and store TAIL 4 late: drain 3, got [1,2,3],
+// STATE 1, the SAB's HEAD stays 0 (the sealed lane stores HEAD in its own copy).
+function gA2p(M) {
+  const x = hrig(M), got = [];
+  const p = M.mailbox(x.r, C8, { role: "producer", mode: "shared" });
+  const c = M.mailbox(x.h, C8, { role: "consumer", mode: "shared", onRecord: (v, o) => got.push(v[o]) });
+  for (let i = 1; i <= 3; i++) assert.equal(p.push([i], 0), 0, "A2': push " + i);
+  const i32 = new Int32Array(x.sab), pay = new Int32Array(x.sab, 384, 8);
+  x.h.terminate();
+  assert.equal(Atomics.load(i32, STATE), 1, "A2': STATE 1");
+  pay[3] = 4; Atomics.store(i32, TAIL, 4);
+  assert.equal(c.drain(), 3, "A2': drain");
+  assert.deepEqual(got, [1, 2, 3], "A2': got");
+  assert.equal(Atomics.load(i32, HEAD), 0, "A2': the SAB's HEAD stays 0");
+  assert.equal(c.attached, true, "A2': attached");
+}
+test("B3b A2': a sealed SAB consumer reads its copy: the late TAIL store is not taken", TB, () => gA2p(NS));
+test("B3b A2' control: sealNoCopy (hc aliases the SAB) -> the late record is delivered, drain 4", TB, async () => {
+  const M = await mutantMod([L_HC, "hc = i32;"]);
+  wrong(() => gA2p(M), /A2': drain/, 4);
+});
+
+// --- sealed-lane extras ------------------------------------------------------
+// Both modes, 3 records. A nested drain() inside onRecord returns 0; dispose() after a seal does not
+// throw; terminate() then dispose() inside one onRecord: the drain returns 1, later drains 0.
+// On b3b0 only the shared leg's first part fails; the transfer leg and both dispose() parts pass there (pins).
+function gSealX(M, mode) {
+  const mk = (onRec) => {
+    const x = hrig(M), got = [];
+    const p = M.mailbox(x.r, CB, { role: "producer", mode });
+    const c = M.mailbox(x.h, CB, { role: "consumer", mode, onRecord: (v, o) => { got.push(v[o]); onRec(x, c, got); } });
+    for (let i = 1; i <= 3; i++) assert.equal(p.push([i], 0), 0, mode + ": push " + i);
+    return { x, c, got };
+  };
+  const nested = [];
+  let r = mk((x, c, got) => { if (got.length === 1) { x.h.terminate(); nested.push(c.drain()); } });
+  // transfer: the ring is delivered in one pass (3). shared: the seal ends the pass at record 1, the next drain takes 2.
+  const want = mode === "transfer" ? [3, 0] : [1, 2, 0];
+  assert.deepEqual(want.map(() => r.c.drain()), want, mode + ": drains around a seal inside onRecord");
+  assert.deepEqual(nested, [0], mode + ": the nested drain returns 0");
+  assert.deepEqual(r.got, [1, 2, 3], mode + ": got");
+  r = mk(() => {});
+  r.x.h.terminate();
+  assert.doesNotThrow(() => r.c.dispose(), mode + ": dispose() after a seal");
+  assert.equal(r.c.drain(), 0, mode + ": drain after dispose");
+  assert.equal(r.c.attached, false, mode + ": detached after dispose");
+  assert.equal(r.x.h.__lwMb.consumer.size, 0, mode + ": no id held");
+  assert.doesNotThrow(() => r.c.dispose(), mode + ": a second dispose()");
+  r = mk((x, c, got) => { if (got.length === 1) { x.h.terminate(); c.dispose(); } });
+  let d1;
+  assert.doesNotThrow(() => { d1 = r.c.drain(); }, mode + ": drain with terminate() + dispose() inside onRecord");
+  assert.equal(d1, 1, mode + ": that drain returns 1");
+  assert.equal(r.c.drain(), 0, mode + ": later drain 0");
+  assert.equal(r.c.attached, false, mode + ": attached false");
+  assert.deepEqual(r.got, [1], mode + ": only the first record");
+}
+test("B3b A2c: sealed lanes: nested drain 0, dispose() after a seal, terminate() + dispose() in one onRecord", TB, () => {
+  gSealX(NS, "transfer"); gSealX(NS, "shared");
+});
+
+// --- A3 ---------------------------------------------------------------------
+// CAP 4 shared. Leg 1: push 1, consumer dispose(): STATE 1; pushes [0,0,0,4] (TAIL 1, HEAD 0: three
+// free slots, then distance 4 = CAP and STATE 1 retires); producer registry 0. Leg 2: push 1, drain,
+// a rec after the switch kills the lane: HEAD 1, so four more fit: [0,0,0,0,4].
+function gB3(mb) {
+  {
+    const [a, b] = syncPair(true); let sab = null;
+    b.on("lw:mb:sab", (m) => { sab = m.sab; });
+    const p = mb(a, CB, { role: "producer", mode: "shared" }), c = mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });
+    assert.equal(p.push([1], 0), 0, "A3 dispose leg: first push");
+    c.dispose();
+    assert.equal(Atomics.load(new Int32Array(sab), STATE), 1, "A3 dispose leg: STATE");
+    const r = []; for (let i = 0; i < 4; i++) r.push(p.push([2 + i], 0));
+    assert.deepEqual(r, [0, 0, 0, 4], "A3 dispose leg: pushes");
+    assert.equal(a.__lwMb.producer.size, 0, "A3 dispose leg: producer registry");
+  }
+  {
+    const [a, b] = syncPair(true); let sab = null;
+    b.on("lw:mb:sab", (m) => { sab = m.sab; });
+    const p = mb(a, CB, { role: "producer", mode: "shared" }), c = mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });
+    assert.equal(p.push([1], 0), 0, "A3 kill leg: first push");
+    assert.equal(c.drain(), 1, "A3 kill leg: drain");
+    a.post("lw:mb:rec", { id: 0, v: new Int32Array([7]) });
+    assert.equal(c.attached, false, "A3 kill leg: killed");
+    const r = []; for (let i = 0; i < 5; i++) r.push(p.push([2 + i], 0));
+    assert.deepEqual(r, [0, 0, 0, 0, 4], "A3 kill leg: pushes");
+    assert.equal(Atomics.load(new Int32Array(sab), STATE), 1, "A3 kill leg: STATE");
+    assert.equal(a.__lwMb.producer.size, 0, "A3 kill leg: producer registry");
+  }
+}
+test("B3b A3: a consumer dispose() / kill() turns the producer's FULL into RETIRED (4), STATE 1", TB, () => gB3(mailbox));
+test("B3b A3 control: fullAlways1 (full ignores STATE) -> dispose leg pushes [0,0,0,1]", TB, async () => {
+  const mb = await mutant([L_FULLFN, L_FULL_NOSTATE]);
+  // STATE is stored either way (dispose is a retirement); the pushes are what the old full() got wrong.
+  wrong(() => gB3(mb), /A3 dispose leg: pushes/, [0, 0, 0, 1]);
+});
+
+// --- A4: retention ----------------------------------------------------------
+// Two kept-alive handles (hA the producers' end, hB the consumers'), 64 cycles of a SAB pair and a
+// transfer pair, ids unique, 2 records each, terminate() on both, drain, no dispose(). Tracked: each
+// consumer's onRecord function (128) and each SAB (64), not the lane objects (they die even when the
+// listeners leak). Child node with --expose-gc, the Worker.js text on stdin, as a4ret does.
+function a4b(text, pin) {
+  const harness = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "test/torture/harness.mjs")).href;
+  const src = [
+    'import { readFileSync } from "node:fs";',
+    'const { mailbox, defineWorker } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
+    'const { settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const { tracker } = makeTracker();',
+    'const hA = defineWorker(() => {}), hB = defineWorker(() => {}), cfg = { capacity: 4, words: 1 }, keep = [], seen = [];',
+    'let tracked = 0, delivered = 0, bad = 0;',
+    'hA.post = (ty, d) => { if (d && d.sab && !seen[d.id]) { seen[d.id] = 1; tracked++; tracker.track(d.sab, NOOP_CLEANUP, "sab-" + d.id); } hB._onMessage({ data: { t: ty, i: 0, d } }); };',
+    'hB.post = (ty, d) => { hA._onMessage({ data: { t: ty, i: 0, d } }); };',
+    'const PIN = ' + (pin ? "true" : "false") + ';',
+    'function cycle(i) {',
+    '  const ids = [];',
+    '  for (const mode of ["shared", "transfer"]) {',
+    '    const id = 2 * i + (mode === "shared" ? 0 : 1), cb = () => {};',
+    '    tracked++; tracker.track(cb, NOOP_CLEANUP, "cb-" + id);',
+    '    const p = mailbox(hA, cfg, { role: "producer", mode, id });',
+    '    const c = mailbox(hB, cfg, { role: "consumer", mode, id, onRecord: cb });',
+    '    if (p.push([1], 0) !== 0 || p.push([2], 0) !== 0) bad++;',
+    '    ids.push(c);',
+    '    if (PIN && i === 0 && mode === "shared") keep.push(c);',
+    '  }',
+    '  hA.terminate(); hB.terminate();',
+    '  for (const c of ids) delivered += c.drain();',
+    '}',
+    'for (let i = 0; i < 64; i++) cycle(i);',
+    'await settle(); await settle();',
+    'const lis = (h) => { let n = 0; for (const [k, v] of h._h) if (k.startsWith("lw:mb:")) n += v.size; return n; };',
+    'const maps = (h) => h.__lwMb.producer.size + h.__lwMb.consumer.size;',
+    'console.log(JSON.stringify({ size: tracker.size(), tracked, delivered, bad, listeners: lis(hA) + lis(hB), maps: maps(hA) + maps(hB), pinned: keep.length }));',
+  ].join("\n");
+  const r = spawnText(["--expose-gc", "--input-type=module", "-e", src, harness], text, 90000);
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim());
+}
+function gA4b(text) {
+  const r = a4b(text, false);
+  assert.equal(r.tracked, 192, "A4: coverage floor: 128 onRecord functions + 64 SABs tracked");
+  assert.equal(r.bad, 0, "A4: every push was OK");
+  assert.equal(r.delivered, 256, "A4: 128 lanes x 2 records delivered after terminate()");
+  assert.equal(r.size, 0, "A4: tracked objects retained");
+  assert.equal(r.listeners, 0, "A4: lw:mb listeners left");
+  assert.equal(r.maps, 0, "A4: registry entries left");
+}
+test("B3b A4: 64 SAB + 64 transfer pairs, terminate(), drain, no dispose(): nothing retained after 2 settles", TB, () => gA4b(SRC));
+test("B3b A4 control: pinned (one consumer lane kept) -> its onRecord function and SAB stay (size >= 1)", TB, () => {
+  const r = a4b(SRC, true);
+  assert.equal(r.pinned, 1);
+  assert.ok(r.size >= 1 && r.size < r.tracked, "a pinned lane must show in the tracker, the rest must not: size " + r.size);
+});
+test("B3b A4 control: sealNoOff (seal keeps the listeners) -> every tracked object stays, listeners left", TB, () => {
+  const r = a4b(cutCall(SRC, "function seal() {", "offAll("), false);
+  assert.equal(r.tracked, 192);
+  assert.equal(r.size, r.tracked, "no listener removed: every tracked object stays");
+  assert.ok(r.listeners > 0, "listeners stay");
+});
+
+// --- switched lanes (A6 fbDrain leg, A6b, A9) -------------------------------
+// Producer on r, consumer on h (shared, CAP 8). nRec fallback records are sent before the verdict (held),
+// the offer/ack pair then goes through (FBN = nRec, gate 0), nSab SAB records follow (values nRec+1...).
+// The fallback records are still held: flush("lw:mb:rec", k) delivers them.
+function switched(M, nRec, nSab, hook) {
+  const x = hrig(M, ["lw:mb:rec", "lw:mb:sab"]), got = [];
+  x.p = M.mailbox(x.r, C8, { role: "producer", mode: "shared" });
+  x.c = M.mailbox(x.h, C8, { role: "consumer", mode: "shared", onRecord: (v, o) => { got.push(v[o]); if (hook) hook(x, got.length); } });
+  for (let i = 1; i <= nRec; i++) assert.equal(x.p.push([i], 0), 0, "switched: fallback push " + i);
+  x.flush("lw:mb:sab"); x.unhold("lw:mb:sab");
+  assert.equal(x.p.attached, true, "switched: attached");
+  for (let i = nRec + 1; i <= nRec + nSab; i++) assert.equal(x.p.push([i], 0), 0, "switched: SAB push " + i);
+  x.got = got; x.i32 = new Int32Array(x.sab);
+  return x;
+}
+
+// --- A6 ---------------------------------------------------------------------
+// Publish 5 on a SAB lane; terminate() inside onRecord at record k, then a late TAIL store (6, no
+// record). The pass ends at that record (k delivered), the next drain takes the rest (5 - k), then 0.
+function gA6(M, k, seen) {
+  const x = hrig(M), got = []; let fired = false, att = null;
+  const p = M.mailbox(x.r, C8, { role: "producer", mode: "shared" });
+  const c = M.mailbox(x.h, C8, { role: "consumer", mode: "shared", onRecord: (v, o) => {
+    got.push(v[o]);
+    if (got.length === k && !fired) { fired = true; x.h.terminate(); att = c.attached; Atomics.store(new Int32Array(x.sab), TAIL, 6); }
+  } });
+  for (let i = 1; i <= 5; i++) assert.equal(p.push([i], 0), 0, "A6: push " + i);
+  const d = [c.drain(), c.drain(), c.drain()];
+  if (seen) seen.push(...d);   // for a control that fails on got, before the drains are compared
+  assert.deepEqual(got, [1, 2, 3, 4, 5], "A6 k=" + k + ": got");
+  assert.deepEqual(d, [k, 5 - k, 0], "A6 k=" + k + ": drains");
+  assert.equal(fired, true, "A6 k=" + k + ": terminate() ran inside onRecord");
+  assert.equal(att, true, "A6 k=" + k + ": attached inside onRecord, after terminate()");
+}
+// With a throw at record 2: HEAD is stored only after a callback returns, so record 2 is redelivered
+// once; the late TAIL store is not taken. Drains: the throwing one, then 4 (records 2..5), then 0.
+function gA6t(M) {
+  const x = hrig(M), got = []; let once = true;
+  const p = M.mailbox(x.r, C8, { role: "producer", mode: "shared" });
+  const c = M.mailbox(x.h, C8, { role: "consumer", mode: "shared", onRecord: (v, o) => {
+    got.push(v[o]);
+    if (once && got.length === 2) { once = false; x.h.terminate(); Atomics.store(new Int32Array(x.sab), TAIL, 6); throw new Error("a6-throw"); }
+  } });
+  for (let i = 1; i <= 5; i++) assert.equal(p.push([i], 0), 0, "A6t: push " + i);
+  assert.throws(() => c.drain(), /a6-throw/, "A6t: the first drain throws");
+  const d = [c.drain(), c.drain()];
+  assert.deepEqual(got, [1, 2, 2, 3, 4, 5], "A6t: record 2 twice, nothing late");
+  assert.deepEqual(d, [4, 0], "A6t: drains");
+}
+// In fbDrain: 2 fallback records, then 3 SAB records; terminate() at fallback record 1. fbDrain has no
+// pv guard (pv is null on a transfer lane): the pass finishes the ring (2); the SAB pass takes 3; then 0.
+function gA6f(M) {
+  const x = switched(M, 2, 3, (rx, n) => { if (n === 1) rx.h.terminate(); });
+  x.flush("lw:mb:rec");
+  const d = [x.c.drain(), x.c.drain(), x.c.drain()];
+  assert.deepEqual(x.got, [1, 2, 3, 4, 5], "A6f: got");
+  assert.deepEqual(d, [2, 3, 0], "A6f: drains");
+}
+test("B3b A6: terminate() inside onRecord at SAB record 1, 2 and 5 of 5, then a late TAIL store", TB, () => {
+  for (const k of [1, 2, 5]) gA6(NS, k);
+});
+test("B3b A6: a throw at record 2 after terminate(): record 2 twice, then drains 4, 0", TB, () => gA6t(NS));
+test("B3b A6: terminate() inside fbDrain at fallback record 1 of 2, then 3 SAB records: drains 2, 3, 0", TB, () => gA6f(NS));
+test("B3b A6 control: noDefer (the swap is immediate) -> record 2: got has 9 entries, drains [5,4,0]", TB, async () => {
+  const M = await mutantMod([L_DEFER, "i32 = hc;"]);
+  const d = []; let e = null; try { gA6(M, 2, d); } catch (x) { e = x; }
+  assert.ok(e !== null && /A6 k=2: got/.test(e.message), "must fail on got");
+  assert.equal(e.actual.length, 9, "got.length 9: records 2..5 delivered twice");
+  assert.deepEqual(e.actual, [1, 2, 3, 4, 5, 2, 3, 4, 5]);
+  assert.deepEqual(d, [5, 4, 0], "drains");
+  assert.doesNotThrow(() => gA6t(M), "the throw leg passes (HEAD is in the copy)");
+});
+test("B3b A6 control: attachedNoSpv (attached ignores the parked view) -> false inside onRecord, after terminate()", TB, async () => {
+  const M = await mutantMod([L_ATTACHED, "get attached() { return pv !== null; },"]);
+  wrong(() => gA6(M, 1), /A6 k=1: attached inside onRecord, after terminate\(\)/, false);
+});
+test("B3b A6 control: guardLit (fbDrain returns when pv is null) -> the fbDrain leg drains [1,4,0]", TB, async () => {
+  const M = await mutantMod([L_FBDEAD, L_FBDEAD + " if (pv === null) return c;"]);
+  wrong(() => gA6f(M), /A6f: drains/, [1, 4, 0]);
+});
+
+// --- A6b --------------------------------------------------------------------
+// Read order inside seal: TAIL, then FBN, then HEAD. Between the first two loads the producer stores
+// FBN 3 and publishes record 4; no fallback record arrived. TAIL was read before the publish (0), FBN
+// after (3): nothing is readable, drain 0, got []. FBN first would pair FBN 0 with TAIL 1: got [4].
+// Atomics.load is patched only for the duration of terminate(); the test asserts that it fired.
+function gA6b(M) {
+  const x = switched(M, 3, 0);
+  Atomics.store(x.i32, FBN, 0);   // the producer has not stored FBN yet
+  const L0 = Atomics.load; let n = 0, fired = false;
+  Atomics.load = function (v, i) {
+    const r = L0.call(Atomics, v, i);
+    if (v.buffer === x.sab && ++n === 1) { fired = true; Atomics.store(x.i32, FBN, 3); x.p.push([4], 0); }
+    return r;
+  };
+  try { x.h.terminate(); } finally { Atomics.load = L0; }
+  assert.equal(fired, true, "A6b: the patched load fired inside terminate()");
+  assert.equal(L0.call(Atomics, x.i32, TAIL), 1, "A6b: record 4 was published");
+  const d = x.c.drain();
+  assert.deepEqual(x.got, [], "A6b: got");
+  assert.equal(d, 0, "A6b: drain");
+}
+test("B3b A6b: seal reads TAIL before FBN: a record published between the loads is not paired with a stale FBN", TB, () => gA6b(NS));
+test("B3b A6b control: fbnFirst (FBN loaded before TAIL) -> got [4]", TB, async () => {
+  const M = await mutantMod([L_TAILRD, "@@T@@"], [L_FBNRD, L_TAILRD], ["@@T@@", L_FBNRD]);
+  wrong(() => gA6b(M), /A6b: got/, [4]);
+});
+
+// --- A9 ---------------------------------------------------------------------
+// Gap: 3 fallback records sent, then 2 SAB records; r of the 3 arrived when terminate() ran; the others
+// arrive later and are not taken (the listener is gone). Delivered = a prefix of what was accepted.
+// r = 0: nothing, detached. r = 1: [1], detached (the SAB records behind the gap are dropped).
+// r = 3: no gap: [1..5], still attached (this leg also passes on b3b0).
+function gA9(M, r) {
+  const x = switched(M, 3, 2);
+  x.flush("lw:mb:rec", r);
+  x.h.terminate();
+  x.flush("lw:mb:rec");
+  const want = { 0: [[], 0, false], 1: [[1], 1, false], 3: [[1, 2, 3, 4, 5], 5, true] }[r];
+  const d = x.c.drain();
+  assert.deepEqual(x.got, want[0], "A9 r=" + r + ": got");
+  assert.equal(d, want[1], "A9 r=" + r + ": drain");
+  assert.equal(x.c.attached, want[2], "A9 r=" + r + ": attached");
+  assert.equal(x.c.drain(), 0, "A9 r=" + r + ": second drain");
+  assert.deepEqual(x.got, want[0], "A9 r=" + r + ": got after the second drain");
+}
+test("B3b A9: a sealed lane missing fallback records delivers a prefix, then detaches (r = 0, 1, 3 of 3)", TB, () => {
+  for (const r of [0, 1, 3]) gA9(NS, r);
+});
+test("B3b A9 control: gapNoSealed (fbGate kills only on d > 0) -> r = 0 stays attached", TB, async () => {
+  const M = await mutantMod([L_GAP, "if (d > 0) kill();"]);
+  wrong(() => gA9(M, 0), /A9 r=0: attached/, true);
+});
+test("B3b A9 control: gapB (hc[33] = fbTail) -> r = 1 delivers [1,4,5]", TB, async () => {
+  const M = await mutantMod([L_FBNRD, "hc[33] = fbTail;"]);
+  wrong(() => gA9(M, 1), /A9 r=1: got/, [1, 4, 5]);
+});
+
+// --- A10 --------------------------------------------------------------------
+// A consumer constructor that attached and then throws (sync transport: the hello post() delivers, then
+// throws). The attaching ack reached the producer, so the retry (same id) stays on the fallback and the
+// producer's FULL reads STATE 1: CAP 4, 6 pushes [0,0,0,0,4,4], STATE 1.
+function gA10(mb) {
+  const [a, b] = syncPair(true); let sab = null, boom = true;
+  b.on("lw:mb:sab", (m) => { sab = m.sab; });
+  const b0 = b.post.bind(b);
+  b.post = (type, data) => { b0(type, data); if (boom && type === "lw:mb:hello") { boom = false; throw new Error("hello-boom"); } };
+  const p = mb(a, CB, { role: "producer", mode: "shared" });
+  assert.throws(() => mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} }), /hello-boom/, "A10: the constructor throws");
+  assert.equal(p.attached, true, "A10 precondition: the attaching ack reached the producer");
+  mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });   // the retry, same id
+  const r = []; for (let i = 0; i < 6; i++) r.push(p.push([i], 0));
+  assert.deepEqual(r, [0, 0, 0, 0, 4, 4], "A10: pushes");
+  assert.equal(Atomics.load(new Int32Array(sab), STATE), 1, "A10: STATE 1");
+}
+test("B3b A10: a consumer constructor that attached and then throws stores STATE 1 (the producer retires at FULL)", TB, () => gA10(mailbox));
+test("B3b A10 control: ctorNoState (the catch does not store STATE 1) -> pushes [0,0,0,0,1,1]", TB, async () => {
+  const mb = (await importText(cutAfter(SRC, L_CATCH, L_STATE))).mailbox;
+  wrong(() => gA10(mb), /A10: pushes/, [0, 0, 0, 0, 1, 1]);
+});
+
+// --- hook extras ---------------------------------------------------------------
+// terminate() from inside a constructor's post(): that lane's registry entry is still null. terminate()
+// skips it and does not throw; the finished lane retires; the new lane keeps its id until the next terminate().
+function gHookCtor(M) {
+  for (const role of ["producer", "consumer"]) {
+    const o = (id) => role === "producer" ? { role, mode: "transfer", id } : { role, mode: "transfer", id, onRecord() {} };
+    const x = hrig(M), post = x.h.post; let ran = 0;
+    M.mailbox(x.h, CB, o(1));
+    x.h.post = (type, data) => { if (ran === 0) { ran = 1; x.h.terminate(); } return post(type, data); };
+    assert.doesNotThrow(() => M.mailbox(x.h, CB, o(0)), "hook ctor " + role + ": constructs");
+    assert.equal(ran, 1, "hook ctor " + role + ": terminate() ran inside post()");
+    assert.deepEqual([...x.h.__lwMb[role].keys()], [0], "hook ctor " + role + ": ids held");
+    x.h.terminate();
+    assert.deepEqual([x.h.__lwMb[role].size, hL(x.h)], [0, 0], "hook ctor " + role + ": the next terminate() retires it");
+  }
+}
+test("B3b hook: terminate() inside a constructor's post() skips the unfinished lane", TB, () => gHookCtor(NS));
+test("B3b hook control: nullCalled (no null check) -> the constructor throws", TB, async () => {
+  const P1 = "hold.producer.forEach(function (f) { if (f !== null) f(); });";
+  const M = await mutantMod([P1, P1.replace("if (f !== null) ", "")]);
+  wrong(() => gHookCtor(M), /hook ctor producer: constructs/);
+});
+// off() throws and leaves its listener installed (an overridden on()): terminate() does not throw and retires
+// every lane; the sealed lane's leftover listeners are inert: a later offer is ignored, a later rec not taken.
+function gHookOff(M) {
+  const x = hrig(M), on = x.h.on.bind(x.h), got = []; let replies = 0;
+  x.h.on = (type, fn) => { on(type, fn); return () => { throw new Error("off-boom"); }; };
+  const p = M.mailbox(x.h, CB, { role: "producer", mode: "transfer" });
+  const c = M.mailbox(x.h, CB, { role: "consumer", mode: "shared", onRecord: (v, o) => got.push(v[o]) });
+  assert.doesNotThrow(() => x.h.terminate(), "hook off: terminate() does not throw");
+  assert.equal(p.push([1], 0), 4, "hook off: producer retired");
+  assert.deepEqual([x.h.__lwMb.producer.size, x.h.__lwMb.consumer.size], [0, 0], "hook off: ids freed");
+  x.r.on("lw:mb:ack", () => { replies++; });
+  M.mailbox(x.r, CB, { role: "producer", mode: "shared" });
+  assert.deepEqual([c.attached, replies], [false, 0], "hook off: a later offer is ignored");
+  x.r.post("lw:mb:rec", { id: 0, v: new Int32Array([7]) });
+  assert.deepEqual([c.drain(), got], [0, []], "hook off: a later rec is not taken");
+}
+test("B3b hook: a throwing off() that leaves its listener: terminate() is silent, the sealed lane stays inert", TB, () => gHookOff(NS));
+for (const [name, from, to, re, actual] of [
+  ["sealNoVd", "sealed = true; vd = true;", "sealed = true;", /a later offer is ignored/, [true, 1]],
+  ["recUnsealed", "if (dead || sealed || !m || m.id !== id) return;", "if (dead || !m || m.id !== id) return;", /a later rec is not taken/, [1, [7]]],
+  ["hookRethrow", "reg.set(id, function () { retire(false); });", "reg.set(id, function () { retire(true); });", /terminate\(\) does not throw/],
+]) test("B3b hook control: " + name + " -> the throwing-off() gate FAILS", TB, async () => {
+  const M = await mutantMod([from, to]);
+  wrong(() => gHookOff(M), re, actual);
 });
