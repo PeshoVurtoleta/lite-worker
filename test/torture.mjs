@@ -1,6 +1,6 @@
 // test/torture.mjs -- node --expose-gc test/torture.mjs
 //
-// The lite-worker torture suite. Runs seventeen tiers in order; prints exactly
+// The lite-worker torture suite. Runs nineteen tiers in order; prints exactly
 // "ok" to stdout on success (exit 0) and a diagnostic + exit 1 on any failure.
 // Tier progress and the gate summary go to stderr so stdout stays clean.
 //
@@ -15,8 +15,11 @@
 // M3 (mb-layout conformance + L3 Int32 wrap), M4 (L4 slow consumer, FULL
 // accounting, retention), M5 (L5: a producer thread that exits mid-record) and
 // M8 (L8: the fallback under load, offers refused by a real consumer thread, the
-// C8 / C11 controls) -- both in torture/mailbox-death.mjs -- and MC (the C3 / C3c
-// / C4 SPLICE controls with their twins).
+// C8 / C11 controls) -- both in torture/mailbox-death.mjs --, M2 (L2 fan-in /
+// fan-out, main + 4 real workers, 8 lanes, and the C1-s / C2-s MODEL controls;
+// torture/mailbox-fan.mjs), M9 (L9: retention in main + 4 workers with C9 / C9w,
+// and GC events counted in main + 1 worker; torture/mailbox-alloc.mjs) and MC (the
+// C3 / C3c / C4 SPLICE controls with their twins).
 // No pending placeholders remain.
 //
 // Every gate ships a T9 control that MUST report failure; a gate that cannot
@@ -39,6 +42,8 @@ import {
 import { mpTier } from "./torture/parity-trace.mjs";
 import { m1Tier, m3Tier, m4Tier, mcTier } from "./torture/mailbox.mjs";
 import { m5Tier, m8Tier } from "./torture/mailbox-death.mjs";
+import { m2Tier } from "./torture/mailbox-fan.mjs";
+import { m9Tier } from "./torture/mailbox-alloc.mjs";
 
 // harness.mjs shadows the global URL with a Blob-URL mock, so resolve the entry
 // path via import.meta.resolve rather than `new URL(...)`.
@@ -1031,6 +1036,8 @@ const TIERS = [
   { name: "M4", run: m4Tier },
   { name: "M5", run: m5Tier },
   { name: "M8", run: m8Tier },
+  { name: "M2", run: m2Tier },
+  { name: "M9", run: m9Tier },
   { name: "MC", run: mcTier },
 ];
 

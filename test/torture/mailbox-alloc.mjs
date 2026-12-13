@@ -1,0 +1,556 @@
+// test/torture/mailbox-alloc.mjs -- the mailbox allocation tier (decisions/0003
+// T-04, T-05 C9). Registered by test/torture.mjs; also its own worker entry
+// (workerData.mode "probe").
+//
+//   M9  L9: what push() and drain() RETAIN, per isolate. Main and 4 workers run
+//       measureOps at the same time, each worker on its own transport with one
+//       lane per direction. Window 1: main pushes, the workers drain. Window 2:
+//       main drains, the workers push. Window 3 is window 2 with one Set entry
+//       kept per op on main (C9) and in each worker (C9w): all 5 must fail.
+//       GC lane: what they allocate and drop. Main and worker 1 each run every
+//       branch of ROWS on one thread and count the GC events of a window
+//       `gc(); T_OPS ops; gc();`. The window is synchronous, and only the entries
+//       between its two forced GCs count. One boxed double per op and one object
+//       per op must fail it, and the same boxed double must pass L9's gate: that
+//       is what this lane is for.
+//
+// What it cannot see:
+//   - the fallback (it allocates one typed array per record by design), a notify
+//     that wakes a real waiter, positions past 2^30 and the wrap, full(false),
+//     fbGate(), seal(), kill();
+//   - objects the optimizing compiler removes, and what the code allocates
+//     before it is optimized (the warm-up runs until a round has 0 GC events, at
+//     most 8 rounds);
+//   - garbage too small to fill the new space once in a window: an op that
+//     allocates rarely can read 0;
+//   - other record sizes: W is 4 in every lane;
+//   - a major GC inside an L9 window: measureOps reads its summary before the
+//     observer runs, so L9 does not judge it. The GC lane's major leg holds that
+//     rule;
+//   - in L9, a leak of 8 B/op or less on average: one small object every 8th op
+//     passes.
+// So a pass reads "retains <= 8 B/op" and "0 GC events", nothing more.
+//
+// A predicate returns a reason, "" = OK. A control must fail its predicate with
+// its own exact reason; one that passes is decorative and FAILs the tier.
+
+import { Worker as NodeWorker, MessageChannel, parentPort, workerData } from "node:worker_threads";
+import { PerformanceObserver, constants as PERF } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+import { measureOps, checkOps } from "@zakkster/lite-gc-profiler";
+import { mailbox } from "../../Worker.js";
+import { pairTyped, nodeThreadTransport } from "./harness.mjs";
+import * as L from "./mb-layout.mjs";
+import { LIMIT_MS, until } from "./mb-entry.mjs";
+
+const SELF = fileURLToPath(import.meta.resolve("./mailbox-alloc.mjs"));
+
+const log = (s) => process.stderr.write(s + "\n");
+const SAB_OK = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined";
+const immediate = () => new Promise((r) => setImmediate(r));
+
+const CAP = 64, W = 4;
+const WORKERS = 4, ISOLATES = 1 + WORKERS;     // isolate 0 is main
+const typeOf = (isolate) => (isolate <= 2 ? "i32" : "f64");
+
+// L9: PRE unmeasured ops, then one measureOps reading. A Set, a Map or an array
+// grows in steps; 100,000 ops are enough to contain one. V8 can add a 256 KB page
+// between the two GCs of the reading: 2.6 B/op here, under the limit.
+const PRE = 20000, L9_WARM = 2000, L9_OPS = 100000;
+const MAX_BYTES = 8, KEPT_BYTES = 12;          // the gate; the least a control may read
+const WINDOWS = [
+  { name: "push/drain", main: "push", worker: "drain", keep: false },
+  { name: "drain/push", main: "drain", worker: "push", keep: false },
+  { name: "drain/push kept", main: "drain", worker: "push", keep: true },
+];
+
+// GC lane.
+const GC_ISOLATES = 2, T_OPS = 4000000, GC_MIN = 3;
+const WARM_OPS = 200000, WARM_MAX = 8, SETTLE_TURNS = 1000, LATE_TURNS = 4;
+const { NODE_PERFORMANCE_GC_MINOR: MINOR, NODE_PERFORMANCE_GC_MAJOR: MAJOR, NODE_PERFORMANCE_GC_FLAGS_FORCED: FORCED } = PERF;
+
+// ctl words. READY + i and DONE + i belong to isolate i.
+const CTL_WORDS = 24, GO = 0, ERR = 1, IDLE = 2, READY = 8, DONE = 16;   // IDLE is never written
+const OPS = 0, MOVED = 1;                      // tally words
+
+function fail(msg) { return new Error(msg); }
+
+function signal(ctl, idx, v) {
+  Atomics.store(ctl, idx, v);
+  Atomics.notify(ctl, idx);
+}
+
+/** Lane ids a transport still holds. */
+const idsOn = ({ __lwMb: m }) => (m ? m.producer.size + m.consumer.size : 0);
+
+// ---------------------------------------------------------------------------
+// Shared predicates.
+// ---------------------------------------------------------------------------
+const ranWhy = (r) => (r.ran ? "" : "ran false" + (r.err ? ": " + r.err : ""));
+
+/** One retention report. The verdict is the last leg: "verdict fail" means every run condition held. */
+function probeWhy(r) {
+  if (!r) return "no report";
+  if (!r.gcFn) return "gcFn false";
+  if (!r.ran) return ranWhy(r);
+  if (r.ops !== L9_OPS) return "ops " + r.ops + " != " + L9_OPS;
+  if (!(r.moved >= L9_WARM + L9_OPS)) return "moved " + r.moved + " < " + (L9_WARM + L9_OPS);
+  if (!Number.isFinite(r.bytesPerOp)) return "bytesPerOp " + r.bytesPerOp;
+  return r.verdict === "pass" ? "" : "verdict " + r.verdict;
+}
+
+/** One GC-lane report. */
+function gcWhy(r) {
+  if (!r) return "no report";
+  if (!r.ran) return ranWhy(r);
+  if (r.marks !== 2) return "marks " + r.marks + " != 2";
+  if (r.ops !== T_OPS) return "ops " + r.ops + " != " + T_OPS;
+  if (r.hits !== T_OPS) return "hits " + r.hits + " != " + T_OPS;
+  for (const kind of ["minor", "major", "other"]) {
+    if (r[kind] !== 0) return kind + " GC in the window";
+  }
+  return "";
+}
+
+/** One report from each of isolates 0 .. n - 1; then every isolate `why` rejects, by name. */
+function reportsWhy(list, n, why) {
+  if (list.length !== n) return "reports " + list.length + " != " + n;
+  for (let i = 0; i < n; i++) {
+    const c = list.filter((r) => r.isolate === i).length;
+    if (c !== 1) return "isolate " + i + " reported " + c + " times";
+  }
+  return list.map((r) => [r.isolate, why(r)]).filter(([, w]) => w !== "").map(([i, w]) => "isolate " + i + ": " + w).join("; ");
+}
+
+/** "" when a control failed with exactly the reason it must fail with. */
+function controlWhy(got, want) {
+  return got === want ? "" : got === "" ? "passed its predicate (decorative)" : "failed with '" + got + "', not '" + want + "'";
+}
+
+/** C9 / C9w: only the verdict may fail, and by at least KEPT_BYTES per op. */
+const keptWhy = (r) => controlWhy(probeWhy(r), "verdict fail") ||
+  (r.bytesPerOp >= KEPT_BYTES ? "" : "bytesPerOp " + r.bytesPerOp + " < " + KEPT_BYTES);
+
+/** The box and object rows: only the minor leg may fail, and not by one stray scavenge. */
+const dropsWhy = (r) => controlWhy(gcWhy(r), "minor GC in the window") ||
+  (r.minor >= GC_MIN ? "" : "minor " + r.minor + " < " + GC_MIN);
+
+/** Wait for n reports in `box`. */
+async function take(box, n, limit, what, check) {
+  const deadline = Date.now() + limit;
+  while (box.length < n) {
+    if (check) check(what);
+    if (Date.now() > deadline) throw fail(what + ": " + box.length + " of " + n + " reports in " + limit + " ms (FAIL timeout)");
+    await immediate();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// L9, both threads.
+// ---------------------------------------------------------------------------
+function fillSrc(type, records) {
+  const src = type === "f64" ? new Float64Array(records * W) : new Int32Array(records * W);
+  for (let k = 0; k < src.length; k++) src[k] = type === "f64" ? k + 0.5 : k;
+  return src;
+}
+
+/**
+ * Run one op under the retention gate, after `pre` unmeasured ones. `op` counts
+ * itself and what it moved in `tally`; `reset` clears that before the reading.
+ */
+function probe(isolate, window, op, tally, pre, reset) {
+  const r = { isolate, window, ran: false, gcFn: typeof globalThis.gc === "function", ops: 0, moved: 0,
+    bytesPerOp: null, verdict: "", err: "" };
+  try {
+    for (let i = 0; i < pre; i++) op(i);
+    reset();
+    const m = measureOps(op, { ops: L9_OPS, warmup: L9_WARM, stabilize: true });
+    r.ops = tally[OPS] - L9_WARM;
+    r.moved = tally[MOVED];
+    r.bytesPerOp = m.bytesPerOp;
+    r.verdict = checkOps(m, { maxBytesPerOp: MAX_BYTES, maxMajorsPerKOp: 0 }).verdict;
+    r.ran = true;
+  } catch (e) {
+    r.err = e.message;
+  }
+  return r;
+}
+
+/**
+ * One isolate's side of L9. `ends` is [{ peer, t, type }]: one transport per
+ * peer, with a lane each way (id 1 main -> worker, id 2 worker -> main). An op
+ * is one push that returns OK or one drain() that delivers at least one record.
+ * It starts at lane i & m; FULL and empty move on to the next lane and never
+ * count, so one descheduled worker does not stop main.
+ */
+function l9Side(isolate, ctl, ends) {
+  const tally = new Int32Array(2), m = ends.length - 1;   // 1 or 4 ends
+  // C9 / C9w: while `keeping`, every op adds one entry to `kept`.
+  const kept = new Set();
+  let keeping = false, misses = 0, deadline = 0;
+  const onRecord = () => { tally[MOVED]++; };
+  const lanes = ends.map(({ peer, t, type }) => {
+    const layout = { capacity: CAP, words: W, type }, down = isolate === 0;
+    return { peer, src: fillSrc(type, 1),
+      prod: mailbox(t, layout, { role: "producer", mode: "shared", id: down ? 1 : 2 }),
+      cons: mailbox(t, layout, { role: "consumer", mode: "shared", id: down ? 2 : 1, onRecord }) };
+  });
+  // Every 1024th miss: stop if a peer stopped or the window is out of time, else
+  // give the core away for 50 us.
+  const nap = () => {
+    if ((++misses & 1023) !== 0) return;
+    const e = Atomics.load(ctl, ERR);
+    if (e !== 0) throw fail("isolate " + (e - 1) + " stopped");
+    if (Date.now() > deadline) throw fail("window not done in 30 s (FAIL timeout)");
+    Atomics.wait(ctl, IDLE, 0, 0.05);
+  };
+  const ops = {
+    push(i) {
+      let x = lanes[i & m], r = x.prod.push(x.src, 0);
+      for (let j = i + 1; r === mailbox.FULL; j++) {
+        nap();
+        x = lanes[j & m];
+        r = x.prod.push(x.src, 0);
+      }
+      if (r !== mailbox.OK) throw fail("push returned " + r);
+      tally[OPS]++;
+      tally[MOVED]++;
+      if (keeping) kept.add(kept.size);
+    },
+    drain(i) {
+      for (let j = i; lanes[j & m].cons.drain() === 0; j++) nap();
+      tally[OPS]++;
+      if (keeping) kept.add(kept.size);
+    },
+  };
+  const isDone = (i, k) => Atomics.load(ctl, DONE + i) >= k;
+  const allDone = (k) => { for (let i = 0; i < ISOLATES; i++) if (!isDone(i, k)) return false; return true; };
+  const stop = (r, msg) => { r.ran = false; r.err = msg; Atomics.compareExchange(ctl, ERR, 0, 1 + isolate); };
+  return {
+    lanes,
+    attached: () => lanes.every((x) => x.prod.attached && x.cons.attached),
+    /** Window k: the measured ops, then the same work unmeasured until every isolate has measured. */
+    run(k) {
+      const { name, keep, ...does } = WINDOWS[k - 1], what = does[isolate === 0 ? "main" : "worker"];
+      deadline = Date.now() + LIMIT_MS;
+      keeping = keep;                          // in the PRE ops too, as a leak would
+      const r = probe(isolate, name, ops[what], tally, PRE, () => { tally.fill(0); });
+      keeping = false;
+      kept.clear();
+      if (!r.ran) stop(r, r.err);
+      signal(ctl, DONE + isolate, k);
+      try {
+        while (r.ran && !allDone(k)) {
+          let moved = 0;
+          for (const x of lanes) {
+            if (isDone(x.peer, k)) continue;
+            if (what === "push") { if (x.prod.push(x.src, 0) === mailbox.OK) moved++; }
+            else moved += x.cons.drain();
+          }
+          if (moved === 0) nap();
+        }
+      } catch (e) {
+        if (Atomics.load(ctl, ERR) === 0) stop(r, e.message);   // else the peer that stopped says why
+      }
+      return r;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The GC lane, one thread.
+// ---------------------------------------------------------------------------
+const pushAt = (x, i) => x.prod.push(x.src, (i & (CAP - 1)) * W);
+const fourth = (x, i) => { if ((i & 3) === 3) x.cons.drain(); };
+
+const okOp = (x) => (i) => {
+  const r = pushAt(x, i);
+  fourth(x, i);
+  return r === mailbox.OK ? 1 : 0;
+};
+
+// op(x) returns the op; the op returns 1 when it took the branch the row is for.
+const ROWS = [
+  { name: "ok-i32", type: "i32", op: okOp },
+  { name: "ok-f64", type: "f64", op: okOp },
+  // CAP 1: every push finds no free slot in its copy of HEAD and re-reads it.
+  { name: "reread", type: "i32", cap: 1, op: (x) => (i) => {
+    const r = pushAt(x, i), copied = x.h[L.HEADC] === x.h[L.HEAD];
+    x.cons.drain();
+    return r === mailbox.OK && copied ? 1 : 0;
+  } },
+  // Never drained: the warm-up fills the ring.
+  { name: "full", type: "i32", op: (x) => (i) => (pushAt(x, i) === mailbox.FULL ? 1 : 0) },
+  { name: "empty", type: "i32", op: (x) => () => (x.cons.drain() === 0 && x.cons.attached ? 1 : 0) },
+  { name: "armed", type: "i32", init: (x) => { Atomics.store(x.h, L.ARMED, 1); }, op: (x) => (i) => {
+    const r = pushAt(x, i), armed = x.h[L.ARMED] === 1;
+    fourth(x, i);
+    return r === mailbox.OK && armed ? 1 : 0;
+  } },
+  { name: "retired", type: "i32", init: (x) => { x.prod.dispose(); },
+    op: (x) => (i) => (pushAt(x, i) === mailbox.RETIRED ? 1 : 0) },
+];
+
+// The controls: ok-i32 plus one allocation per op. `cell` is a generic array, so
+// a double stored in it is a new heap number; a variable or an object field may
+// be updated in place.
+const cell = [{}, 0];
+const BOX = { name: "box", type: "i32", op: (x) => {
+  const ok = okOp(x);
+  return (i) => { cell[1] = i + 0.5; return ok(i); };
+} };
+const OBJECT = { name: "object", type: "i32", op: (x) => {
+  const ok = okOp(x);
+  return (i) => { cell[1] = { i }; return ok(i); };
+} };
+const BLIND = "box under L9's gate";
+
+/** Build a row's lane, send one record through it for its SAB, hand it to `body`, dispose it. */
+async function withLane({ name, type, cap = CAP, init, op }, body) {
+  const [pt, ct] = pairTyped(), layout = { capacity: cap, words: W, type }, acc = new Int32Array(1);
+  const x = { prod: null, cons: null, src: fillSrc(type, CAP), h: null };
+  try {
+    let sab = null;
+    x.prod = mailbox(pt, layout, { role: "producer", mode: "shared" });
+    x.cons = mailbox(ct, layout, { role: "consumer", mode: "shared", onRecord: (v, off) => {
+      if (sab === null) sab = v.buffer;
+      acc[0] = (acc[0] + v[off]) | 0;
+    } });
+    await until(() => x.prod.attached && x.cons.attached, "M9 " + name + " attach");
+    if (pushAt(x, 0) !== mailbox.OK || x.cons.drain() !== 1) throw fail("the first record was not delivered");
+    x.h = L.hdr(sab);
+    if (init) init(x);
+    return await body(op(x));
+  } finally {
+    if (x.prod !== null) x.prod.dispose();
+    if (x.cons !== null) x.cons.dispose();
+    if (idsOn(pt) + idsOn(ct) !== 0) throw fail("M9 " + name + ": a transport still holds a lane id after dispose()");
+  }
+}
+
+/** The judged block. Nothing else can run on this thread between the two forced GCs. */
+function block(op, n, out) {
+  let i = 0, hits = 0;
+  globalThis.gc();
+  for (; i < n; i++) hits = (hits + op(i)) | 0;
+  globalThis.gc();
+  out.ops = i;
+  out.hits = hits;
+}
+
+async function gcWindow(seen, op, n) {
+  const out = { marks: 0, ops: 0, hits: 0, minor: 0, major: 0, other: 0, turns: 0 };
+  seen.marks = seen.minor = seen.major = seen.other = 0;
+  block(op, n, out);
+  for (; seen.marks < 2 && out.turns < SETTLE_TURNS; out.turns++) await immediate();
+  for (let k = 0; k < LATE_TURNS; k++) await immediate();
+  return Object.assign(out, seen);
+}
+
+async function gcRow(isolate, seen, row) {
+  const r = { isolate, window: row.name, ran: false, warm: 0, err: "" };
+  try {
+    await withLane(row, async (op) => {
+      for (let events = 1; events !== 0 && r.warm < WARM_MAX; r.warm++) {
+        const w = await gcWindow(seen, op, WARM_OPS);
+        events = w.minor + w.major + w.other;
+      }
+      Object.assign(r, await gcWindow(seen, op, T_OPS));
+    });
+    r.ran = true;
+  } catch (e) {
+    r.err = e.message;
+  }
+  return r;
+}
+
+/** Every row on this isolate, then the controls, then the box once more under the retention gate. */
+async function gcLane(isolate, report) {
+  const seen = { marks: 0, minor: 0, major: 0, other: 0 };
+  const obs = new PerformanceObserver((list) => {
+    for (const { detail } of list.getEntries()) {
+      if ((detail.flags & FORCED) !== 0) seen.marks++;
+      else if (seen.marks === 1) seen[detail.kind === MINOR ? "minor" : detail.kind === MAJOR ? "major" : "other"]++;
+    }
+  });
+  obs.observe({ entryTypes: ["gc"] });
+  try {
+    for (let k = 0; k < LATE_TURNS; k++) await immediate();   // entries of GCs before this lane
+    for (const row of [...ROWS, BOX, OBJECT]) report(await gcRow(isolate, seen, row));
+    const tally = new Int32Array(2);
+    report(await withLane(BOX, (op) => probe(isolate, BLIND, (i) => { tally[MOVED] += op(i); tally[OPS]++; },
+      tally, WARM_OPS, () => { tally.fill(0); })));
+  } finally {
+    obs.disconnect();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M9.
+// ---------------------------------------------------------------------------
+async function l9(side, ctl, box, check) {
+  let k = 0;
+  while (k < WINDOWS.length && Atomics.load(ctl, ERR) === 0) {
+    k++;
+    const what = "M9 L9 " + WINDOWS[k - 1].name;
+    await until(() => {
+      for (let i = 1; i < ISOLATES; i++) if (Atomics.load(ctl, READY + i) < k) return false;
+      return true;
+    }, what, check);
+    signal(ctl, GO, k);
+    box.push(side.run(k));
+    await take(box, k * ISOLATES, LIMIT_MS, what, check);
+  }
+  const bad = [];
+  for (const { name, keep } of WINDOWS.slice(0, k)) {
+    const list = box.filter((r) => r.window === name).sort((a, b) => a.isolate - b.isolate);
+    log("    M9 L9 " + name + ": B/op=" + list.map((r) => (r.bytesPerOp === null ? "none" : r.bytesPerOp.toFixed(2))).join("/") +
+      " verdict=" + list.map((r) => r.verdict).join("/") + " moved=" + list.map((r) => r.moved).join("/"));
+    const why = reportsWhy(list, ISOLATES, keep ? keptWhy : probeWhy);
+    if (why !== "") bad.push((keep ? "control C9 / C9w, " : "") + name + ": " + why);
+  }
+  if (bad.length !== 0) throw fail("M9 L9 " + bad.join(" | "));
+  if (k !== 3) throw fail("M9 L9: " + k + " windows judged, not 3");
+}
+
+function judgeGc(box) {
+  const bad = [], per = (list, f) => list.map(f).join("/");
+  const judge = (name, why) => {
+    const list = box.filter((r) => r.window === name).sort((a, b) => a.isolate - b.isolate);
+    log("    M9 GC " + name + ": " + (name === BLIND
+      ? "B/op=" + per(list, (r) => (r.bytesPerOp === null ? "none" : r.bytesPerOp.toFixed(2))) + " verdict=" + per(list, (r) => r.verdict)
+      : "hits=" + per(list, (r) => r.hits) + " minor=" + per(list, (r) => r.minor) + " major=" + per(list, (r) => r.major) +
+        " other=" + per(list, (r) => r.other) + " marks=" + per(list, (r) => r.marks) + " warm=" + per(list, (r) => r.warm) +
+        " turns=" + per(list, (r) => r.turns)));
+    const w = reportsWhy(list, GC_ISOLATES, why);
+    if (w !== "") bad.push(name + ": " + w);
+    return list.length;
+  };
+  let judged = 0;
+  for (const { name } of ROWS) judged += judge(name, gcWhy);
+  for (const { name } of [BOX, OBJECT]) judged += judge(name, dropsWhy);
+  judged += judge(BLIND, probeWhy);
+  if (judged !== 20 || box.length !== 20) bad.push(judged + " reports judged of " + box.length + ", not 20");   // 10 rows x 2 isolates
+  if (bad.length !== 0) throw fail("M9 GC " + bad.join(" | "));
+}
+
+/** Every leg of the predicates, on literal reports. */
+async function models() {
+  const P = { isolate: 0, gcFn: true, ran: true, ops: 100000, moved: 102000, bytesPerOp: 0, verdict: "pass", err: "" };
+  const G = { isolate: 0, ran: true, marks: 2, ops: 4000000, hits: 4000000, minor: 0, major: 0, other: 0, err: "" };
+  const five = (...ids) => ids.map((isolate) => ({ ...P, isolate }));
+  const { port1, port2 } = new MessageChannel(), silent = [];
+  port1.on("message", (r) => silent.push(r));
+  let late = "";
+  try { await take(silent, 1, 20, "silent port"); } catch (e) { late = e.message; } finally { port1.close(); port2.close(); }
+
+  const clean = [probeWhy(P), gcWhy(G), reportsWhy(five(0, 1, 2, 3, 4), 5, probeWhy)];
+  const controls = [
+    [probeWhy(undefined), "no report"],
+    [probeWhy({ ...P, gcFn: false, ran: false }), "gcFn false"],
+    [probeWhy({ ...P, ran: false, ops: 0, err: "x" }), "ran false: x"],
+    [probeWhy({ ...P, ops: 0, moved: 0 }), "ops 0 != 100000"],
+    [probeWhy({ ...P, moved: 101999, bytesPerOp: null }), "moved 101999 < 102000"],
+    [probeWhy({ ...P, bytesPerOp: null, verdict: "fail" }), "bytesPerOp null"],
+    [probeWhy({ ...P, bytesPerOp: NaN, verdict: "fail" }), "bytesPerOp NaN"],
+    [probeWhy({ ...P, verdict: "fail" }), "verdict fail"],
+    [probeWhy({ ...P, verdict: "inconclusive" }), "verdict inconclusive"],
+    [gcWhy(undefined), "no report"],
+    [gcWhy({ ...G, ran: false, marks: 0 }), "ran false"],
+    [gcWhy({ ...G, marks: 0, ops: 0 }), "marks 0 != 2"],
+    [gcWhy({ ...G, marks: 3 }), "marks 3 != 2"],
+    [gcWhy({ ...G, ops: 0, hits: 0 }), "ops 0 != 4000000"],
+    [gcWhy({ ...G, hits: 3999999, minor: 1 }), "hits 3999999 != 4000000"],
+    [gcWhy({ ...G, minor: 1, major: 1 }), "minor GC in the window"],
+    [gcWhy({ ...G, major: 1, other: 1 }), "major GC in the window"],
+    [gcWhy({ ...G, other: 1 }), "other GC in the window"],
+    [reportsWhy(five(0, 1, 2, 3), 5, probeWhy), "reports 4 != 5"],
+    [reportsWhy(five(0, 1, 2, 3, 3), 5, probeWhy), "isolate 3 reported 2 times"],
+    [reportsWhy(five(0, 1, 2, 3, 5), 5, probeWhy), "isolate 4 reported 0 times"],
+    [reportsWhy([...five(0, 1, 2, 3), { ...P, isolate: 4, verdict: "fail" }], 5, probeWhy), "isolate 4: verdict fail"],
+    [keptWhy(P), "passed its predicate (decorative)"],
+    [keptWhy({ ...P, ran: false }), "failed with 'ran false', not 'verdict fail'"],
+    [keptWhy({ ...P, verdict: "fail", bytesPerOp: 11 }), "bytesPerOp 11 < 12"],
+    [dropsWhy(G), "passed its predicate (decorative)"],
+    [dropsWhy({ ...G, major: 1 }), "failed with 'major GC in the window', not 'minor GC in the window'"],
+    [dropsWhy({ ...G, minor: 2 }), "minor 2 < 3"],
+    [late, "silent port: 0 of 1 reports in 20 ms (FAIL timeout)"],
+  ];
+  const bad = clean.map((w, i) => (w === "" ? "" : "clean model " + i + ": " + w))
+    .concat(controls.map(([got, want]) => (got === want ? "" : "'" + got + "' is not '" + want + "'")))   // controlWhy() is under test here
+    .filter((w) => w !== "");
+  log("    M9 models: clean=" + clean.length + " controls=" + controls.length + " bad=" + bad.length);
+  if (bad.length !== 0) throw fail("M9 models: " + bad.join("; "));
+  if (clean.length !== 3 || controls.length !== 29) throw fail("M9 models: " + clean.length + " + " + controls.length + " ran, not 3 + 29");
+}
+
+export async function m9Tier() {
+  if (!SAB_OK) throw fail("M9: no SharedArrayBuffer/Atomics (fail closed)");
+  await models();
+  const ctlSab = new SharedArrayBuffer(CTL_WORDS * 4), ctl = new Int32Array(ctlSab);
+  const workers = [], ports = [], ends = [], box = [];
+  let side = null, err = null, ending = false;
+  const check = (what) => { if (err) throw fail(what + ": " + err); };
+  try {
+    for (let isolate = 1; isolate < ISOLATES; isolate++) {
+      const { port1, port2 } = new MessageChannel();
+      const worker = new NodeWorker(SELF, { workerData: { mode: "probe", isolate, ctl: ctlSab, port: port2 }, transferList: [port2] });
+      worker.on("error", (e) => { if (!err) err = "worker " + isolate + " error: " + e.message; });
+      worker.on("exit", () => { if (!err && !ending) err = "worker " + isolate + " exited early"; });
+      port1.on("message", (r) => { box.push(r); });
+      workers.push(worker);
+      ports.push(port1);
+      ends.push({ peer: isolate, t: nodeThreadTransport(worker), type: typeOf(isolate) });
+    }
+    side = l9Side(0, ctl, ends);
+    await until(side.attached, "M9 attach", check);
+    await l9(side, ctl, box, check);
+
+    const extra = box.length - WINDOWS.length * ISOLATES;
+    if (extra !== 0) throw fail("M9 L9: " + extra + " reports too many");
+    box.length = 0;
+    await until(() => Atomics.load(ctl, READY + 1) > WINDOWS.length, "M9 GC", check);
+    signal(ctl, GO, WINDOWS.length + 1);
+    await gcLane(0, (r) => { box.push(r); });
+    await take(box, GC_ISOLATES * (ROWS.length + 3), LIMIT_MS, "M9 GC", check);   // + box, object, BLIND
+    judgeGc(box);
+  } finally {
+    ending = true;
+    for (const w of workers) await w.terminate();
+    for (const p of ports) p.close();
+    if (side !== null) for (const { prod, cons } of side.lanes) { prod.dispose(); cons.dispose(); }
+  }
+  const ids = ends.map(({ t }) => idsOn(t));
+  if (ids.join() !== "0,0,0,0") throw fail("M9: lane ids after dispose() " + ids.join() + " != 0,0,0,0");
+}
+
+// ---------------------------------------------------------------------------
+// Worker side.
+// ---------------------------------------------------------------------------
+async function probeWorker({ isolate, ctl: ctlSab, port }) {
+  const ctl = new Int32Array(ctlSab);
+  process.on("exit", () => { Atomics.compareExchange(ctl, ERR, 0, 1 + isolate); });
+  const side = l9Side(isolate, ctl, [{ peer: 0, t: nodeThreadTransport(parentPort), type: typeOf(isolate) }]);
+  await until(side.attached, "M9 attach");
+  const go = (k) => {
+    const deadline = Date.now() + LIMIT_MS;
+    signal(ctl, READY + isolate, k);
+    for (let v = Atomics.load(ctl, GO); v < k; v = Atomics.load(ctl, GO)) {
+      if (Date.now() > deadline) throw fail("M9 GO " + k + ": no progress for 30 s (FAIL timeout)");
+      Atomics.wait(ctl, GO, v, 250);
+    }
+  };
+  for (let k = 1; k <= WINDOWS.length; k++) {
+    if (Atomics.load(ctl, ERR) !== 0) return;
+    go(k);
+    port.postMessage(side.run(k));
+  }
+  if (isolate >= GC_ISOLATES) return;
+  go(WINDOWS.length + 1);
+  await gcLane(isolate, (r) => { port.postMessage(r); });
+}
+
+if (workerData?.mode === "probe") {
+  // Surface as the worker's 'error' event on the main thread (a FAIL there).
+  probeWorker(workerData).catch((e) => { process.nextTick(() => { throw e; }); });
+}

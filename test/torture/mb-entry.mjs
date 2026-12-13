@@ -1,12 +1,12 @@
 // test/torture/mb-entry.mjs -- the mailbox torture's worker entry AND the
 // record generator both sides share (decisions/0003 T-01, plan B2 D3/D4).
 //
-// Imported by mailbox.mjs and mailbox-death.mjs on the main thread for its
-// exports (the ctl word map, the generator, the compare, the lane constants);
+// Imported by mailbox.mjs, mailbox-death.mjs and mailbox-fan.mjs on the main
+// thread for its exports (the ctl word map, the generator, the compare, the lane constants);
 // run as a node:worker_threads entry with workerData { mode, lane, seed, ctl }
 // it drives the worker side of a lane through the REAL `mailbox` export of
 // Worker.js over nodeThreadTransport(parentPort):
-//   mode "run"     L1, L3; L8 (the fallback, l8Side on both threads); L8R (the
+//   mode "run"     L1, L3; L2 (one of four workers); L8 (the fallback, l8Side on both threads); L8R (the
 //                  consumers of the refused-offer cases)
 //   mode "inject"  L5 (K pushes, a raw half-done write, then process.exit)
 //
@@ -16,7 +16,7 @@
 // W_STAGE with setImmediate). Both sides fail after 30 s with no progress (L8R:
 // main alone): that is a FAIL timeout, never a measurement.
 
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, workerData, threadId } from "node:worker_threads";
 import { mailbox } from "../../Worker.js";
 import { xorshift32, nodeThreadTransport } from "./harness.mjs";
 import * as L from "./mb-layout.mjs";
@@ -25,11 +25,14 @@ export const LIMIT_MS = 30000;
 
 // ctl word map. W_* are written by the worker only, M_* by the main thread only.
 // The tallies are the worker's per-lane counts, slot +0 / +1 for its two lanes
-// (L1: producers ids 3 / 4 and consumers ids 1 / 2; L3: slot +0 only).
+// (L1: producers ids 3 / 4 and consumers ids 1 / 2; L3: slot +0 only). L2 has one
+// ctl per worker and uses the two stages only; its tallies go in one t:rows.
 export const CTL_WORDS = 16;
 export const CTL = Object.freeze({
-  W_STAGE: 0,     // worker progress: 1 ready, 2 prologue done (L1) / 1 + round (L3), DONE at the end
-  M_STAGE: 1,     // main progress: 1 prologue done (L1) / positions set (L3), then 1 + round (L3)
+  W_STAGE: 0,     // worker progress: 1 ready, 2 prologue done (L1) / 1 + round (L3), DONE at the end;
+                  // L2: 1 attached, 2 its ring is full, 3 its producer is at N
+  M_STAGE: 1,     // main progress: 1 prologue done (L1) / positions set (L3), then 1 + round (L3);
+                  // L2: 1 all 8 rings are full, 2 main's producer for this worker is at N
   PRO_OK: 2,      // producer prologue OK count
   PRO_FULL: 4,    // producer prologue FULL count
   FULL: 6,        // producer FULL total (prologue included)
@@ -43,6 +46,7 @@ export const W_DONE = 0x7fff;
 // Salts (decisions/0003 Q7: the lane number in hex). L3 has no op stream.
 export const SALT = Object.freeze({
   L1_OP: 0x6d620101, L1_KEY: 0x6d620102,
+  L2_OP: 0x6d620201, L2_KEY: 0x6d620202,
   L3_KEY: 0x6d620302,
   L4_OP: 0x6d620401, L4_KEY: 0x6d620402,
   L5_KEY: 0x6d620502,
@@ -55,6 +59,18 @@ export const L1 = Object.freeze({
   M2W: Object.freeze([Object.freeze({ id: 1, type: "i32" }), Object.freeze({ id: 2, type: "f64" })]),
   W2M: Object.freeze([Object.freeze({ id: 3, type: "i32" }), Object.freeze({ id: 4, type: "f64" })]),
 });
+// L2: 4 workers, 8 lanes. Worker w owns W2M[w] (it produces) and M2W[w] (it
+// consumes). A drain takes at most CAP records, so N / CAP = 1000 drains is the
+// minimum whatever the interleaving.
+export const L2 = Object.freeze({
+  CAP: 16, W: 3, N: 16000,
+  W2M: Object.freeze([Object.freeze({ id: 41, type: "i32" }), Object.freeze({ id: 42, type: "f64" }),
+    Object.freeze({ id: 43, type: "i32" }), Object.freeze({ id: 44, type: "f64" })]),
+  M2W: Object.freeze([Object.freeze({ id: 45, type: "f64" }), Object.freeze({ id: 46, type: "i32" }),
+    Object.freeze({ id: 47, type: "f64" }), Object.freeze({ id: 48, type: "i32" })]),
+});
+/** The generator seed of lane `id`: both ends and the controls take it from here. */
+export const l2Key = (seed, id) => seed ^ SALT.L2_KEY ^ id;
 // L3: worker producer id 5 started at HEAD = TAIL = 2^31 - 4, ROUNDS x (CAP + 1) pushes.
 export const L3 = Object.freeze({ ID: 5, CAP: 8, W: 2, TYPE: "i32", START: 0x7ffffffc, ROUNDS: 4 });
 // L5: worker producer id 6 pushes K records, half-writes one more and exits.
@@ -162,6 +178,96 @@ export async function until(pred, what, check) {
     await immediate();
   }
   if (check) check(what);
+}
+
+// ---------------------------------------------------------------------------
+// L2, fan-in / fan-out: what main, the 4 workers and the controls share.
+// ---------------------------------------------------------------------------
+/** The producer end of an L2 lane, its records drawn from `key`. */
+export function l2Tx(t, { id, type }, key) {
+  const { CAP, W } = L2;
+  const P = producerState(mailbox(t, { capacity: CAP, words: W, type }, { role: "producer", mode: "shared", id }), key, W, type);
+  P.pro = "";      // the prologue, OK + FULL
+  return P;
+}
+
+/** The consumer end of an L2 lane, its expected records drawn from `key`. */
+export function l2Rx(t, { id, type }, key) {
+  const { CAP, W } = L2, C = consumerState(key, W, type);
+  C.first = -1;    // what the first drain() returned
+  C.lane = mailbox(t, { capacity: CAP, words: W, type }, { role: "consumer", mode: "shared", id, onRecord: C.onRecord });
+  return C;
+}
+
+/** "" or what is wrong with a consumer. `finished`: its producer was at N before the last drain(). */
+export function l2Why(C, finished) {
+  if (C.mismatches !== 0) return C.firstBad < 0 ? "drain() count != onRecord calls" : "record " + C.firstBad + " is not the generator's";
+  return finished && C.delivered !== L2.N ? "delivered " + C.delivered + " != " + L2.N + " after the producer's last push" : "";
+}
+
+/** One drain(), judged at once: a lost record is a reason here, not a timeout. */
+export function l2Take(C, finished) {
+  const n = drainOne(C);
+  if (C.drains === 1) C.first = n;
+  const why = l2Why(C, finished);
+  if (why !== "") throw new Error("L2 lane " + C.lane.id + ": " + why);
+  return n;
+}
+
+/** Prologue: CAP + 1 pushes into a ring nobody drains yet. */
+export function l2Fill(P) {
+  for (let k = 0; k <= L2.CAP; k++) pushOne(P);
+  P.pro = P.accepted + "+" + P.full;
+  if (P.pro !== L2.CAP + "+1") throw new Error("L2 lane " + P.lane.id + ": prologue " + P.pro + " != " + L2.CAP + "+1");
+}
+
+/** 1 to CAP pushes, up to the first FULL or record N; returns how many were OK. */
+export function l2Burst(P, op) {
+  const len = 1 + ((op() * L2.CAP) | 0);
+  let n = 0;
+  while (n < len && P.accepted < L2.N && pushOne(P) === mailbox.OK) n++;
+  return n;
+}
+
+/**
+ * One pass over one side's lanes: a burst per producer and a drain per consumer
+ * not yet at N. done(j) runs when producer j gets there; finished(j) says if the
+ * producer behind consumer j is there, and is asked BEFORE the drain. Returns the
+ * records moved, or -1 when every lane was at N already.
+ */
+export function l2Pass(tx, rx, op, done, finished) {
+  let n = 0, busy = false;
+  for (let j = 0; j < tx.length; j++) {
+    if (tx[j].accepted >= L2.N) continue;
+    busy = true;
+    n += l2Burst(tx[j], op);
+    if (tx[j].accepted >= L2.N) done(j);
+  }
+  for (let j = 0; j < rx.length; j++) {
+    if (rx[j].delivered >= L2.N) continue;
+    busy = true;
+    const fin = finished(j);
+    n += l2Take(rx[j], fin);
+  }
+  return busy ? n : -1;
+}
+
+/** Returns stall(n): call it with the records moved so far; it throws after 30 s without a change. */
+export function stallGuard(what) {
+  let seen = 0, last = Date.now();
+  return (n) => {
+    const now = Date.now();
+    if (n !== seen) { seen = n; last = now; }
+    else if (now - last > LIMIT_MS) throw new Error(what + ": no progress for 30 s (FAIL timeout)");
+  };
+}
+
+/** The tallies of the two lane ends this thread owns, stamped with its threadId. */
+export function l2Halves(P, C) {
+  return [
+    { id: P.lane.id, side: "tx", thread: threadId, accepted: P.accepted, full: P.full, pushes: P.pushes, pro: P.pro },
+    { id: C.lane.id, side: "rx", thread: threadId, delivered: C.delivered, mismatches: C.mismatches, drains: C.drains, first: C.first },
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -363,6 +469,28 @@ async function runL1(ctl, seed) {
   signal(ctl, CTL.W_STAGE, W_DONE);
 }
 
+/** L2, worker w: it fills its own lane, then produces on it and consumes main's. */
+async function runL2(ctl, seed, w) {
+  const t = nodeThreadTransport(parentPort), out = L2.W2M[w], inn = L2.M2W[w];
+  const P = l2Tx(t, out, l2Key(seed, out.id)), C = l2Rx(t, inn, l2Key(seed, inn.id));
+  await until(() => P.lane.attached && C.lane.attached, "mb-entry L2 attach");
+  signal(ctl, CTL.W_STAGE, 1);
+  l2Fill(P);
+  signal(ctl, CTL.W_STAGE, 2);
+  waitWord(ctl, CTL.M_STAGE, 1, "L2 prologue");
+
+  const op = xorshift32(seed ^ SALT.L2_OP ^ (w + 1)), stall = stallGuard("mb-entry L2 mixed");
+  const tx = [P], rx = [C];
+  const done = () => signal(ctl, CTL.W_STAGE, 3), finished = () => Atomics.load(ctl, CTL.M_STAGE) >= 2;
+  let moved = 0, iter = 0;
+  for (let n; (n = l2Pass(tx, rx, op, done, finished)) >= 0;) {
+    moved += n;
+    if ((++iter & 4095) === 0) stall(moved);
+  }
+  l2Take(C, true);   // throws unless it delivers nothing
+  t.post("t:rows", { halves: l2Halves(P, C) });
+}
+
 async function runL3(ctl, seed) {
   const { ID, CAP, W, TYPE, ROUNDS } = L3;
   const t = nodeThreadTransport(parentPort);
@@ -442,10 +570,11 @@ if (workerData?.mode === "run" || workerData?.mode === "inject") {
   try {
     if (mode === "inject" && lane === "L5") await runL5(i32, seed | 0, workerData.variant, workerData.k);
     else if (mode === "run" && lane === "L1") await runL1(i32, seed | 0);
+    else if (mode === "run" && lane === "L2") await runL2(i32, seed | 0, workerData.w);
     else if (mode === "run" && lane === "L3") await runL3(i32, seed | 0);
     else if (mode === "run" && lane === "L8") await runL8(i32, seed | 0, workerData.lmode, workerData.iso);
     else if (mode === "run" && lane === "L8R") runL8R(seed | 0, workerData.cases);
-    else throw new Error("mb-entry: unknown lane '" + lane + "' in mode '" + mode + "' (known: run L1, L3, L8, L8R; inject L5)");
+    else throw new Error("mb-entry: unknown lane '" + lane + "' in mode '" + mode + "' (known: run L1, L2, L3, L8, L8R; inject L5)");
   } catch (e) {
     // Surface as the worker's 'error' event on the main thread (a FAIL there).
     process.nextTick(() => { throw e; });
