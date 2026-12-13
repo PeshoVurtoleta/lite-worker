@@ -8,6 +8,10 @@ Scope: `@zakkster/lite-worker` (frameChannel, post / call / on, and the unreleas
 lane of track M), state at ba40d8d (2026-12-13);
 A11, B5, C4, D7 and F4 come from wave 2 (B3b-1, af7b911), A12 to A15, C5, D8 and F5 from wave 3.
 A16, A17, B6, C6 to C9, D9, D10, E3 to E5 and F6 to F8 come from wave 3b (PR-1 ae59ab5, a24d22d).
+A18, B7, B8, C10, D11, E6, E7 and F9 come from wave 3c, three commits of 2026-12-13, named here by
+subject: W3C-1 "fix: frameChannel readInto() could return a torn frame on ARM", W3C-2 "fix: mailbox
+fallback -- no record lost when post() delivers inside", W3C-3 "test: track M -- torture tier MO, the
+thread-order checker".
 The `bye` half of B3b, B5 (slab, waitAsync) and M5 (MPMC) are designs, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -256,8 +260,9 @@ before push() has spent its credit, so it credits nothing: 64 of 200 records, th
 microtask: 200 of 200.
 **Verdict.** DO NOT. Deliver from a microtask.
 **Source.** `.handoff/research/b5/raw/w1-run2.txt`, control syncRec.
-**Reopen only if:** slow() spends the credit before post() and still gives it back when post()
-throws.
+**Update, W3C-2.** slow() now spends the credit before post() and gives it back on a throw, so the "64
+of 200" is history (B8). The verdict stays for another reason: the callback would run inside push().
+**Reopen only if:** a run shows that user code inside push() is safe.
 
 ### A14. Wait: loop in place when TAIL moved while arming
 
@@ -309,6 +314,18 @@ producer with 2 and a consumer with 1 attach with no nak, 8 records accepted, 0 
 **Verdict.** DO NOT. The header holds the exact size; only the region is rounded.
 **Source.** `.handoff/b5/probe/RESULT.md`, `probe/raw/run1/c3-c6.txt`.
 **Reopen only if:** another header word tells the two layouts apart.
+
+### A18. The consumer's `bye` with gen `cg || 1`
+
+**Tried.** The B3b-2 plan as folded after PR-1: the bye carries the generation the consumer serves, or
+1 while it knows none.
+**Evidence.** 2026-12-13, prototype on 81ce2778. A consumer made in the block that disposed the one
+before it has seen nothing of a generation 2 producer; its bye says 1 and is ignored: 4 records
+accepted and lost, then FULL for good under a live consumer. Fuzz, no throw: 15 of 60,000 seeds end at
+FULL, 34 lose records silently. With gen 0 = "not known": 0 and 0.
+**Verdict.** REFUSED. The bye says 0 when it does not know (plan.md C-50).
+**Source.** `.handoff/b3/bye/RESULT.md` 1, S8.
+**Reopen only if:** a consumer can learn the generation before its first offer or record.
 
 ---
 
@@ -407,6 +424,42 @@ replacement stays at FULL when a dead consumer's why-7 nak is lost (pinned by a 
 **Reopen only if:** a replacement stays at FULL on a schedule that loses no message, or a gate of
 those tests is dropped.
 
+### B7. frameChannel readInto() could return a torn frame on ARM (was F6, shipped since 1.3.0)
+
+**Found.** 2026-12-13, main session. readInto() copied with plain reads and then loaded SEQ. On ARM64
+that load does not hold back earlier plain reads, so the check could run before the copy had ended.
+**Evidence.** Two threads, 1 s per cell, two runs, torn frames returned as good: 16 floats, count 2,
+producer with no pause, 123 of 12.3M and 279 of 11.5M; 64 floats 103 of 6.0M and 47 of 5.9M; 0 at 512
+and 4,096 floats. With the fix, tier FT: 25 runs of 10M good reads, 0 torn; the old text tore in every
+run, at the latest at good read 55,087, and so did a build with no re-check.
+**Verdict.** FIXED in W3C-1: one Atomics.store between the copy and the SEQ re-check, to a word only this
+consumer uses (one 256-byte SharedArrayBuffer per attach, made before the attach). It rests on ARM's
+rules and V8's code, not on the JS spec: the copy still races with the fill. Never write "tear-free"
+without that. Cost per call, host PRELIMINARY: x1.53 at 16 floats under a producer with no pause,
+x1.04 at 4,096; there `false` goes from 13.8% to 29.2% of the calls at 16 floats. x86 not run.
+mailbox() is not affected, by reading: its payload reads sit between two atomics.
+**Source.** `test/torture/frame-tear.mjs`; `test/Worker.test.js` 32 to 34; `.handoff/lanes-w3c/A/`
+plan-P1.md, `p1/time.log`, `evidence/fc2.log`; `.handoff/research/resources-2026-12-13/RESULT.md` P1, P2.
+**Reopen only if:** FT's live build tears, or its old-text control stops tearing on arm64.
+
+### B8. Mailbox fallback: records lost when foreign code runs inside push() (was F5 and F8)
+
+**Found.** F5: 2026-12-13, review 1 of PR-1. F8: the same day, review of the B5 plans. slow() posted a
+record first and counted it after. (a) The attaching ack came inside that post(): FBN was stored one
+short and up to CAP accepted records were lost. (b) The record's own ack came inside it and was ignored
+as out of range: at CAP 1 FULL for ever. (c) A source that pushes while it is copied took the credit to
+-1: 13 accepted, 0 delivered at CAP 4. A real postMessage and a typed-array source do none of this.
+**Evidence.** 3,804,920 in-post and in-copy schedules on the landed file, 0 bad. 8 of the 14 new tests
+fail on the engine before it, and each of 8 mutants fails its own test.
+**Verdict.** FIXED in W3C-2. Credit and FBN are counted before post() and given back on a throw; an
+attaching ack that comes inside a record's post() takes effect when the outermost one ends, so FBN is
+stored once; gate and credit are read again after the copy. **Refused on the way:** storing FBN at the
+ack and lowering it in the catch (a nested push in the SAB, a nested dispose(), then a throw: FBN stays
+one too high and the consumer waits for ever), and re-checking the credit without the gate.
+**Source.** `decisions/0002` Amendment F5 / F8; tests "FIX F5 ..." in `test/mailbox.test.js`;
+`.handoff/lanes-w3c/A/plan-P2.md`, `p2/proof.log`, `evidence/t0-b.log` to `t0-e.log`.
+**Reopen only if:** a schedule without a throw after a send loses an accepted record.
+
 ---
 
 ## C. Gates given teeth
@@ -504,10 +557,10 @@ one waiter stays and ARMED reads 1.
 
 **Found.** 2026-12-13. Torture tier T3 uses 512-float frames. On the shipped code two 16-cell probe
 runs returned torn frames at 16 and 64 floats and none at 512 or 4,096. T3 itself failed 1 of 200
-loaded torture runs of HEAD, with one torn frame in 418,754 (TORTURE_SEED=190056). A seed does not
-replay a race between threads.
+loaded torture runs of HEAD, with one torn frame in 418,754 (TORTURE_SEED=190056), and 1 of 10 at load1
+about 40 on 7f7ba19. A seed does not replay a race between threads.
 **Verdict.** A seqlock gate needs short frames, two slots and a producer with no pause, beside the
-old text and a no-re-check build that must fail. Planned with the fix.
+old text and a no-re-check build that must fail. Built in W3C-1 as tier FT (B7).
 **Source.** `.handoff/research/resources-2026-12-13/RESULT.md` P2;
 `.handoff/lanes-w3b/C/evidence/m9-head-t3-torn-seed-190056.err`, `m9-head-torture-loaded.log`.
 **Reopen only if:** the old text passes the new cell on ARM.
@@ -520,11 +573,27 @@ every order of their shared operations up to a bound on forced switches.
 fallback to SAB 3,368,526, producer replaced 21,482, consumer disposes 21,415. terminate() during the
 handover: 0 bad in 12,000,000, NOT exhausted. Must-fail builds, all caught: publishFirst 860 of
 4,832, headFirst 197 of 1,567, noFbn 264,775 and sealFbnFirst 275 of 300,000.
+**Update, W3C-3.** It is torture tier MO now, 19 rows and 20 controls; `npm run orders` walks the
+handover (3,368,526 orders, 0 bad). terminate() during it, cut to fit: 18,850, 98,903, 238,406 and
+335,690 orders, exhausted, 0 bad. Throwing posts are covered: 23 arms at 12 post sites. A second,
+independent enumerator found the same orders and verdicts on 24 rows.
 **Verdict.** It proves the order of the atomics within its bound, nothing more. Not covered: orders
-that only weak memory allows (F6 is one), throwing posts, two transports, waiting, the slab, real
-message timing. The first run was invalid (string lane ids): a setup error must abort, not count.
+that only weak memory allows (B7 was one), two transports, waiting, the slab, real message timing. The
+first run was invalid (string lane ids): a setup error must abort, not count.
 **Source.** `.handoff/research/resources-2026-12-13/xp.mjs`, `raw/xp.txt`, `raw/xp2.txt`.
 **Reopen only if:** "exhausted" is claimed for a capped run, or a control stops failing.
+
+### C10. A checker that lost orders passed its own tier
+
+**Found.** 2026-12-13, review 1 of tier MO. Five faults put into the walk (bound one too low, every
+switch counted as forced, late messages, late throws, no park before a store) passed all rows and all 18
+controls of that version, each row still printing "exhausted".
+**Verdict.** A search tool needs a count from a second, independent search; "exhausted" is only the
+walk's own word. FIXED before landing: MO first walks a small fixed text and compares with counts from
+a second enumerator (100, 736, 3,034 and 12,244 orders); all five faults fail there. Still a limit: a
+fault that shows only deep in an order or past 12,244 orders passes.
+**Source.** `.handoff/lanes-w3c/C/rvw-mo/`, `evidence/mo-checker-mutants.log`, `mo-fix-mutants.log`.
+**Reopen only if:** the fixed text or its constants are dropped, or taken from walk() itself.
 
 ---
 
@@ -669,6 +738,19 @@ load.
 **Source.** `.handoff/lanes-w3b/C/evidence/m9-fix1-clean-host-slept.log`, `m9-fix1-clean.log`.
 **Reopen only if:** a 30 s fail shows up with no sleep in that log.
 
+### D11. A version range on a dev tool changes the gate
+
+**Trap.** `"^1.11.0"` with no lockfile: a fresh install takes lite-gc-profiler 1.16.0, while every local
+run had used 1.15.0.
+**Evidence.** 2026-12-13, HEAD 7f7ba19, host PRELIMINARY (load1 39.94), 5 torture runs per arm. 1.15.0:
+9 of 10 ok over two lite-leak versions, the one fail is F6. 1.16.0: 0 of 5 (T3's gate "inconclusive"),
+and with 100,000-op windows 1 of 5 (M9, bytesPerOp null). 1.16.0 gives no number for a window in which
+the heap shrank.
+**Verdict.** Dev tools are pinned exactly in package.json. Moving to 1.16.0 is its own unit, with the
+controls shown failing; "inconclusive" is never counted as a pass.
+**Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`.
+**Reopen only if:** a lockfile is committed, or the gates get a stated rule for "inconclusive".
+
 ---
 
 ## E. Known limits
@@ -695,8 +777,9 @@ lane. (d) A transport closed in the block that called dispose() loses the delaye
 **The run.** Prototype builds, 2026-12-13, host QUIET. (a) 200 of 200 rounds now show `attached`
 false. (b) CAP 4: 8 records accepted around the end, then 4. (c) pushes [0,4], got [1]. (d) pushes
 [0,0,0,0,1,1]: the producer runs to FULL and stays there.
-**Verdict.** ACCEPTED by the maintainer (AD15 Q1, Q2, Q4) and to be documented. Not yet run: a real
-worker that calls dispose() and then self.close().
+**Verdict.** ACCEPTED by the maintainer (AD15 Q1, Q2, Q4) and to be documented. A real worker
+that calls dispose() and then self.close() loses no bye: 20 of 20 in each of 12 cells (Chromium 156,
+2026-12-13, prototype). Firefox and Safari not run.
 **Source.** plan.md C-42, C-54, C-55, AD15; `DP/RESULT.md`; `DP/rv.out`, `r2.out`, `final.out`.
 **Reopen only if:** the landed B3b code shows another loss, or the self.close() check loses more.
 
@@ -710,9 +793,13 @@ them for ever and never reads the SAB. Both ends read `attached: true` and push(
 delivered CAP records or more: CAP more arrive, then FULL for good with a live consumer. Not run over
 a real postMessage.
 **Verdict.** OPEN until B3b-2: the `bye` retires the producer when its consumer ends. Both schedules
-are its red gates.
-**Source.** `.handoff/lanes-w3b/A/b1/sched.mjs` E1; `.handoff/lanes-w3b/A/rvw2/claims.mjs` C.
-**Reopen only if:** B3b-2 lands and either schedule still ends at FULL.
+are its red gates (tier MO, rows e1T1 and fbT, fails when they start to pass).
+**Ruled, 2026-12-13.** The sched.mjs script has no microtask between dispose() and the new consumer, so
+"a task later" does not describe it. On the B3b-2 prototype it passes with one and stays at FULL
+without. Without one needs a transport that delivers inside one synchronous block: accepted as a limit,
+up to 2 x CAP records. The gate runs one microtask.
+**Source.** `.handoff/b3/bye/RESULT.md`; `.handoff/lanes-w3b/A/b1/sched.mjs` E1; `.handoff/lanes-w3b/A/rvw2/claims.mjs` C.
+**Reopen only if:** B3b-2 lands and either schedule, with its microtask, still ends at FULL.
 
 ### E4. A source that pushes while it is being copied (SAB)
 
@@ -735,9 +822,38 @@ transport object per channel, or different ids.
 **Source.** `decisions/0003` PR-1 note; `.handoff/lanes-w3b/A/rvw2/claims.log` A, A2, B.
 **Reopen only if:** a run loses more than 2 x CAP.
 
+### E6. A fallback post() that sends and then throws
+
+**Limit.** The producer takes the record out of its count, but the consumer gets it. At the switch the
+consumer has more records than FBN says and fails closed: accepted records are lost.
+**The run.** 2026-12-13, CAP 1, 2 and 4. The loss has no fixed bound: with one such throw up to
+2 x CAP + 1 where both ends share the SAB, CAP + 1 on the fallback; there each further throw can cost
+one more (64 throws: 68 lost at CAP 4). The thread-order checker, CAP 2: 3,727 of 8,372 orders bad, the
+same on 81ce2778 and on W3C-2. A first version said "2 x CAP": its schedules had one throw, never
+nested, so the run could not see more (law 2).
+**Verdict.** Outside the transport contract: a post() may throw only if it did not send. ACCEPTED by
+the maintainer, 2026-12-13. A real postMessage throws before it sends.
+**Source.** `decisions/0002` Amendment F5 / F8; tests "FIX F5 A5b" and "A5c";
+`.handoff/lanes-w3c/A/rvw2/inv.mjs`, `rvw2/out/inv-lt.log`; `.handoff/lanes-w3c/C/evidence/mo-fix-laneA.log`.
+**Reopen only if:** a shipped transport sends and then throws.
+
+### E7. A lost fallback record with nothing behind it is not reported at a replacement
+
+**Limit.** The transport drops one fallback record, no SAB record is behind it, the producer ends and a
+new one follows: the new one is served and nothing reports the loss. With a SAB record behind the gap
+the consumer fails closed.
+**The run.** 2026-12-13, lane B, on 81ce2778, CAP 4, one run per cell: "transfer", got 1, 2, 9.
+**Verdict.** ACCEPTED by the maintainer, 2026-12-13: document that a transport must deliver every
+message, once and in order. Others do not report it either, by reading their source: Comlink leaves the
+call pending, ringbuf.js has no closed state. A real postMessage can lose a message one way: the
+receiver cannot deserialize it and gets `messageerror`, the sender is not told.
+**Source.** plan.md C-66; `.handoff/lanes-w3c/B/rv1/p.log`; `.handoff/b3/bye/out4/probe-base.log` S11;
+`.handoff/research/loss-2026-12-13/RESULT.md`.
+**Reopen only if:** a shipped transport drops a message, or `messageerror` is seen for a record.
+
 ---
 
-## F. Open findings (not fixed at a24d22d)
+## F. Open findings (not fixed after wave 3c)
 
 ### F1. The consumer accepts any GEN that matches its own message (F-02)
 
@@ -780,56 +896,36 @@ Moved to B6 (ae59ab5, 2026-12-13).
 
 ### F5. FBN is stored one short when a post() delivers the attaching ack
 
-**Found.** 2026-12-13, review 1 of PR-1; older than PR-1. The producer posts a fallback record first
-and counts it after. If that post() delivers the waiting attaching ack before it returns, FBN is
-stored without the record in flight.
-**Evidence.** Main run on 626e4413 and on the parked PR-1 build alike, CAP 4, "auto", no
-replacement: pushes 0,0,0,0,0 then 4; the consumer got record 1, accepted records 2 to 5 are lost,
-the consumer detached.
-**Second symptom.** Same cause, 2026-12-13: when the consumer drains inside that post(), the ack for
-the record in flight comes before its credit is spent and is ignored as out of range. The credit is
-never given back: at CAP 1 the producer is at FULL for ever with nothing lost. With such a transport
-the fuzz read 96 bad of 20,000 seeds on the PR-1 build; counting credit and FBN before post(), undone
-on a throw, left 3, all of them E3.
-**State.** OPEN, RULED into the fix unit (2026-12-13). Law 1. It needs a transport whose post()
-delivers incoming messages before it returns; a real postMessage does not. Open for its planner: the
-undo when the ack arrived inside a post() that then threw.
-**Source.** `.handoff/lanes-w3/A/rvw1/probe2.mjs`; `.handoff/lanes-w3/main-gate/gate.out`;
-`.handoff/lanes-w3b/A/b1/s2.log`, `cand/attr.mjs`.
-**Reopen only if:** fixed without a gate for this schedule and one for a throwing post(), which must
-still accept nothing.
+Moved to B8 (W3C-2, 2026-12-13).
 
 ### F6. frameChannel readInto() can return a torn frame on ARM (shipped since 1.3.0)
 
-**Found.** 2026-12-13, main session. readInto() copies with plain reads and then loads SEQ. On ARM64
-that load does not hold back earlier plain reads, so the check can run before the copy has ended.
-**Evidence.** Two threads, 1 s per cell, two runs. Frames returned as good but torn: 16 floats,
-count 2, producer with no pause, 123 of 12.3M and 279 of 11.5M; 64 floats 103 of 6.0M and 47 of 5.9M;
-0 at 512 and 4,096 floats. One Atomics.store to a word only this reader uses, placed before that
-load: 0 in all 32 cells; a build without the re-check tore in all 32. The bare pattern in a 40M-read
-litmus: 5,560 and 15,631 violations, 0 with the store.
-**State.** OPEN, RULED into the fix unit (2026-12-13). llms.txt calls readInto() tear-free: not true
-on ARM until the fix is in. T3's one torn frame (C8) fits this cause; that link is not proven. x86
-should be unaffected, by its memory rules; not run. The fix rests on ARM's rules and V8's code, not
-on the JS spec. mailbox() is not affected, by reading: its payload reads sit between two atomics.
-**Source.** `.handoff/research/resources-2026-12-13/RESULT.md` P1, P2, `raw/lit.txt`, `raw/fc.txt`.
-**Reopen only if:** fixed without a cell of 16-float frames in which the old text fails on ARM.
+Moved to B7 (W3C-1, 2026-12-13).
 
 ### F7. Torture tier T6 fails now and then on a loaded host
 
 **Found.** 2026-12-13, 20 runs in parallel: T6 "transfer: retention gate" failed 1 of 200 on HEAD and
 13 of 220 with M9 in the tree (9 to 24 B/op). Run one at a time it did not fail.
-**State.** OPEN, cause not proven. T6 judges one reading of 10,000 ops, which is the trap of D9.
-Candidate: 100,000 ops and a Set control.
-**Source.** `.handoff/lanes-w3b/C/evidence/m9-head-torture-loaded.log`, `m9-loaded.log`.
-**Reopen only if:** closed without 200 loaded runs at 0 fails and a control that still fails.
+**Change, W3C-3.** T6, and its copy in T3, judge one reading of 100,000 ops instead of 10,000 (D9); T9
+has a Set control on the same window. 20 in parallel, old and new text side by side: new 0 fails in 200,
+the control failed the gate in all 200 (25.79 to 26.34 B/op).
+**State.** CLOSED by its rule, cause NOT proven: the old text also gave 0 of 200 that day.
+**Source.** `.handoff/lanes-w3c/C/evidence/t6-ab.log`, `t6-read.log`; `.handoff/lanes-w3b/C/evidence/m9-loaded.log`.
+**Reopen only if:** T6 or T3's copy fails again. Keep that run's B/op and `pmset -g log`.
 
 ### F8. Fallback: a source that pushes during the copy takes the credit below zero
 
-**Found.** 2026-12-13, review of the B5 plans. With one credit left both calls return 0, the credit
-goes to -1 and the window never closes: 13 accepted, 0 delivered, the consumer overflows and fails
-closed (CAP 4, push() on the PR-1 base).
-**State.** OPEN, RULED into the fix unit (Q-R8): check the credit again between the copy and the post.
-In the prototype that gave inner 0, outer 1 and no loss. push()'s hot body does not change.
-**Source.** `.handoff/b5/review2/out-h.txt`, `a-recheck.mjs`; `.handoff/b5/RULINGS-w3b.md`.
-**Reopen only if:** fixed without a test of this schedule.
+Moved to B8 (W3C-2, 2026-12-13).
+
+### F9. A producer replaced inside its own fallback post(), before the send
+
+**Found.** 2026-12-13, planner of W3C-2. P1's record post() disposes P1 and builds P2 on the same id,
+then sends. P1's record follows P2's offer and the consumer counts it as P2's: it does not compare the
+gen of a record.
+**Evidence.** CAP 4, on 81ce2778 and on W3C-2 alike. "auto": P2 loses 4 accepted records, then
+RETIRED. "transfer": 0 lost, FULL for good. If that post() throws instead of sending, or P1 is replaced
+after the send: 0 lost.
+**State.** OPEN. The cure is on the consumer's side: compare a record's gen with the one it serves. It
+needs a transport whose post() runs foreign code before it sends; a real postMessage does not.
+**Source.** `.handoff/lanes-w3c/A/evidence/t0-b.log` "itemE", `p2/proof.log`.
+**Reopen only if:** fixed without a gate for this schedule in both modes.
