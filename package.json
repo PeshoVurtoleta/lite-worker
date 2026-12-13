@@ -28,6 +28,7 @@
     "gate": "node --expose-gc bench/gc-gate.mjs",
     "soak": "node --expose-gc bench/frame-soak.mjs",
     "torture": "node --expose-gc test/torture.mjs",
+    "orders": "node test/torture/mb-orders.mjs --long",
     "import-audit": "node test/tools/import-audit.mjs",
     "suite-run": "suite-run ."
   },

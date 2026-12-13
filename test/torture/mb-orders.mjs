@@ -1,0 +1,816 @@
+// test/torture/mb-orders.mjs -- tier MO, the thread-order checker (decisions/0003). It is
+// registered by test/torture.mjs after MC, and it is a program of its own:
+//
+//   node test/torture/mb-orders.mjs                      the tier, as `npm run torture` runs it
+//   node test/torture/mb-orders.mjs --long               the tier, then the long rows (npm run orders)
+//   node test/torture/mb-orders.mjs --only <row,row>     these rows alone, walked to the end
+//   node test/torture/mb-orders.mjs --replay <row> "<trace>"   one order alone
+//
+//   --bound <n>       forced switches allowed, instead of the row's own number
+//   --build <file>    the text under test, instead of this tree's Worker.js
+//   --mutant <id>     that text with one CONTROLS splice; alone, it walks the control's row
+//
+// Exit 0 = green, 1 = a bad order or a failed check, 2 = usage, or a trace that is not
+// possible. MO_SPIN=0 turns off the short spin before each wait (one shared core).
+//
+// How it works. Two threads (mb-orders-thread.mjs) run the mailbox from a copy of the
+// Worker.js text in which Atomics is a shim that parks. This file lets one thread take one
+// step at a time, and walks the orders depth first, up to `bound` forced switches (a switch
+// away from a thread that is inside an operation). At a post() it can also make the post
+// throw, before or after the message is sent, so the walk itself arms every post() site it
+// reaches. Every order starts from a fresh pair of transports and ends with a finale: what
+// is still queued is delivered, the consumer drains, and a live lane takes three more
+// pushes. Then the order is judged.
+//
+// Verdicts, in this order of precedence:
+//   threw    an error nobody injected, or an Atomics method the shim does not know
+//   payload  a record put together from two
+//   order    the records delivered are not a prefix of the records accepted. A red row only
+//            asks for accepted and increasing: a consumer's end may lose some (LEDGER E2).
+//   lost     a live lane did not deliver everything it accepted
+//   full     the last push() still says FULL: the lane never opens again
+//   closed   the last push() gives a code that is neither FULL nor the row's `end`
+// A red row does not judge lost or closed.
+//
+// The checker is checked first: its judging on canned results (checkJudging), and its walk
+// on a small text that is not Worker.js, against order counts found another way (checkWalk).
+// That check sees only what the small text meets: a walk that goes wrong only deep in an
+// order, past 12,244 orders, or at an operation or message the text lacks would still pass.
+//
+// What this tier cannot see. It walks the order of the mailbox's Atomics calls and
+// posts between two threads, up to the stated number of forced switches, and nothing
+// more. Each step runs alone, so an order that only weak memory allows never appears
+// (the readInto() defect is one). Plain reads and writes are not steps: the payload
+// copy, the HEAD copy in word 34 and the onRecord call move together with the atomic
+// next to them, so a record torn inside its copy is not seen. Messages arrive between
+// operations, in order; real postMessage timing, a transport that delivers inside
+// post(), and so a post() nested in another, are not covered (tests "PR-1 A16", "PR-1b
+// A23" and "PR-1b A26" in test/mailbox.test.js nest posts). Two threads, one transport
+// each, one lane, i32, two words; no slab, no waiting. The final pushes and drains of
+// each order run one whole call at a time. A lw:mb:rec post that throws after it was
+// sent is not armed here: it breaks the lane today, and `npm run orders` shows it on
+// its own red line. Layout refusals (why 1 to 5) are not walked, nor is why 7 sent from
+// inside the lw:mb:rec listener: two honest ends do not get there. Of the throws after
+// sending, only the producer constructor's has a mutant of its own; the others are
+// shown reached and harmless. A capped walk is a failure, never a pass.
+//
+// terminate() during the switch was cut to fit. The prototype's PPP / DSD, with nothing
+// delivered at the start, did not finish. sealTD keeps DSD, drops two pushes and starts
+// with the hello and the first record done; sealS keeps the start, drops one push and the
+// drain before terminate().
+
+import { Worker as NodeWorker, MessageChannel } from "node:worker_threads";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as T from "./mb-orders-thread.mjs";
+
+// harness.mjs shadows the global URL, so resolve paths via import.meta.resolve.
+const SELF = fileURLToPath(import.meta.url);
+const THREAD = fileURLToPath(import.meta.resolve("./mb-orders-thread.mjs"));
+const WORKER_JS = fileURLToPath(import.meta.resolve("../../Worker.js"));
+
+const log = (s) => process.stderr.write(s + "\n");
+const fail = (msg) => new Error(msg);
+const SPIN = process.env.MO_SPIN === "0" ? 0 : 4000;
+const ORDER_CAP = 10000000;
+const WAIT_MS = 10000, WAITS = 12;      // silence: WAITS waits in a row, so a sleeping host cannot use them up
+
+// ---------------------------------------------------------------------------
+// SCENARIOS. To add a row, write its moves with the tokens a trace uses:
+//   PM CM  make a lane      PP  push one record      PX CX  dispose      CD  drain
+//   CS     what terminate() does to a consumer       Pm Cm  deliver the next message to P / C
+//   ~      deliver every message, both ways
+//
+//   setup     moves made before the walk, one whole operation at a time
+//   start     what the setup must reach: the state of each end, messages on the way to P and
+//             to C, pushes made, records delivered. Anything else is a setup error. Leave it
+//             empty once and the error prints the state that was found.
+//   p, c      the operations of each thread during the walk; the orders of these are walked
+//   bound     forced switches allowed
+//   throws    how many posts may throw in one order (default 0)
+//   arms      "rec after": only that throw, which the other rows leave out
+//   refuse    the consumer is made in mode "transfer", so it refuses the SAB
+//   end       the code of the last push(): 0 a live lane, 4 a retired one, null not judged
+//   saw       deliveries that one order at least must make during the walk: fb a fallback
+//             record, sab a SAB record, seal a SAB record after terminate()
+//   red       a known defect: every bad order must have this verdict, and there must be one
+//   twice     walk it again on a fresh pair of threads; the counts must be equal
+//   long      not in the tier, only with --long
+// ---------------------------------------------------------------------------
+const ATTACH = "PM CM ~ CD ~";            // attached, nothing queued
+const FB1 = "PM CM Pm PP";                // the hello reached P, which sent one fallback record
+// A record of gen 1 was lost with the first consumer, and a SAB record waits behind the gap.
+const GAP = "PM Cm CM Pm PP CX ~ CM ~ PP CD ~";
+const DEADC = GAP + " PX PM ~ CD ~";      // the next producer's offer showed the gap: C failed closed
+
+const AT_ATTACH = "P attached, C attached, queued 0/0, pushed 0, got 0";
+const AT_FB1 = "P waiting, C waiting, queued 0/3, pushed 1, got 0";
+const AT_BOTH = "P waiting, C waiting, queued 1/1, pushed 0, got 0";
+
+export const SCENARIOS = [
+  // The ring alone, then each end leaving it.
+  { name: "steady2", cap: 2, setup: ATTACH, start: AT_ATTACH, p: "PPPP", c: "DDD", bound: 2, end: 0, saw: "sab" },
+  { name: "steady1", cap: 1, setup: ATTACH, start: AT_ATTACH, p: "PPP", c: "DDD", bound: 2, end: 0, saw: "sab" },
+  { name: "replace", cap: 2, setup: ATTACH, start: AT_ATTACH, p: "PPXMP", c: "DD", bound: 2, end: 0, saw: "sab" },
+  { name: "consEnds", cap: 2, setup: ATTACH, start: AT_ATTACH, p: "PPP", c: "DX", bound: 2, end: 4, saw: "sab" },
+  // The switch from the fallback to the SAB, or the refusal, and terminate() during it.
+  { name: "sealT", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "SD", bound: 2, end: null, saw: "fb sab seal" },
+  { name: "handT", cap: 2, setup: FB1, start: AT_FB1, p: "PP", c: "D", bound: 2, end: 0, saw: "fb sab" },
+  { name: "refT", cap: 2, refuse: true, setup: FB1, start: "P waiting, C refused, queued 0/3, pushed 1, got 0",
+    p: "PP", c: "D", bound: 2, end: 0, saw: "fb" },
+  // LEDGER E3: a consumer made after the producer had its answer.
+  { name: "e1T1", cap: 1, setup: "PM Cm CM CX", start: "P waiting, C ended, queued 1/0, pushed 0, got 0",
+    p: "P", c: "MD", bound: 2, end: 0, red: "full" },
+  { name: "fbT", cap: 1, refuse: true, setup: "PM CM ~ PP ~ CD ~", start: "P refused, C refused, queued 0/0, pushed 1, got 1",
+    p: "P", c: "XMD", bound: 2, end: 0, red: "full" },
+  // Posts that throw.
+  { name: "tHand", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "D", bound: 2, throws: 1, end: 0, saw: "fb sab" },
+  { name: "tRef", cap: 1, refuse: true, setup: FB1, start: "P waiting, C refused, queued 0/3, pushed 1, got 0",
+    p: "P", c: "D", bound: 2, throws: 1, end: 0, saw: "fb" },
+  { name: "tRepl", cap: 1, setup: ATTACH + " PP", start: "P attached, C attached, queued 0/0, pushed 1, got 0",
+    p: "XMP", c: "D", bound: 2, throws: 1, end: 0, saw: "sab", twice: true },
+  { name: "tReplRef", cap: 1, refuse: true, setup: "PM CM ~ PP ~", start: "P refused, C refused, queued 0/0, pushed 1, got 0",
+    p: "XMP", c: "D", bound: 2, throws: 1, end: 0, saw: "fb" },
+  { name: "tOwed", cap: 1, setup: "PM Cm PX PM Cm", start: "P waiting, C none, queued 0/0, pushed 0, got 0",
+    p: "P", c: "M", bound: 2, throws: 2, end: 0 },
+  { name: "tGap", cap: 2, setup: GAP, start: "P attached, C attached, queued 0/0, pushed 2, got 0",
+    p: "XMP", c: "D", bound: 1, throws: 1, end: 4 },
+  { name: "tDead", cap: 2, setup: DEADC, start: "P ended, C detached, queued 0/0, pushed 2, got 0",
+    p: "MP", c: "", bound: 2, throws: 1, end: 4 },
+  { name: "tMake", cap: 1, setup: "", start: "P none, C none, queued 0/0, pushed 0, got 0",
+    p: "MP", c: "M", bound: 1, throws: 1, end: 0 },
+  { name: "tMakeP", cap: 1, setup: "CM", start: "P none, C waiting, queued 1/0, pushed 0, got 0",
+    p: "MP", c: "D", bound: 1, throws: 1, end: 0, saw: "fb" },
+  { name: "tMakeC", cap: 1, setup: "PM", start: "P waiting, C none, queued 0/1, pushed 0, got 0",
+    p: "P", c: "MD", bound: 1, throws: 1, end: 0, saw: "fb" },
+
+  // --long only.
+  { name: "handover", cap: 2, setup: "PM CM", start: AT_BOTH, p: "PPP", c: "DD", bound: 2, end: 0, saw: "fb sab", long: true },
+  { name: "sealTD", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "DSD", bound: 2, end: null, saw: "fb sab seal", long: true },
+  { name: "sealS", cap: 2, setup: "PM CM", start: AT_BOTH, p: "PP", c: "SD", bound: 2, end: null, saw: "fb sab seal", long: true },
+  { name: "sealS1", cap: 1, setup: "PM CM", start: AT_BOTH, p: "PP", c: "SD", bound: 2, end: null, saw: "fb sab seal", long: true },
+  { name: "tMake2", cap: 1, setup: "", start: "P none, C none, queued 0/0, pushed 0, got 0",
+    p: "MP", c: "M", bound: 2, throws: 1, end: 0, long: true },
+  { name: "tMakeP2", cap: 1, setup: "CM", start: "P none, C waiting, queued 1/0, pushed 0, got 0",
+    p: "MP", c: "D", bound: 2, throws: 1, end: 0, saw: "fb", long: true },
+  { name: "tMakeC2", cap: 1, setup: "PM", start: "P waiting, C none, queued 0/1, pushed 0, got 0",
+    p: "P", c: "MD", bound: 2, throws: 1, end: 0, saw: "fb", long: true },
+  // push() says it accepted nothing, and the record arrives.
+  { name: "recAfter", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "D", bound: 2, throws: 1, arms: "rec after",
+    end: 0, red: "order", long: true },
+  { name: "recAfterRef", cap: 1, refuse: true, setup: FB1, start: "P waiting, C refused, queued 0/3, pushed 1, got 0",
+    p: "P", c: "D", bound: 2, throws: 1, arms: "rec after", end: 0, red: "order", long: true },
+];
+
+// ---------------------------------------------------------------------------
+// SITES: every post() of the mailbox that two honest ends reach, as
+// "<message> <calling function>@<operation>", with the sides on which it is made to throw.
+// "-" is an anonymous listener, @m a delivery. A site that a row reaches and this table
+// lacks is a failure ("new post site"), and so is a site of the table that no row reaches.
+// After a change in Worker.js: add the site it names, with a row that reaches it, and a
+// control if losing that message matters.
+// ---------------------------------------------------------------------------
+export const SITES = [
+  { site: "sab makeMailbox@M", sides: "before after" },
+  { site: "sab offer@m", sides: "before after" },
+  { site: "sab offer@P", sides: "before after" },
+  { site: "hello makeMailbox@M", sides: "before after" },
+  { site: "ack fbDrain@D", sides: "before after" },
+  { site: "ack serve@m", sides: "before after" },
+  { site: "ack serve@D", sides: "before after" },
+  { site: "nak6 serve@m", sides: "before after" },
+  { site: "nak6 serve@D", sides: "before after" },
+  { site: "nak7 kill@D", sides: "before after" },
+  { site: "nak7 -@m", sides: "before after" },
+  { site: "rec slow@P", sides: "before" },
+  { site: "rec slow@P", sides: "after", long: true },
+];
+
+// ---------------------------------------------------------------------------
+// CONTROLS: one fault each, which its row must find. To add one: `cut` is a list of
+// [from, to], each `from` exactly once in Worker.js; `want` is the verdict it must give.
+//   need   where the last throw of the bad order must be, one order for each entry;
+//          NO_THROW = an order in which nothing threw; left out = any order
+//   text   a piece of the error's text, for the verdict threw
+// The walk stops when it has them all, and each order found is then replayed alone, on
+// fresh threads, and must give the same verdict. The twin of a control is the row itself.
+// ---------------------------------------------------------------------------
+const NO_THROW = "no throw";
+const COPY = "        for (var k = 0; k < w; k++) pv[b + k] = src[off + k];\n";
+const PUBLISH = "        Atomics.store(i32, 32, (t + 1) | 0);\n";
+const GIVE = "          onRecord(v, (h & mask) * w);\n", NEXT = "          h = (h + 1) | 0;\n          Atomics.store(hv, 0, h);\n";
+const SEAL_TAIL = "      hc[32] = Atomics.load(i32, 32);\n", SEAL_FBN = "      hc[33] = Atomics.load(i32, 33);\n";
+const POST_HELLO = 'transport.post("lw:mb:hello", { id: id });';
+const POST_REC = 'transport.post("lw:mb:rec", { id: id, gen: gen, v: v });';
+const swallow = (post) => "try { " + post + " } catch (e) {}";
+
+export const CONTROLS = [
+  // The ring and the switch.
+  { id: "publishFirst", row: "steady2", want: "payload", cut: [[COPY + PUBLISH, PUBLISH + COPY]] },
+  { id: "headFirst", row: "steady1", want: "order",
+    cut: [[GIVE + NEXT, NEXT + "          onRecord(v, ((h - 1) & mask) * w);\n"]] },
+  { id: "noFbn", row: "handT", want: "lost", cut: [["Atomics.store(i32, 33, fbn);", ";"]] },
+  { id: "sealFbnFirst", row: "sealT", want: "order", cut: [[SEAL_TAIL + SEAL_FBN, SEAL_FBN + SEAL_TAIL]] },
+  // One verdict per consumer life, as before PR-1.
+  { id: "prePR1", row: "replace", want: "full", cut: [["if (g <= sg) return;", "if (sg !== 0) return;"]] },
+  // A lane that ends when it is only full.
+  { id: "fullRetires", row: "steady1", want: "closed", cut: [["if (ok && Atomics.load(i32, 65) === 0) return 1; ", ""]] },
+  // A throw at a post() that the engine forgets.
+  { id: "swallowOffer", row: "tRepl", want: "full", need: ["sab makeMailbox@M before"],
+    cut: [['\n      transport.post("lw:mb:sab", meta);\n', "\n      " + swallow('transport.post("lw:mb:sab", meta);') + "\n"]] },
+  { id: "genKept", row: "tRepl", want: "full", need: ["sab makeMailbox@M after"],
+    cut: [["reg.delete(id); hold.gen++;\n      // Teardown first", "reg.delete(id);\n      // Teardown first"]] },
+  { id: "swallowHello", row: "tMakeC", want: "full", need: ["hello makeMailbox@M before"], cut: [[POST_HELLO, swallow(POST_HELLO)]] },
+  { id: "swallowRec", row: "tRef", want: "lost", need: ["rec slow@P before"], cut: [[POST_REC, swallow(POST_REC)]] },
+  { id: "dropOwed", row: "tOwed", want: "full", need: ["sab offer@m before"], cut: [["owed = true; throw e;", "throw e;"]] },
+  { id: "owedOnce", row: "tOwed", want: "full", need: ["sab offer@P before"],
+    cut: [["if (owed && !open) offer();", "if (owed && !open) { try { offer(); } catch (e) { owed = false; throw e; } }"]] },
+  { id: "ackedEarly", row: "tRef", want: "full", need: ["ack fbDrain@D before"],
+    cut: [['if (!sealed) transport.post("lw:mb:ack",', 'acked = fbHead; if (!sealed) transport.post("lw:mb:ack",']] },
+  { id: "dropAcked", row: "tRepl", want: "full", need: ["ack serve@m before", "ack serve@D before"], cut: [["acked = ~fbHead;", ";"]] },
+  { id: "dropAcked", row: "tReplRef", want: "full", need: ["nak6 serve@m before", "nak6 serve@D before"], cut: [["acked = ~fbHead;", ";"]] },
+  { id: "noNak7Kill", row: "tGap", want: "full", need: [NO_THROW],
+    cut: [['if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });', ""]] },
+  { id: "noNak7Dead", row: "tDead", want: "full", need: [NO_THROW],
+    cut: [['if (g > 1) { transport.post("lw:mb:nak", { id: id, gen: g, why: 7 }); sg = g; }', "if (g > 1) { sg = g; }"]] },
+  // The checker itself: an unknown method must not pass behind a try / catch, and a walk
+  // that was cut short must not count as one that finished.
+  { id: "unknownMethod", row: "steady1", want: "threw", text: "Atomics.sub",
+    cut: [["var t = i32[32];", "try { Atomics.sub(i32, 72, 0); } catch (e) {} var t = i32[32];"]] },
+  // Only the injected error may be dropped, any other is a finding.
+  { id: "ownError", row: "steady1", want: "threw", text: "not the injected error",
+    cut: [["var t = i32[32];", 'var t = i32[32]; if (t === 1) throw new Error("not the injected error");']] },
+  { id: "capped", row: "steady2", want: "capped", cut: [], orderCap: 10 },
+];
+
+/** Apply a control's splices. An anchor must occur exactly once, else the source drifted. */
+function cut(text, control) {
+  let out = text;
+  for (const [from, to] of control.cut) {
+    const n = out.split(from).length - 1;
+    if (n !== 1) throw fail("MO " + control.id + ": anchor found " + n + " times, source drifted: " + JSON.stringify(from));
+    out = out.replace(from, () => to);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Tokens: the thread, then "." one step, "!" the post throws before it sends, "?" after,
+// "m" the next message is delivered, or the operation that starts (a letter of OPS).
+// ---------------------------------------------------------------------------
+const tokenOf = (t, c) => "PC"[t] + (c === T.STEP || c === T.RUSH ? "." : c === T.BEFORE ? "!" : c === T.AFTER ? "?" : c === T.DELIVER ? "m" : T.OPS[c - T.RUN]);
+const words = (s) => s.split(/\s+/).filter((w) => w !== "");
+/** The operations of one thread ("PPX"), as commands. */
+const script = (s) => Array.from(s, (o) => {
+  if (!T.OPS.includes(o)) throw fail("MO: unknown operation '" + o + "'");
+  return T.RUN + T.OPS.indexOf(o);
+});
+const [PUSH, DRAIN] = script("PD");
+/** The moves of a setup, as [thread, command]; null = deliver everything. */
+const moves = (s) => words(s).map((w) => w === "~" ? null
+  : ["PC".indexOf(w[0]), w[1] === "m" ? T.DELIVER : script(w[1])[0]]);
+
+// ---------------------------------------------------------------------------
+// A pair of threads for one text under test.
+// ---------------------------------------------------------------------------
+const textAt = (run, at, len) => Buffer.from(run.bytes.slice(at, at + run.ctl[len])).toString("utf8");
+const errorText = (run) => textAt(run, T.ERR_AT, T.ERR_LEN);
+
+async function close(run) {
+  await Promise.all(run.threads.map((w) => w.terminate()));
+}
+
+async function open(text) {
+  const dir = mkdtempSync(join(tmpdir(), "lite-worker-mo-")), file = join(dir, "Worker.mjs");
+  const clean = () => rmSync(dir, { recursive: true, force: true });
+  process.once("exit", clean);
+  const sab = new SharedArrayBuffer(T.CTL_BYTES), ch = new MessageChannel();
+  const run = { ctl: new Int32Array(sab), bytes: new Uint8Array(sab), threads: [], lost: null };
+  try {
+    // On one line with the text, so the line numbers of an error are those of Worker.js.
+    writeFileSync(file, "const Atomics = globalThis.__mbAtomics; " + text);
+    const href = pathToFileURL(realpathSync(file)).href;
+    [ch.port1, ch.port2].forEach((port, t) => {
+      const w = new NodeWorker(THREAD, { workerData: { mbOrders: { t, sab, port, file: href, spin: SPIN } }, transferList: [port] });
+      w.on("error", (e) => { run.lost = run.lost || "thread " + "PC"[t] + " died: " + (e && e.message); });
+      w.on("exit", () => { run.lost = run.lost || "thread " + "PC"[t] + " ended at its start"; });
+      run.threads.push(w);
+    });
+    // The event loop must run while a thread starts, so this part counts short sleeps.
+    for (let n = 0; ; n++) {
+      const at = [0, 1].map((t) => Atomics.load(run.ctl, T.PARK + t));
+      if (at.includes(T.DEAD)) throw fail("MO: thread " + "PC"[at.indexOf(T.DEAD)] + " cannot run the text under test: " + errorText(run));
+      if (at[0] === T.IDLE && at[1] === T.IDLE) return run;
+      if (run.lost !== null) throw fail("MO: " + run.lost);
+      if (n * 2 > WAIT_MS * WAITS) throw fail("MO: thread " + "PC"[at[0] === T.IDLE ? 1 : 0] + " never finished loading the text under test");
+      await new Promise((r) => setTimeout(r, 2));
+    }
+  } catch (e) {
+    await close(run);
+    throw e;
+  } finally {
+    // Both threads have loaded the text, or ended: a walk that is killed leaves nothing.
+    process.removeListener("exit", clean);
+    clean();
+  }
+}
+
+async function withRun(text, fn) {
+  const run = await open(text);
+  try { return fn(run); } finally { await close(run); }
+}
+
+/** Give thread t one command and wait until it parks again. */
+function go(run, t, c) {
+  const { ctl } = run;
+  Atomics.store(ctl, T.PARK + t, 0);
+  Atomics.store(ctl, T.GRANT + t, c);
+  Atomics.notify(ctl, T.GRANT + t);
+  let p = 0;
+  for (let k = 0; k < SPIN && p === 0; k++) p = Atomics.load(ctl, T.PARK + t);
+  for (let silent = 0; p === 0; p = Atomics.load(ctl, T.PARK + t)) {
+    if (Atomics.wait(ctl, T.PARK + t, 0, WAIT_MS) !== "timed-out") silent = 0;
+    else if (++silent === WAITS) {
+      throw fail("MO: thread " + "PC"[t] + " was silent for " + (WAIT_MS * WAITS / 1000) + " s after " + tokenOf(t, c) +
+        ": a loop without an atomic call, or a dead thread");
+    }
+  }
+  if (p === T.DEAD) throw fail("MO: thread " + "PC"[t] + " died after " + tokenOf(t, c) + ": " + errorText(run));
+  return p;
+}
+
+/** One whole operation, outside the walk. */
+function whole(run, t, c) {
+  if (go(run, t, c) !== T.IDLE) throw fail("MO: " + tokenOf(t, c) + " parked outside the walk");
+}
+
+function flush(run) {
+  const { ctl } = run;
+  for (let n = 0; ctl[T.INBOX] + ctl[T.INBOX + 1] > 0;) {
+    for (let t = 0; t < 2; t++) {
+      while (ctl[T.INBOX + t] > 0) {
+        if (++n > 1000) throw fail("MO: the two ends never stop sending messages");
+        whole(run, t, T.DELIVER);
+      }
+    }
+  }
+}
+
+function stateOf(run) {
+  const { ctl } = run;
+  whole(run, 0, T.LOOK); whole(run, 1, T.LOOK);
+  return "P " + T.LANE_STATES[ctl[T.SEE]] + ", C " + T.LANE_STATES[ctl[T.SEE + 1]] + ", queued " + ctl[T.INBOX] + "/" + ctl[T.INBOX + 1] +
+    ", pushed " + ctl[T.PUSHES] + ", got " + ctl[T.GOT];
+}
+
+// ---------------------------------------------------------------------------
+// One order: setup, the walk of both scripts, finale, verdict.
+// ---------------------------------------------------------------------------
+const plan = (row) => ({ ...row, throws: row.throws || 0, moves: moves(row.setup), scripts: [script(row.p), script(row.c)] });
+
+/** Setup errors abort the tier: they are not orders, so they are never counted. */
+function begin(run, row, check) {
+  const { ctl } = run;
+  for (const w of [T.LIVE, T.ERR, T.TORN, T.SEEN, T.PUSHES, T.GOT]) ctl[w] = 0;
+  ctl[T.CAP] = row.cap;
+  ctl[T.REFUSE] = row.refuse ? 1 : 0;
+  whole(run, 0, T.RESET); whole(run, 1, T.RESET);
+  for (const m of row.moves) if (m === null) flush(run); else whole(run, m[0], m[1]);
+  if (ctl[T.ERR] !== 0) throw fail("MO " + row.name + ": setup error: " + errorText(run));
+  if (!check) return;
+  const state = stateOf(run);
+  if (state !== row.start) throw fail("MO " + row.name + ": setup error: it reached '" + state + "', not '" + row.start + "'");
+}
+
+function finale(run, row) {
+  const drain3 = () => { for (let k = 0; k < 3; k++) { whole(run, 1, DRAIN); flush(run); } };
+  flush(run);
+  drain3();
+  if (row.end === null) return;
+  for (let k = 0; k < 3; k++) { whole(run, 0, PUSH); flush(run); drain3(); }
+}
+
+function judge(run, row, sites) {
+  const { ctl } = run;
+  if (ctl[T.ERR] !== 0) return "threw";
+  if (ctl[T.TORN] !== 0) return "payload";
+  const n = ctl[T.PUSHES], got = Array.from(ctl.subarray(T.GOT_AT, T.GOT_AT + ctl[T.GOT])), accepted = [];
+  let code = -1, producer = 0, mine = 0;        // the last push, its producer, what that producer accepted
+  for (let k = 0; k < n; k++) {
+    const at = T.PUSH_AT + 3 * k;
+    code = ctl[at + 1];
+    if (ctl[at + 2] !== producer) { producer = ctl[at + 2]; mine = 0; }
+    if (code === 0) { accepted.push(ctl[at]); mine++; }
+  }
+  if (row.red) {
+    if (got.some((v, k) => !accepted.includes(v) || (k > 0 && v <= got[k - 1]))) return "order";
+    return code === 1 ? "full" : "";
+  }
+  if (got.length > accepted.length || got.some((v, k) => v !== accepted[k])) return "order";
+  if (row.end === null) return "";
+  if (row.end === 0 && got.length !== accepted.length) return "lost";
+  // The accepted limit of PR-1 (test/mailbox.test.js, "PR-1 limit"): when the post of
+  // why 7 throws, nothing retires the producer. It stays FULL and has accepted nothing.
+  if (row.end === 4 && sites.some((s) => s.startsWith("nak7 ") && s.endsWith(" before"))) {
+    return mine !== 0 ? "lost" : code === 1 ? "" : "closed";
+  }
+  return code === row.end ? "" : code === 1 ? "full" : "closed";
+}
+
+/** May the post at which thread t is parked throw, before and after it is sent? */
+function arms(row, kind) {
+  const rec = kind === "rec";
+  if (row.arms === "rec after") return rec ? [T.AFTER] : [];
+  return rec ? [T.BEFORE] : [T.BEFORE, T.AFTER];
+}
+
+/**
+ * Run one order. `pick(enabled, depth)` chooses among the possible [thread, command] pairs
+ * and returns an index. It is asked at every step when `each` is set, and then once more
+ * with an empty list at the end; otherwise only where there is more than one choice.
+ */
+function runOrder(run, row, bound, pick, check, each) {
+  const { ctl } = run, { scripts } = row;
+  begin(run, row, check);
+  const at = [T.IDLE, T.IDLE], next = [0, 0], path = [], sites = [];
+  let last = 0, forced = 0;
+  ctl[T.LIVE] = 1;
+  while (ctl[T.ERR] === 0) {
+    const enabled = [];
+    for (const t of [last, 1 - last]) {
+      if (at[t] === T.IDLE) {
+        if (next[t] < scripts[t].length) enabled.push([t, scripts[t][next[t]]]);
+        if (ctl[T.INBOX + t] > 0) enabled.push([t, T.DELIVER]);
+        continue;
+      }
+      enabled.push([t, T.STEP]);
+      if (at[t] === T.POST && sites.length < row.throws) {
+        for (const c of arms(row, T.KINDS[ctl[T.KIND + t]])) enabled.push([t, c]);
+      }
+      if (t === last && forced >= bound) break;       // no forced switch left
+    }
+    const k = each || enabled.length > 1 ? pick(enabled, path.length) : 0;
+    if (enabled.length === 0) break;
+    const [t, c] = enabled[k];
+    if (path.length >= T.STEP_LIMIT) {
+      const op = path.findLast((m) => m[0] === t && m[1] !== T.STEP);
+      throw fail("MO " + row.name + ": one order passed " + T.STEP_LIMIT + " steps: an endless loop in " + tokenOf(op[0], op[1]));
+    }
+    if (t !== last && at[last] !== T.IDLE) forced++;
+    if (c >= T.RUN) next[t]++;
+    if (!each && enabled.length === 1 && at[t] === T.IN_OP) {
+      // Nothing but this thread can move before it posts or returns: no need to stop.
+      at[t] = go(run, t, T.RUSH);
+      for (let n = ctl[T.RUSHED]; n > 0; n--) path.push(enabled[0]);
+    } else {
+      path.push(enabled[k]);
+      at[t] = go(run, t, c);
+    }
+    if (c === T.BEFORE || c === T.AFTER) sites.push(textAt(run, T.SITE_AT, T.SITE_LEN));
+    last = t;
+  }
+  ctl[T.LIVE] = 0;
+  if (ctl[T.ERR] === 0) finale(run, row);
+  return { verdict: judge(run, row, sites), path, sites };
+}
+
+const traceOf = (o) => o.path.map((m) => tokenOf(m[0], m[1])).join(" ");
+
+/**
+ * Walk the orders of a row, depth first. `seen(order)` returns true to stop early. An order
+ * that threw always stops the walk: its threads may be parked in the middle of a call.
+ */
+function walk(run, row, bound, orderCap, seen) {
+  const n = [], at = [], where = [];     // per choice: how many ways, the one taken, its depth
+  let i = 0;
+  const pick = (enabled, depth) => {
+    if (i === n.length) {
+      n.push(enabled.length); at.push(0); where.push(depth);
+    } else if (n[i] !== enabled.length || where[i] !== depth) {
+      throw fail("MO " + row.name + ": the same choices led to another state (not deterministic)");
+    }
+    return at[i++];
+  };
+  const r = { orders: 0, steps: 0, bad: 0, verdicts: {}, sites: new Set(), first: null, saw: false, stopped: false, capped: false };
+  const saw = words(row.saw || "").reduce((bits, w) => bits | T.SAW[w], 0);
+  for (;;) {
+    i = 0;
+    const o = runOrder(run, row, bound, pick, r.orders === 0, false);
+    if (i !== n.length) throw fail("MO " + row.name + ": an order ended before its last choice (not deterministic)");
+    r.orders++;
+    r.steps += o.path.length;
+    r.saw = r.saw || (run.ctl[T.SEEN] & saw) === saw;
+    for (const s of o.sites) r.sites.add(s);
+    if (o.verdict !== "") {
+      r.bad++;
+      r.verdicts[o.verdict] = (r.verdicts[o.verdict] || 0) + 1;
+      if (r.first === null) r.first = { verdict: o.verdict, trace: traceOf(o), text: o.verdict === "threw" ? errorText(run) : "" };
+    }
+    if ((seen && seen(o)) || o.verdict === "threw") { r.stopped = true; return r; }
+    while (n.length > 0 && at[at.length - 1] + 1 >= n[n.length - 1]) { n.pop(); at.pop(); where.pop(); }
+    if (n.length === 0) return r;
+    at[at.length - 1]++;
+    if (r.orders >= orderCap) { r.capped = true; return r; }
+  }
+}
+
+class UsageError extends Error {}
+
+/** Run the one order a trace names. The bound does not apply; everything else does. */
+function replay(run, row, trace) {
+  const tokens = words(trace);
+  const o = runOrder(run, row, Infinity, (enabled, depth) => {
+    const can = enabled.map((m) => tokenOf(m[0], m[1]));
+    if (depth === tokens.length) {
+      if (can.length === 0) return -1;
+      throw new UsageError("the trace ends early, after " + depth + " tokens; possible next: " + can.join(" "));
+    }
+    const k = can.indexOf(tokens[depth]);
+    if (k < 0) throw new UsageError("token " + (depth + 1) + " '" + tokens[depth] + "' is not possible there; possible: " + (can.join(" ") || "none, the order is over"));
+    return k;
+  }, true, true);
+  if (o.path.length !== tokens.length) throw new UsageError("the order stopped after " + o.path.length + " of " + tokens.length + " tokens");
+  return o;
+}
+
+// ---------------------------------------------------------------------------
+// The checks on a walk. The tier and the controls use the same ones.
+// ---------------------------------------------------------------------------
+const exhausted = (r) => !r.capped && !r.stopped;
+const command = (src, name, trace) => "node test/torture/mb-orders.mjs" + (src.build ? " --build " + src.build : "") +
+  (src.mutant ? " --mutant " + src.mutant : "") + " --replay " + name + ' "' + trace + '"';
+const tally = (r) => Object.entries(r.verdicts).map(([v, n]) => n + " " + v).join(", ");
+const sideKeys = (long) => SITES.filter((s) => long || !s.long).flatMap((s) => words(s.sides).map((side) => s.site + " " + side));
+
+/** What is wrong with a row's walk, or "". */
+function rowProblem(row, r, src) {
+  const first = r.first === null ? "" : "\n    first: " + r.first.verdict + (r.first.text ? ": " + r.first.text : "") +
+    "\n    replay: " + command(src, row.name, r.first.trace);
+  if (r.verdicts.threw) return "threw" + first;
+  if (!exhausted(r)) return "stopped after " + r.orders + " orders, not exhausted" + first;
+  const unknown = [...r.sites].filter((s) => !sideKeys(true).includes(s));
+  if (unknown.length > 0) return "new post site, add it to SITES: " + unknown.join("; ");
+  if (!row.red && r.bad > 0) return r.bad + " of " + r.orders + " orders are bad (" + tally(r) + ")" + first;
+  if (row.red && r.bad === 0) {
+    return row.red === "full" ? "LEDGER E3 passes now: move it to the green list"
+      : "a lw:mb:rec post that throws after sending passes now: arm it in every row and make this one green";
+  }
+  if (row.red && r.verdicts[row.red] !== r.bad) return "a red row may only be bad as '" + row.red + "', found " + tally(r) + first;
+  // With another bound than the row's own, the deliveries may be out of reach.
+  if (!r.saw && src.bound === undefined) return "setup error: no order made the deliveries the row is for (" + row.saw + ")";
+  return "";
+}
+
+const secondsSince = (t0) => ((Date.now() - t0) / 1000).toFixed(1) + " s";
+
+async function checkRow(run, text, name, opt, reached) {
+  const row = plan(SCENARIOS.find((s) => s.name === name)), bound = opt.bound === undefined ? row.bound : opt.bound;
+  const t0 = Date.now(), r = walk(run, row, bound, opt.orderCap || ORDER_CAP);
+  let problem = rowProblem(row, r, opt), again = "";
+  if (problem === "" && row.twice) {
+    const r2 = await withRun(text, (other) => walk(other, row, bound, ORDER_CAP));
+    again = ", twice";
+    if (r2.orders !== r.orders || r2.steps !== r.steps || tally(r2) !== tally(r)) {
+      problem = "two walks differ: " + r.orders + " orders and " + r.steps + " steps, then " + r2.orders + " and " + r2.steps;
+    }
+  }
+  for (const s of r.sites) reached.add(s);
+  log("    MO " + name.padEnd(11) + " " + r.orders + " orders " + (exhausted(r) ? "exhausted" : r.capped ? "CAPPED" : "STOPPED") + ", bound " + bound +
+    ", " + r.steps + " steps, " + (row.red ? "red: " : "") + r.bad + " bad" + (r.bad ? " (" + tally(r) + ")" : "") + again + ", " + secondsSince(t0));
+  if (problem !== "") throw fail("MO " + name + ": " + problem);
+}
+
+/** Fresh threads for each trace: it must not depend on the orders walked before it. */
+async function checkReplays(mutant, control, row, traces, src) {
+  for (const trace of traces) {
+    const v = await withRun(mutant, (run) => replay(run, row, trace).verdict);
+    if (v !== control.want) {
+      throw fail("MO " + control.id + " on " + control.row + ": the replay says '" + v + "', the walk said '" + control.want + "': " +
+        command(src, control.row, trace));
+    }
+  }
+}
+
+async function checkControl(text, control, opt) {
+  const row = plan(SCENARIOS.find((s) => s.name === control.row)), name = "MO " + control.id + " on " + control.row;
+  const mutant = cut(text, control), src = { build: opt.build, mutant: control.id }, t0 = Date.now();
+  if (control.cut.length > 0 && mutant === text) throw fail(name + ": the mutant equals the text under test (decorative)");
+  const found = new Map((control.need || ["any"]).map((k) => [k, null]));
+  const r = await withRun(mutant, (run) => walk(run, row, row.bound, control.orderCap || ORDER_CAP, (o) => {
+    if (o.verdict !== control.want) return false;
+    if (control.text && !errorText(run).includes(control.text)) return false;
+    const key = control.need === undefined ? "any" : o.sites.length === 0 ? NO_THROW : o.sites[o.sites.length - 1];
+    if (found.get(key) === null) found.set(key, traceOf(o));
+    return [...found.values()].every((v) => v !== null);
+  }));
+  if (control.want === "capped") {
+    const problem = rowProblem(row, r, src);
+    if (!r.capped || !problem.includes("not exhausted")) throw fail(name + ": a walk cut short passed as finished (decorative)");
+    log("    MO control " + control.id + " on " + control.row + ": refused, " + problem);
+    return;
+  }
+  if (r.capped) throw fail(name + ": capped after " + r.orders + " orders");
+  const missing = [...found].filter(([, v]) => v === null).map(([k]) => k);
+  if (missing.length > 0) {
+    throw fail(name + ": no order is bad as '" + control.want + "' (" + missing.join("; ") + "), " + r.orders + " orders, " + (tally(r) || "all good") +
+      (r.verdicts.threw ? ": " + r.first.text : " (decorative)"));
+  }
+  await checkReplays(mutant, control, row, found.values(), src);
+  log("    MO control " + control.id + " on " + control.row + ": " + control.want + (control.need ? " (" + control.need.join("; ") + ")" : "") +
+    " within " + r.orders + " orders, replay agrees, " + secondsSince(t0));
+}
+
+function siteProblem(reached, long) {
+  const missing = sideKeys(long).filter((s) => !reached.has(s));
+  return missing.length > 0 ? "post site not reached by any row: " + missing.join("; ") : "";
+}
+
+function checkSites(reached, long) {
+  const problem = siteProblem(reached, long);
+  if (problem !== "") throw fail("MO: " + problem);
+  log("    MO " + sideKeys(long).length + " throws at post sites, all reached");
+}
+
+// ---------------------------------------------------------------------------
+// The checks on the checker, before the rows.
+// ---------------------------------------------------------------------------
+/** Canned results, no threads: each must be refused, with the text that names its fault. */
+function checkJudging() {
+  const red = { name: "canned", red: "full" }, green = { name: "canned", end: 0, saw: "sab" };
+  const result = (over) => ({ orders: 9, bad: 0, verdicts: {}, sites: new Set(), first: null, saw: true, stopped: false, capped: false, ...over });
+  const bad = (verdict) => ({ bad: 1, verdicts: { [verdict]: 1 }, first: { verdict, trace: "PP", text: "" } });
+  // One producer: push 1 was accepted, push 2 gave `code`, `got` was delivered.
+  const judged = (row, got, code = 0) => {
+    const ctl = new Int32Array(T.CTL_BYTES / 4);
+    ctl.set([1, 0, 1, 2, code, 1], T.PUSH_AT); ctl[T.PUSHES] = 2;
+    ctl.set(got, T.GOT_AT); ctl[T.GOT] = got.length;
+    return judge({ ctl }, row, []);
+  };
+  const missing = new Set(sideKeys(false).slice(1));
+  for (const [what, said, want] of [
+    ["a green row without a fault", rowProblem(green, result(), {}), ""],
+    ["a red row with one bad order", rowProblem(red, result(bad("full")), {}), ""],
+    ["a red row without a bad order", rowProblem(red, result(), {}), "passes now"],
+    ["a rec-after row without a bad order", rowProblem({ ...red, red: "order" }, result(), {}), "passes now"],
+    ["a red row that is bad in another way", rowProblem(red, result(bad("order")), {}), "may only be bad as 'full'"],
+    ["a red row that lost a record", judged(red, [2]), ""],
+    ["a red row with a record out of order", judged(red, [2, 1]), "order"],
+    ["a red row with a record not accepted", judged(red, [1, 3]), "order"],
+    ["a lane that is FULL again after one push", judged(green, [1], 1), "full"],
+    ["a site that SITES lacks", rowProblem(green, result({ sites: new Set(["nak3 serve@m before"]) }), {}), "new post site"],
+    ["a site that no row reached", siteProblem(missing, false), "not reached by any row"],
+    ["a row without its deliveries", rowProblem(green, result({ saw: false }), {}), "no order made the deliveries"],
+  ]) {
+    if (want === "" ? said !== "" : !said.includes(want)) throw fail("MO self-check: " + what + " gives '" + said + "', not '" + want + "'");
+  }
+}
+
+// The walk itself, on a text that is not Worker.js. Its ends meet what a walk can get wrong:
+// a message that arrives while the other end is inside an operation, a store, and a post()
+// on each side after a forced switch. The counts come from a second enumerator, which has
+// choice rules of its own and no RUSH (mo-fixed-enum.mjs, kept with the lane's hand-off
+// files, not in the repo). After a change of this text or of where the shim parks, count
+// again that way, never with walk().
+const FIXED = `export const mailbox = (tr, layout, options) => {
+  const a = new Int32Array(1);
+  tr.__lwMb = { [options.role]: new Map([[0, null]]) };
+  tr.on("lw:mb:rec", () => { Atomics.load(a, 0); });
+  return {
+    attached: true,
+    push() { tr.post("lw:mb:rec", 0); Atomics.store(a, 0, 1); return 0; },
+    drain() { Atomics.load(a, 0); tr.post("lw:mb:ack", 0); return 0; },
+  };
+};
+`;
+const FIXED_ROW = { name: "fixed", cap: 1, setup: "PM CM", start: "P attached, C attached, queued 0/0, pushed 0, got 0",
+  throws: 1, end: null };
+const FIXED_ORDERS = [       // p, c, bound, orders
+  ["PP", "D", 0, 100],
+  ["PP", "D", 1, 736],
+  ["PP", "D", 2, 3034],
+  ["PP", "DD", 1, 12244],
+];
+
+async function checkWalk() {
+  const t0 = Date.now(), rows = FIXED_ORDERS.map(([p, c]) => plan({ ...FIXED_ROW, p, c }));
+  let trace = "";
+  const distinct = rows.map(() => new Set());
+  // The cap is one order more than expected: a walk that repeats itself must end too.
+  const got = await withRun(FIXED, (run) => rows.map((row, k) =>
+    walk(run, row, FIXED_ORDERS[k][2], FIXED_ORDERS[k][3] + 1, (o) => { const s = traceOf(o); trace = trace || s; distinct[k].add(s); return false; })));
+  const text = got.map((r, k) => FIXED_ORDERS[k].slice(0, 2).join("/") + " bound " + FIXED_ORDERS[k][2] + " " +
+    r.orders + " orders" + (exhausted(r) ? "" : ", not exhausted")).join(", ");
+  if (got.some((r, k) => !exhausted(r) || r.orders !== FIXED_ORDERS[k][3] || distinct[k].size !== r.orders)) {
+    throw fail("MO self-check: the walk lost or added orders on the fixed text: " + text + "; not " + FIXED_ORDERS.map((f) => f[3]).join(", "));
+  }
+  // A good order passed off as a lost record: the replay must disagree.
+  let said = "";
+  try { await withRun(FIXED, (run) => walk(run, { ...rows[0], start: "another state" }, 0, 1)); } catch (e) { said = e.message; }
+  if (!said.includes("setup error")) throw fail("MO self-check: a setup that reaches another state gives '" + said + "'");
+  said = "";
+  try { await checkReplays(FIXED, { id: "self-check", row: "fixed", want: "lost" }, rows[0], [trace], {}); } catch (e) { said = e.message; }
+  if (!said.includes("the replay says ''")) throw fail("MO self-check: a replay that disagrees gives '" + said + "'");
+  log("    MO self-check: judging ok, replay ok, fixed text " + text + ", " + secondsSince(t0));
+}
+
+async function runTier(text, opt) {
+  if (typeof SharedArrayBuffer === "undefined") throw fail("MO: no SharedArrayBuffer (fail closed)");
+  checkJudging();
+  await checkWalk();
+  const reached = new Set();
+  const rows = async (list) => {
+    const run = await open(text);
+    try { for (const s of list) await checkRow(run, text, s.name, opt, reached); } finally { await close(run); }
+  };
+  await rows(SCENARIOS.filter((s) => !s.long));
+  checkSites(reached, false);
+  for (const c of CONTROLS) await checkControl(text, c, opt);
+  if (!opt.long) return;
+  await rows(SCENARIOS.filter((s) => s.long));
+  checkSites(reached, true);
+}
+
+/** The tier, for test/torture.mjs. */
+export const moTier = () => runTier(readFileSync(WORKER_JS, "utf8"), {});
+
+// ---------------------------------------------------------------------------
+// The command line.
+// ---------------------------------------------------------------------------
+function parse(argv) {
+  const opt = {};
+  const value = (k) => {
+    if (k >= argv.length) throw new UsageError(argv[k - 1] + " needs a value");
+    return argv[k];
+  };
+  for (let k = 0; k < argv.length; k++) {
+    const a = argv[k];
+    if (a === "--long") opt.long = true;
+    else if (a === "--only") opt.only = value(++k).split(",");
+    else if (a === "--build") opt.build = value(++k);
+    else if (a === "--mutant") opt.mutant = value(++k);
+    else if (a === "--replay") { opt.replay = value(++k); opt.trace = value(++k); }
+    else if (a === "--bound") {
+      const s = value(++k);
+      if (!/^[0-9]$/.test(s)) throw new UsageError("--bound needs a number from 0 to 9");
+      opt.bound = Number(s);
+    } else throw new UsageError("unknown option '" + a + "' (--long --only --bound --build --mutant --replay)");
+  }
+  const known = SCENARIOS.map((s) => s.name);
+  for (const n of [...(opt.only || []), ...(opt.replay === undefined ? [] : [opt.replay])]) {
+    if (!known.includes(n)) throw new UsageError("unknown row '" + n + "' (" + known.join(" ") + ")");
+  }
+  if (opt.mutant !== undefined && !CONTROLS.some((c) => c.id === opt.mutant)) {
+    throw new UsageError("unknown control '" + opt.mutant + "' (" + [...new Set(CONTROLS.map((c) => c.id))].join(" ") + ")");
+  }
+  if (opt.long && (opt.only || opt.mutant || opt.replay !== undefined)) throw new UsageError("--long runs alone, or with --build");
+  if (opt.only && opt.replay !== undefined) throw new UsageError("--replay names its own row");
+  if (opt.bound !== undefined && !opt.only && !opt.mutant) throw new UsageError("--bound needs --only or --mutant");
+  if (opt.bound !== undefined && opt.replay !== undefined) throw new UsageError("--replay takes any number of forced switches");
+  return opt;
+}
+
+async function main(argv) {
+  const opt = parse(argv);
+  let text;
+  try { text = readFileSync(opt.build || WORKER_JS, "utf8"); } catch (e) { throw new UsageError("cannot read the build: " + e.message); }
+  const control = CONTROLS.find((c) => c.id === opt.mutant);
+  if (control !== undefined) { text = cut(text, control); opt.orderCap = control.orderCap; }
+  if (opt.replay !== undefined) {
+    const row = plan(SCENARIOS.find((s) => s.name === opt.replay));
+    return withRun(text, (run) => {
+      const o = replay(run, row, opt.trace);
+      log("MO " + row.name + ": " + (o.verdict || "good") + (o.verdict === "threw" ? ": " + errorText(run) : "") +
+        (o.sites.length ? " | threw at " + o.sites.join("; ") : ""));
+      return o.verdict === "" ? 0 : 1;
+    });
+  }
+  if (opt.only === undefined && control === undefined) { await runTier(text, opt); return 0; }
+  // Every row is walked, also after a bad one.
+  let bad = 0;
+  const run = await open(text);
+  try {
+    for (const name of opt.only || [control.row]) {
+      try { await checkRow(run, text, name, opt, new Set()); } catch (e) {
+        bad = 1;
+        log(e.message);
+        if (!/: (\d+ of \d+ orders are bad|LEDGER E3 passes|a lw:mb:rec post|a red row may only)/.test(e.message)) break;   // the threads may be stuck
+      }
+    }
+  } finally { await close(run); }
+  return bad;
+}
+
+const isProgram = () => {
+  try { return realpathSync(process.argv[1]) === realpathSync(SELF); } catch { return false; }
+};
+if (isProgram()) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+    if (process.exitCode === 0) log("MO ok");
+  } catch (e) {
+    log("MO FAIL: " + e.message);
+    process.exitCode = e instanceof UsageError ? 2 : 1;
+  }
+}

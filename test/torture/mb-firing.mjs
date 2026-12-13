@@ -334,7 +334,7 @@ async function selfCheck(id, B, ops, seed) {
   const set = (n, odd, twin = "clean") => Array.from({ length: 2 * n }, (_, i) => (i % 2 ? { build: "correct", state: i === 1 ? twin : "clean" } : { build: "mutant", state: i === 0 ? odd : "fired" }));
   for (const [n, odd, want, twin, at = G4_OPS] of [[2, "fired", "TRIAL"], [G4_RUNS, "fired", "TRIAL", "clean", G4_OPS - 2], [G4_RUNS, "fired", "REPORTED", "fired"], [G4_RUNS, "fired", "REPORTED", "INVALID"], [G4_RUNS, "fired", "DETERMINISTIC"], [G4_RUNS, "clean", "REPORTED"], [G4_RUNS, "INVALID", "REPORTED"]]) {
     const got = verdict(set(n, odd, twin), n, at);
-    if (!got.startsWith(want)) throw new Error("self-check canned verdict N=" + n + " " + odd + ": '" + got + "', not " + want);
+    if (!got.startsWith(want)) throw new Error("self-check canned verdict N=" + n + " ops=" + at + " mutant " + odd + ", correct " + (twin ?? "clean") + ": '" + got + "', not " + want);
   }
 
   for (const [self, limit, why] of [["silent", KILL_MS, "0 report lines"], ["crash", KILL_MS, "exit 1"], ["hang", HANG_MS, "signal SIGKILL"]]) {
@@ -371,7 +371,9 @@ async function cli(argv) {
   const emit = (x) => { const s = JSON.stringify(x) + "\n"; process.stdout.write(s); if (fd !== null) writeSync(fd, s); };
   const base = process.env.TORTURE_SEED ? (parseInt(process.env.TORTURE_SEED, 10) | 0) : 0x1a2b3c4d;
   const dir = mkdtempSync(join(tmpdir(), "mb-firing-")), clean = () => rmSync(dir, { recursive: true, force: true });
-  for (const [s, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(s, () => { if (live) live.kill("SIGKILL"); clean(); process.exit(code); });
+  const stop = (code) => { if (live) live.kill("SIGKILL"); clean(); process.exit(code); };
+  for (const [s, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(s, () => stop(code));
+  process.stdout.once("error", (e) => { log("mb-firing: stdout: " + e.message); stop(1); });     // a closed pipe (`| head`)
   const start = hostNow(), rows = [];
   try {
     const B = builds(id, dir);

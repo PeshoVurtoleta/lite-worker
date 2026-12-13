@@ -55,6 +55,11 @@ needs it is blocked and M3 must say so.
   layout conformance step depend on it. The 128 B inter-lane stride (a 128 B
   GAP between hot words, not just rounding) is documented; L2 (lanes sharing
   one SAB) and conformance depend on it.
+  2026-12-13 (L2): the engine places one lane per SharedArrayBuffer, so L2 (tier
+  M2, test/torture/mailbox-fan.mjs, salts 0x6d620201 op / 0x6d620202 key) runs 8
+  lanes on 8 SABs and proves isolation between lanes, transports and isolates;
+  the 128 B gap between two lanes of one SAB is exercised by no tier until a
+  multi-lane SAB exists.
 - **D3.** The slab bitmap layout is documented (C6-s, `slabRestOk`).
 - **D4.** `Atomics.waitAsync` is looked up at construction or later, never at
   module load, so L10's arm counter can wrap it.
@@ -78,13 +83,28 @@ needs it is blocked and M3 must say so.
   fails one place.
 - `test/torture/mb-entry.mjs`: the worker entry, modes `run`, `inject`,
   `probe`. `thread-entry.mjs` is untouched. (B4, 2026-12-13: built modes are
-  `run` (L1, L3, L8, L8R) and `inject` (L5); mode `probe` is still to come.)
+  `run` (L1, L3, L8, L8R) and `inject` (L5); mode `probe` is still to come.
+  Superseded 2026-12-13: L2 is a `run` lane too, and mode `probe` is not in
+  mb-entry.mjs; it lives in mailbox-alloc.mjs, see below.)
 - `test/torture/mailbox-death.mjs` (B4, 2026-12-13): tiers M5 (L5 forward) and
   M8 (L8, C8, C11), with `handshakeWhy`, `c8Why` and `l5Why`. It imports
   `oracleOk` and `floorOk` from mailbox.mjs and every header word from
   mb-layout.mjs. `npm run torture` now has 17 tiers (it was 15).
-- `test/torture/mb-firing.mjs`: the G4 runner (T-06). NOT part of
-  `npm run torture`.
+- `test/torture/mailbox-fan.mjs` (2026-12-13, a24d22d): tier M2 = L2, the
+  cross-wire control, C1-s and C2-s.
+- `test/torture/mailbox-alloc.mjs` (2026-12-13, a24d22d): tier M9 = L9, C9, C9w
+  and the GC lane (F-07). It is its own worker entry, mode `probe`:
+  mb-entry.mjs has no such mode.
+- `test/torture/mb-firing.mjs` (2026-12-13, a24d22d): the G4 runner (T-06) for
+  C1-r and C2-r. NOT part of `npm run torture`. It refuses C6-r (needs the
+  slab, B5a) and C10-r (needs waitAsync, B5b) with exit 64. Before every set it
+  checks itself: the fault forced by hand on one thread, canned reports, a
+  silent, a crashed and a hung child, and the correct build in the mutant's
+  slot.
+- `npm run torture` has 19 tiers at a24d22d (was 17).
+- `test/torture/mb-orders.mjs` and `test/torture/mb-orders-thread.mjs`
+  (2026-12-13, wave 3c): tier MO, the thread-order checker, see the wave 3c note
+  under "M3 decisions".
 - `test/torture/parity-trace.mjs` and
   `test/torture/golden/parity-1.4.0.json` (T-08).
 
@@ -99,16 +119,22 @@ the verdict.
 | Lane | Files | Threads | Oracle |
 |---|---|---|---|
 | L1 | mailbox.mjs, mb-entry.mjs | main + 1 worker | `oracleOk` |
-| L2 | mailbox.mjs, mb-entry.mjs | main + 4 workers | `oracleOk` per producer |
+| L2 | mailbox-fan.mjs, mb-entry.mjs, mb-layout.mjs | main + 4 workers | `l2Why` per drain, `oracleOk` per lane, 5 isolates |
 | L3 | mailbox.mjs, mb-layout.mjs | main + 1 worker | `oracleOk` + TAIL < 0 |
 | L4 | mailbox.mjs | main only | `fullAcctOk`, 0 exhaustion |
 | L5 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | K (d3: K + 1) delivered (B4, 2026-12-13) |
 | L6 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker (M5: 4+4) | stamp, `slabRestOk` |
 | L7 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 3 generations x 1 worker | `oracleOk`, 0 stale |
 | L8 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | `oracleOk`, `windowBad`, `handshakeWhy` (B4, 2026-12-13) |
-| L9 | mailbox.mjs, mb-entry.mjs | main + 1..4 workers | per-isolate T6 gate |
+| L9 | mailbox-alloc.mjs | main + 4 workers | one reading of 100,000 ops <= 8 B/op, per isolate |
+| GC lane | mailbox-alloc.mjs, mb-layout.mjs | main, worker 1 | 0 GC events in 4M ops, 7 branches |
 | L10 | mailbox.mjs | main + 1 worker (Q5: decided) | `oracleOk`, `wakeOk`, arms |
 | MP | parity-trace.mjs, golden | main + 1 worker | deep-equal trace |
+
+Rows changed 2026-12-13 (a24d22d): L2 was "mailbox.mjs, mb-entry.mjs" with
+`oracleOk` per producer; L9 was "mailbox.mjs, mb-entry.mjs", main + 1..4 workers,
+"per-isolate T6 gate" (superseded: see T-04); the GC lane row is new (F-07).
+mailbox-fan.mjs imports `oracleOk` and `floorOk` from mailbox.mjs.
 
 - **L1 uncontended.** 1 worker, 4 lanes (worker -> main and main -> worker,
   each i32 and f64), 1e5 records per lane. The f64 values include -0, +-Inf,
@@ -201,19 +227,32 @@ M-09), so an unpublished partial write is invisible for every interleaving.
   `--expose-gc`.
 - Probe op: one push (spinning on FULL) or one drain, while the peer keeps
   the lane moving.
-- `measureOps{ ops: 10000, warmup: 2000, stabilize: true }`;
-  `checkOps{ maxBytesPerOp: 8, maxMajorsPerKOp: 0 }`, per isolate.
-- Reports over a dedicated MessageChannel port:
-  `{ isolate, ran, gcFn, ops, bytesPerOp, verdict, gc }`.
+- Superseded 2026-12-13 (ruled by the maintainer): `measureOps{ ops: 10000,
+  warmup: 2000, stabilize: true }`; `checkOps{ maxBytesPerOp: 8,
+  maxMajorsPerKOp: 0 }`, per isolate. Now: `measureOps{ ops: 100000,
+  warmup: 2000, stabilize: true }`, one reading per isolate and window, after
+  20,000 unmeasured ops; `maxBytesPerOp: 8`. At 10,000 ops one 256 KB page that
+  V8 adds between the two GCs reads as 26 B/op with nothing retained; at
+  100,000 it is 2.6. The controls keep one Set entry per op (lowest reading
+  seen 17.01 B/op; they must read >= 12). `maxMajorsPerKOp` is not judged
+  here: measureOps reads its summary before the GC observer runs. The GC
+  lane's major leg holds that rule.
+- GC lane (F-07): GC events between two forced GCs, 4,000,000 ops, 7 branches,
+  main + worker 1; clean 0, the box and object controls >= 3 minor GCs each.
+- Reports over a dedicated MessageChannel port: `{ isolate, window, ran, gcFn,
+  ops, moved, bytesPerOp, verdict, err }`. (2026-12-13: the old shape was
+  `{ isolate, ran, gcFn, ops, bytesPerOp, verdict, gc }`; `gc` is dropped.)
 - FAIL on any of: no report within 30 s; report count !== isolates spawned;
   `ran` false (an exception counts as `ran` false); `gcFn` false;
-  `bytesPerOp` null or not finite; `verdict !== "pass"`.
+  `bytesPerOp` null or not finite; `verdict !== "pass"`. (2026-12-13: also
+  `ops` !== 100000, and `moved` below warmup + ops, 102000.)
 - Gated PER ISOLATE. `aggregateWorkerReports` is REPORTED only: it dilutes
   (one isolate of 5 at 20 B/op averages 4 B/op and would pass).
 - C9w runs in every isolate: an op that RETAINS one allocation per op (the
   T9 T6-control shape, `torture.mjs:645-659`; a transient allocation passes
   a `stabilize: true` gate) must not pass. L2 needs 5 reports and 5 C9w
-  failures.
+  failures. (2026-12-13: "L2" there was a slip for L9; the kept window is the
+  third of three, and all 5 isolates must fail it.)
 - Zero-box: probe counters live in an Int32Array or in local `|0` variables.
 
 Deterministic: the 30 s limit is a no-report timeout, which is a FAIL, not a
@@ -232,9 +271,9 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | Id | Injection | What it breaks | Predicate that fails | Tier |
 |---|---|---|---|---|
 | C1-s | MODEL | two writers interleave load, load, write, write, store, store | `oracleOk` (P1 missing 1 record) | DETERMINISTIC |
-| C1-r | real threads | 2 writer workers on one lane, tight loop | `oracleOk` dup / missing | after G4 |
+| C1-r | real threads | 2 writer workers on one lane, tight loop | `oracleOk` dup / missing | DETERMINISTIC (T-06, 2026-12-13; was "after G4"); run by mb-firing.mjs, not by `npm run torture` |
 | C2-s | MODEL | slot pre-filled with a sentinel; writer stores TAIL, the real `drain()` runs, then the writer writes the payload | sentinel delivered (stamp / sentinel mismatch) | DETERMINISTIC |
-| C2-r | SPLICE | TAIL store moved before the write, 1 worker | stamp / sentinel mismatch | after G4 |
+| C2-r | SPLICE | TAIL store moved before the write, 1 worker | stamp / sentinel mismatch | DETERMINISTIC (T-06, 2026-12-13; was "after G4"); run by mb-firing.mjs, not by `npm run torture` |
 | C3 | SPLICE | `(a-b)\|0` replaced by `<`, run on L3's schedule, single thread (B3-L, 2026-12-13: the push compares are `>>> 0` on A_CACHE and A_WRAP; the `<` mutant is cut from A_WRAP, the HEAD re-read; A_CACHE has C3c) | `oracleOk` (wrap) | DETERMINISTIC |
 | C3c | SPLICE (B3-L, 2026-12-13) | A_CACHE made `if (((t - i32[34]) \| 0) === cap) {`: the HEAD re-read happens only when the copy is exactly CAP behind, so a copy that lags by more (word 34 = 0 beside a TAIL near 2^31) never reloads and an unread record is overwritten | `oracleOk` | DETERMINISTIC |
 | C4 | SPLICE | the FULL return removed | `fullAcctOk` | DETERMINISTIC |
@@ -244,11 +283,16 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4 |
 | C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC |
 | C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, `torture.mjs:745-770` | mode === "transfer" | DETERMINISTIC |
-| C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per message (T9 T6-control shape, `torture.mjs:645-659`) must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
+| C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `torture.mjs:645-659`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
 | C10-s | MODEL | writer reads ARMED before the real consumer arms, stores TAIL and skips notify; the stranded probe returns 1. Positive half: re-load after the TAIL store; probe returns 0 | `wakeOk` | DETERMINISTIC |
 | C10-r | SPLICE | producer loads ARMED before the TAIL store and reuses it (B3-L, 2026-12-13: ARMED is no longer in the line the FULL read loads, so the splice moves the ARMED load above A_PUBLISH; it was "reuses the ARMED value from its FULL read"); bursts of 1000, gated by an ack counter in the SAB | rescued wake: delivered < M at the 2 s deadline, === M after a rescue notify | after G4 |
 | C11 | MODEL | the trace M-08 used to allow (CAP accepted, then FULL forever, no nak) | `handshakeOk` | DETERMINISTIC |
 
+- C1-s (2026-12-13, a24d22d, tier M2): 3 rounds on one lane (serial, raced,
+  serial). Raced: P1 accepted 3, delivered 2, missing [1]; the twin runs the
+  same six steps serially.
+- C2-s (2026-12-13, a24d22d, tier M2): 4 records, record 2 raced: delivered 4,
+  one of them the sentinel; its twin writes before the store.
 - C8 (B4, 2026-12-13): cases 32 and 33 swap the offer for a plain
   ArrayBuffer with the same header: refused with why 6, mode "transfer".
   Control 34: the same swap with a real SharedArrayBuffer copy attaches, so
@@ -293,6 +337,25 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   (HOST, inconclusive), 0 fired fails.
 - Expected (not measured): C1-r and C5-r fire 100/100; C2-r and C10-r do not
   (nanosecond windows); C6-r is uncertain (one allocator against one freer).
+- Measured 2026-12-13, C1-r and C2-r only: N = 100, 3e5 ops, one set each on
+  the reference host (Apple M4 Pro, Node v26.8.2, QUIET at the start, load1
+  2.34 and 2.40), `Worker.js` 81ce2778, runner 7819ed79. Both fired 100/100 on
+  the mutant and 0/100 on the correct build, 0 INVALID: DETERMINISTIC. The
+  guess above was wrong for C2-r. C5-r, C6-r and C10-r are still not measured.
+- Runner, built (2026-12-13, a24d22d): `test/torture/mb-firing.mjs`, C1-r and
+  C2-r only; C6-r and C10-r are refused with exit 64.
+  - Lane shape: CAP 16, W 3, i32 (L2's CAP and W), not tuned. C1-r: 2 writers,
+    ops / 2 each, both on lane 0; the correct twin runs the same 2 writers on
+    two lanes of the same build, and main drains both lanes in both variants.
+    C2-r: 1 writer; every slot holds a sentinel before the start.
+  - C1-r stop rule: a writer may stop early only with code 4 (RETIRED) and a
+    failed oracle. Code 4 with nothing lost is possible by reading (a stale
+    TAIL passed to the HEAD re-read); that run is INVALID, not fired, and
+    blocks DETERMINISTIC. Not seen so far.
+  - Exit codes: 0 measured with 0 INVALID, whatever fired; 1 self-check, source
+    drift or runner error; 2 at least one INVALID; 64 usage or a refused id.
+    Any N other than 100, or ops other than 3e5, prints "TRIAL, no
+    classification". "0 fired" speaks only of the window on that host.
 - Provenance per run set: date, host, cores, cache line, OS, Node / V8,
   loadavg at start and end, other busy node processes, lock status,
   `Worker.js` and mutant sha256, seeds, N, and per run
@@ -303,6 +366,10 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
 - Reference host (maintainer Q4): the package has no CI. The reference host
   is the maintainer's machine only (Apple M4 Pro per `RESEARCH.md` 7.2); the
   actual host is recorded in each run set's provenance.
+  2026-12-13: the package has hosted workflows, .github/workflows/ci.yml and
+  nightly.yml, manual runs only for now. The maintainer's machine stays the
+  only host that classifies a control: a firing rate from a shared hosted
+  runner is REPORTED for that runner.
 
 ## T-07 -- Rejected SAB and the pre-verdict rule
 
@@ -362,6 +429,10 @@ Status: B0 froze the copy to `test/torture/frozen/Worker-1.4.0.js`
 - **Q3.** NO `push(fill)` API commitment. C1 / C2 / C10 scripted twins are
   MODEL only; the planner's conditional SPLICE twins are dropped.
 - **Q4.** No CI; the reference host is the maintainer's machine only (T-06).
+  2026-12-13: the package has hosted workflows, .github/workflows/ci.yml and
+  nightly.yml, manual runs only for now. The maintainer's machine stays the
+  only host that classifies a control: a firing rate from a shared hosted
+  runner is REPORTED for that runner.
 - **E2.** PASSED 2026-10-18: the maintainer read the license at the source
   (1024cores.net): Simplified (2-clause) BSD, (c) 2010-2011 Dmitry Vyukov,
   matching the mirror text in `RESEARCH.md`. Remaining M3 gate: the
@@ -651,7 +722,7 @@ proposed; none is code yet.
       repeated; controls gapAlways, hiddenAnswer, serveHides. "PR-1 A18",
       "A19a" to "A19i": the constructor and teardown edges (a replayed why 7,
       a constructor that threw after its offer, a why-7 post() that throws,
-      an idle drain() that posts nothing, a throwing off()). "PR-1 limit pin":
+      an idle drain() that posts nothing, a throwing off()). "PR-1 limit":
       see the limits below.
     - PR-1b, the two lost-message repairs. "PR-1b A20": a hello re-offer whose
       post() threw is repeated by the next push, pushes 1 then 0 x11, lost 0;
@@ -728,15 +799,17 @@ proposed; none is code yet.
         accepted, 0 delivered. Both producers live at once: 8 accepted, 0
         delivered, for each of them; 2 x CAP is also the most one producer
         lost in a seeded random search (review script, not in the repo). With
-        different ids: 0 lost. b3b1 has the same hole. A fuzz on two transports (20000 seeds, no throws): 3597 bad
-        seeds on b3b1, 1528 on the approved build.
+        different ids: 0 lost. b3b1 has the same hole. A fuzz on two transports
+        (20000 seeds, no throws): 3597 bad seeds on b3b1, 1528 on the approved
+        build.
       - A dead consumer whose why-7 nak post() throws once: the replacement
         stays FULL (pushes 111111) and none of its accepted records is lost.
-        Pinned by the test "PR-1 limit pin". B3b-2 must re-check it.
+        Held by the test "PR-1 limit". B3b-2 must re-check it.
       - Generation 2, the answer to the offer does not throw but the consumer
         is gone: pushes 0,0,0,0 then 4 x8, 4 records accepted and never
         delivered behind a visible RETIRED (LEDGER E2; run with a review
-        script that is not in the repo). The generation-1 rows are identical to b3b1.
+        script that is not in the repo). The generation-1 rows are identical to
+        b3b1.
       - After the lost-offer repair "auto" stays on the fallback for that
         producer's life, and "shared" ends REJECTED until a new producer.
       - F5, still open (LEDGER): when the producer's own `rec` post() delivers
@@ -787,6 +860,68 @@ Maintainer rulings (2026-10-18):
   nothing is delivered with a gap.
 
 No other pick contradicts 0002 M-03..M-09 or A1-A6.
+
+### Wave 3c note (2026-12-13): tier MO, the thread-order checker
+
+Ruled in by the maintainer 2026-12-13. Files: `test/torture/mb-orders.mjs`
+(walk, tables, tier, command line) and `test/torture/mb-orders-thread.mjs` (the
+thread body). Tier MO runs last in `npm run torture`; `npm run orders` runs the
+tier and then the long rows.
+
+How it works. Two threads run the `Worker.js` text with only the name `Atomics`
+bound to a shim. A thread parks before every load, notify and post(), and before
+and after every store and add. A controller lets one thread take one step at a
+time and walks the orders depth first, up to a bound on forced switches (2, or 1
+where the row says so). At each post() it may also make that post() throw, before
+or after sending, within the row's throw budget. An Atomics method the shim does
+not know is an error: B5b has to add `waitAsync` there, with its own rows.
+
+| Row kind | Rows | Must hold |
+|---|---|---|
+| Live lane | steady1, steady2, replace, handT, refT | every accepted record once, in order; the last push accepted |
+| Ended lane | consEnds, sealT | a prefix of what was accepted; consEnds ends RETIRED |
+| Throwing posts | tHand, tRef, tRepl, tReplRef, tOwed, tMake, tMakeP, tMakeC | as a live lane |
+| Throwing posts, lane ends | tGap, tDead | a prefix of what was accepted; ends RETIRED, or FULL with nothing accepted by that producer when the why-7 post() threw before it was sent ("PR-1 limit") |
+| Red until B3b-2 | e1T1, fbT (LEDGER E3) | at least one bad order, all of them "FULL for good" |
+| Long | handover, sealTD, sealS, sealS1, tMake2, tMakeP2, tMakeC2, recAfter, recAfterRef | as the short rows of their kind; recAfter and recAfterRef are red: at least one bad order, all of them "order"; run on demand |
+
+The ten throwing rows together reach 23 arms, each at least once.
+
+- A red row that stops failing fails the tier. B3b-2 moves both to the green list
+  in the same unit. RETIRED at the end counts as good there (the `bye`), and what
+  a consumer's end may lose is LEDGER E2.
+- The `bye` will also break the setup of tGap and tDead: they need a new one then.
+- terminate() during the handover did not finish at 12,000,000 orders in its first
+  form (3 pushes; drain, terminate(), drain). Cut: sealTD has one push left in the
+  walk, with the hello and the first record moved into the setup; sealS has two
+  pushes and no drain before terminate().
+- A capped walk, a setup that misses its state, and a post site nobody lists are
+  failures, never a pass.
+- recAfter and recAfterRef: a post() of `lw:mb:rec` that throws after it was sent
+  breaks the lane today. A real postMessage does not do that. The tier does not arm
+  it; `npm run orders` shows it as red.
+- No order counts are pinned for the rows: they move with every mailbox change. The
+  walk itself is checked on a small fixed text instead (100, 736, 3,034 and 12,244
+  orders), against counts from a second enumerator with its own choice rules. Change
+  that text, or where the shim parks, only with a new count made that way. Review 1
+  found why: five faults in the walk that lose orders passed every row and control.
+  The check sees only what that text meets: a fault that shows only deep in an order,
+  past 12,244 orders, or at an operation or message the text lacks would still pass.
+  Review 2 compared whole sets with such an enumerator on all 19 rows of the tier and
+  five of the long ones: none missing, none extra.
+- 20 controls, one per verdict at least: each must be bad as its named verdict, and a
+  replay on fresh threads must agree. `capped` is the one that must be refused.
+
+Anchors, each exactly once in `Worker.js`, else "source drifted": see CONTROLS in
+`mb-orders.mjs`. The build before PR-1 (894371c) fails `replace` in every order;
+in the tier the splice `prePR1` stands in for it.
+
+What it cannot see: orders that only weak memory allows (the readInto() defect,
+LEDGER F6, is one); a record torn inside its own copy; real postMessage timing; a
+post() that delivers before it returns, and so a post() inside another (directed
+tests in test/mailbox.test.js have those: "PR-1 A16", "PR-1b A23", "PR-1b A26"; the
+re-entrant fuzz is a review script, not in the repo); more than two threads, two
+transports, the slab, waiting.
 
 ## Open items (the plan is silent; not decided here)
 

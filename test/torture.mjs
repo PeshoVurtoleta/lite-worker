@@ -1,6 +1,6 @@
 // test/torture.mjs -- node --expose-gc test/torture.mjs
 //
-// The lite-worker torture suite. Runs nineteen tiers in order; prints exactly
+// The lite-worker torture suite. Runs twenty-one tiers in order; prints exactly
 // "ok" to stdout on success (exit 0) and a diagnostic + exit 1 on any failure.
 // Tier progress and the gate summary go to stderr so stdout stays clean.
 //
@@ -15,11 +15,16 @@
 // M3 (mb-layout conformance + L3 Int32 wrap), M4 (L4 slow consumer, FULL
 // accounting, retention), M5 (L5: a producer thread that exits mid-record) and
 // M8 (L8: the fallback under load, offers refused by a real consumer thread, the
-// C8 / C11 controls) -- both in torture/mailbox-death.mjs --, M2 (L2 fan-in /
+// C8 / C11 controls) -- both in torture/mailbox-death.mjs --, FT (frameChannel
+// readInto() against a real producer thread, with two builds that must tear on arm64,
+// one of them on every CPU; torture/frame-tear.mjs), M2 (L2 fan-in /
 // fan-out, main + 4 real workers, 8 lanes, and the C1-s / C2-s MODEL controls;
 // torture/mailbox-fan.mjs), M9 (L9: retention in main + 4 workers with C9 / C9w,
-// and GC events counted in main + 1 worker; torture/mailbox-alloc.mjs) and MC (the
-// C3 / C3c / C4 SPLICE controls with their twins).
+// and GC events counted in main + 1 worker; torture/mailbox-alloc.mjs), MC (the
+// C3 / C3c / C4 SPLICE controls with their twins) and MO (the thread-order checker:
+// two threads stepped through every order of their atomic calls and posts, up to a
+// bound on forced switches, posts that throw included, with its own controls and two
+// red rows for LEDGER E3; torture/mb-orders.mjs, `npm run orders` for the long rows).
 // No pending placeholders remain.
 //
 // Every gate ships a T9 control that MUST report failure; a gate that cannot
@@ -42,8 +47,10 @@ import {
 import { mpTier } from "./torture/parity-trace.mjs";
 import { m1Tier, m3Tier, m4Tier, mcTier } from "./torture/mailbox.mjs";
 import { m5Tier, m8Tier } from "./torture/mailbox-death.mjs";
+import { ftTier } from "./torture/frame-tear.mjs";
 import { m2Tier } from "./torture/mailbox-fan.mjs";
 import { m9Tier } from "./torture/mailbox-alloc.mjs";
+import { moTier } from "./torture/mb-orders.mjs";
 
 // harness.mjs shadows the global URL with a Blob-URL mock, so resolve the entry
 // path via import.meta.resolve rather than `new URL(...)`.
@@ -54,6 +61,12 @@ const log = (s) => process.stderr.write(s + "\n");
 const SEED = process.env.TORTURE_SEED ? (parseInt(process.env.TORTURE_SEED, 10) | 0) : 0x1a2b3c4d;
 const SAB_OK = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined";
 const LEAK_CYCLES = 4096;
+
+// T6's reading, shared by its real-thread copy in T3 and its Set control in T9. The
+// window is long on purpose: over 10,000 ops, one 256 KB page that V8 adds between
+// the two GCs reads as 26 B/op with nothing retained; over 100,000 it is 2.6.
+const T6_WINDOW = { ops: 100000, warmup: 2000, stabilize: true };
+const T6_LIMITS = { maxBytesPerOp: 8, maxMajorsPerKOp: 0 };
 
 // Gate metrics collected by T6/T7 for the summary line.
 const metrics = {
@@ -449,8 +462,8 @@ async function t3() {
     if (!cons.shared) { await worker.terminate(); throw fail("T3 T6-real shared: consumer never negotiated shared mode over the real thread"); }
     const dst = new Float32Array(lanes);
     const roundTrip = () => { cons.read(); cons.readInto(dst); };
-    const res = measureOps(roundTrip, { ops: 10000, warmup: 2000, stabilize: true });
-    const rep = checkOps(res, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
+    const res = measureOps(roundTrip, T6_WINDOW);
+    const rep = checkOps(res, T6_LIMITS);
     cons.dispose();
     await worker.terminate();
     log("    T3 T6-real(shared): " + (res.bytesPerOp === null ? "n/a" : res.bytesPerOp.toFixed(2)) + " B/op over a real thread, verdict=" + rep.verdict);
@@ -582,8 +595,8 @@ async function t6() {
     let v = 0;
     const fill = (f) => { f[0] = v; };
     const roundTrip = () => { v++; prod.produce(fill); cons.read(); };
-    const r = measureOps(roundTrip, { ops: 10000, warmup: 2000, stabilize: true });
-    const rep = checkOps(r, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
+    const r = measureOps(roundTrip, T6_WINDOW);
+    const rep = checkOps(r, T6_LIMITS);
     if (rep.verdict !== "pass") {
       throw fail("T6 " + mode + ": retention gate " + rep.verdict +
         " (bytesPerOp=" + (r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)) + ")");
@@ -671,10 +684,29 @@ async function t9() {
     const fill = (f) => { f[0] = v; };
     const badRoundTrip = () => { v++; prod.produce(fill); cons.read(); sink.push(new Float32Array(16)); };
     const r = measureOps(badRoundTrip, { ops: 2000, warmup: 500, stabilize: true });
-    const rep = checkOps(r, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
+    const rep = checkOps(r, T6_LIMITS);
     sink.length = 0;
     prod.dispose(); cons.dispose();
     if (rep.verdict === "pass") throw fail("T9: allocating-read control passed the T6 gate (decorative)");
+  }
+
+  // T6 control, the small leak: one Set entry kept per op, on T6's own window. A
+  // Set allocates only when it grows, so over a short window it can read near 0.
+  {
+    const [pt, ct] = syncPair(false);
+    const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
+    const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
+    const kept = new Set();
+    let v = 0;
+    const fill = (f) => { f[0] = v; };
+    const r = measureOps(() => { v++; prod.produce(fill); cons.read(); kept.add(v); }, T6_WINDOW);
+    const rep = checkOps(r, T6_LIMITS);
+    const n = kept.size;
+    kept.clear();
+    prod.dispose(); cons.dispose();
+    log("    T9 T6 Set control: " + (r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)) + " B/op, " + n + " entries kept");
+    if (n < T6_WINDOW.ops) throw fail("T9: the Set control kept " + n + " entries, fewer than its ops");
+    if (rep.verdict !== "fail") throw fail("T9: the Set control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
   }
 
   // T0 control: a channel that QUEUES instead of dropping breaks the bounded
@@ -1036,9 +1068,11 @@ const TIERS = [
   { name: "M4", run: m4Tier },
   { name: "M5", run: m5Tier },
   { name: "M8", run: m8Tier },
+  { name: "FT", run: ftTier },
   { name: "M2", run: m2Tier },
   { name: "M9", run: m9Tier },
   { name: "MC", run: mcTier },
+  { name: "MO", run: moTier },
 ];
 
 let failed = false;
