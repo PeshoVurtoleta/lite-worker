@@ -438,6 +438,7 @@ export async function m4Tier() {
   for (let i = 0; i < L4.CYCLES; i++) retentionCycle(tracker, refs, i, null);
   await settle();
   await settle();
+  await settle();
   const alive = refs.filter((w) => w.deref() !== undefined).length;
   const size = tracker.size();
   const findings = tracker.audit();
@@ -445,6 +446,7 @@ export async function m4Tier() {
   const ctrl = makeTracker();
   const pin = [], pinRefs = [];
   retentionCycle(ctrl.tracker, pinRefs, -1, pin);
+  await settle();
   await settle();
   await settle();
   const pinned = ctrl.tracker.size();

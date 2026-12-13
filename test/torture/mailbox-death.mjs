@@ -1,0 +1,514 @@
+// test/torture/mailbox-death.mjs -- the mailbox tiers where an end dies or the
+// SAB is refused (decisions/0003 T-01, B4). Registered by test/torture.mjs after
+// M4 and before MC:
+//
+//   M5  L5: a worker producer pushes K records, writes one more by hand up to a
+//       chosen point and exits. d1 = half the words, d2 = all of them, d3 = the
+//       TAIL store too. Main drains only after the exit: K, K and K + 1 records.
+//       M5 proves the consumer and the commit point. It cannot see a push() that
+//       publishes early, because the worker does the last write itself; the unit
+//       test "push order: copy before TAIL store" covers that.
+//   M8  L8: the fallback under load, 3 runs x 4 lanes, with the window oracle on
+//       every push; then 21 lanes whose consumers run in a real worker, 19 of
+//       their offers altered on the wire: refused (one fault per why 1 to 5;
+//       SLOTS and SLOT_BYTES share why 1 with byteLength and are left to B3a
+//       A3), attached (the twins, untouched), C8 (a plain ArrayBuffer), and the
+//       C11 must-fail models.
+//
+// The unit tests hold the same rules on one thread and are not repeated here:
+// B3a A1 (window), A2 (FBN), A3 (why order, STATE 1, latch), A4 (REJECTED, never
+// FULL forever), A7g (nak after the ack), A7k (the nak drops the SAB), A7p
+// (transfer after any nak). New here: the producer's own offer altered in
+// flight and cloned to a real thread, with the nak and the credit coming back
+// under the oracle, and a real worker exit.
+//
+// A predicate returns a reason, "" = OK. A control must fail its predicate with
+// its own exact reason; one that passes is decorative and FAILs the tier.
+
+import { Worker as NodeWorker } from "node:worker_threads";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { mailbox } from "../../Worker.js";
+import { nodeThreadTransport } from "./harness.mjs";
+import { oracleOk, floorOk } from "./mailbox.mjs";
+import * as L from "./mb-layout.mjs";
+import {
+  CTL, CTL_WORDS, W_DONE, SALT, L5, L8, L8R, rawWord,
+  makeGen, sameRecord, producerState, until, windowBad, nak6Why, l8Side,
+} from "./mb-entry.mjs";
+
+const MB_ENTRY = fileURLToPath(import.meta.resolve("./mb-entry.mjs"));
+
+const log = (s) => process.stderr.write(s + "\n");
+const SEED = process.env.TORTURE_SEED ? (parseInt(process.env.TORTURE_SEED, 10) | 0) : 0x1a2b3c4d;
+const SAB_OK = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined";
+const CODE = Object.keys(mailbox);   // outcome names, by value
+
+function fail(msg) {
+  const e = new Error(msg);
+  e.seed = SEED;
+  return e;
+}
+
+/** "" when a control failed with exactly the reason it must fail with. */
+function controlWhy(got, want) {
+  return got === want ? "" : got === "" ? "passed its predicate (decorative)" : "failed with '" + got + "', not '" + want + "'";
+}
+
+// ---------------------------------------------------------------------------
+// Plumbing: one mb-entry worker per run. Whatever happens in `body`, the worker
+// is terminated and every lane main built is disposed; then no transport may
+// still hold a lane id.
+// ---------------------------------------------------------------------------
+function spawn(data) {
+  const ctlSab = new SharedArrayBuffer(CTL_WORDS * 4);
+  const worker = new NodeWorker(MB_ENTRY, { workerData: { ...data, seed: SEED, ctl: ctlSab } });
+  const run = { worker, transport: nodeThreadTransport(worker), ctl: new Int32Array(ctlSab),
+    lanes: [], ports: [], exitCode: null, expectExit: false, check: null };
+  let err = null;
+  worker.on("error", (e) => { err = e; });
+  worker.on("exit", (code) => { run.exitCode = code; });
+  run.ports.push(run.transport);
+  run.check = (what) => {
+    if (err) throw fail(what + ": worker error: " + err.message);
+    if (run.exitCode !== null && !run.expectExit) throw fail(what + ": worker exited early");
+  };
+  return run;
+}
+
+const waitUntil = (run, pred, what) => until(pred, what, run.check);
+
+async function withRun(what, data, body) {
+  const run = spawn(data);
+  try {
+    await body(run);
+  } catch (e) {
+    e.seed = SEED;
+    throw e;
+  } finally {
+    await run.worker.terminate();
+    for (const lane of run.lanes) lane.dispose();
+  }
+  for (const { __lwMb: m } of run.ports) {
+    if (m && m.producer.size + m.consumer.size !== 0) throw fail(what + ": a transport still holds a lane id after dispose()");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M5 -- L5: the producer thread dies inside a record.
+// ---------------------------------------------------------------------------
+const RAW = Int32Array.from({ length: L5.W }, (_, i) => rawWord(i));
+
+/** Did a consumer deliver what `variant` published? exp[0 .. K] come from the generator. */
+function l5Why(variant, K, got, exp, raw) {
+  const { W, TYPE } = L5, want = variant === "d3" ? K + 1 : K;
+  if (sameRecord(raw, 0, exp[K], W, TYPE)) return "the raw record equals the generator's record " + K;
+  if (got.length !== want) return "delivered " + got.length + " != " + want;
+  for (let i = 0; i < K; i++) {
+    if (!sameRecord(got[i], 0, exp[i], W, TYPE)) return "record " + i + " is not the generator's";
+  }
+  if (want > K && !sameRecord(got[K], 0, raw, W, TYPE)) return "record " + K + " is not the raw record";
+  return "";
+}
+
+/** One worker, one death. Returns the count delivered after it. */
+async function l5Case(variant, K, start) {
+  const { ID, CAP, W, TYPE } = L5, d3 = variant === "d3";
+  const tag = "M5 " + variant + " K=" + K + (start ? " wrapped" : "");
+  const must = (what, got, want) => { if (got !== want) throw fail(tag + ": " + what + " " + got + " != " + want); };
+  let delivered = -1, failed = 0;
+  await withRun(tag, { mode: "inject", lane: "L5", variant, k: K }, async (run) => {
+    const { transport: t, ctl } = run, got = [];
+    let sab = null, recs = 0;
+    t.on("lw:mb:sab", (m) => { if (m && m.id === ID) sab = m.sab; });
+    t.on("lw:mb:rec", () => { recs++; });
+    const lane = mailbox(t, { capacity: CAP, words: W, type: TYPE },
+      { role: "consumer", mode: "shared", id: ID, onRecord: (v, off) => { got.push(v.slice(off, off + W)); } });
+    run.lanes.push(lane);
+    await waitUntil(run, () => lane.attached && Atomics.load(ctl, CTL.W_STAGE) >= 1, tag + " attach");
+    const h = L.hdr(sab);
+    if (start !== 0) L.setPositions(h, start);   // both sides idle: the worker waits on M_STAGE
+    run.expectExit = true;
+    Atomics.store(ctl, CTL.M_STAGE, 1);
+    Atomics.notify(ctl, CTL.M_STAGE);
+    await waitUntil(run, () => run.exitCode !== null, tag + " exit");
+
+    // Before the first drain. The W_STAGE load makes the raw words visible.
+    const pos = (start + K) | 0, tail = (d3 ? pos + 1 : pos) | 0;
+    must("exit code", run.exitCode, 0);
+    must("W_STAGE", Atomics.load(ctl, CTL.W_STAGE), W_DONE);
+    must("accepted", Atomics.load(ctl, CTL.ACCEPTED), K);
+    must("FULL", Atomics.load(ctl, CTL.FULL), 0);
+    must("fallback records", recs, 0);
+    must("FBN", Atomics.load(h, L.FBN), 0);
+    must("STATE", Atomics.load(h, L.STATE), 0);
+    must("HEAD", Atomics.load(h, L.HEAD), start);
+    must("TAIL", Atomics.load(h, L.TAIL), tail);
+    if (start !== 0 && !(tail < 0)) throw fail(tag + ": TAIL " + tail + " never went negative (the wrap was not crossed)");
+    const e = L.elemOf(pos, CAP, W), slot = new Int32Array(sab, L.PAYLOAD, CAP * W).slice(e, e + W);
+    must("raw words in the slot", slot.join(), [...RAW].map((v, i) => (variant === "d1" && i >= W / 2 ? 0 : v)).join());
+
+    const gen = makeGen(SEED ^ SALT.L5_KEY, W, TYPE);
+    const exp = Array.from({ length: K + 1 }, () => { const r = new Float64Array(W); gen.fill(r); return r; });
+    const judge = (v) => l5Why(v, K, got, exp, RAW);
+    const n = lane.drain(), why = judge(variant);
+    if (why !== "") throw fail(tag + ": " + why);
+    must("drain() count", n, got.length);
+    must("second drain", lane.drain(), 0);
+    delivered = n;
+
+    // Controls, on the same lane. d1 / d2: main makes the TAIL store the worker
+    // never made. d2 then reads as a clean d3, so that store was all it lacked.
+    const control = (what, v, want) => {
+      const bad = controlWhy(judge(v), want);
+      if (bad !== "") throw fail(tag + " control (" + what + "): " + bad);
+      failed++;
+    };
+    const late = "delivered " + (K + 1) + " != " + K;
+    if (d3) control("judged as d2", "d2", late);
+    else {
+      Atomics.store(h, L.TAIL, (pos + 1) | 0);
+      must("drain after the late TAIL store", lane.drain(), 1);
+      control("late TAIL store", variant, late);
+      if (variant === "d1") control("judged as d3", "d3", "record " + K + " is not the raw record");
+      else must("the trace judged as d3", judge("d3"), "");
+    }
+    lane.dispose();
+    must("STATE after dispose()", Atomics.load(h, L.STATE), 1);
+    must("drain after dispose()", lane.drain(), 0);
+  });
+  return [delivered, failed];
+}
+
+export async function m5Tier() {
+  if (!SAB_OK) throw fail("M5: no SharedArrayBuffer/Atomics (fail closed)");
+  for (const [variant, want] of [["d1", 8], ["d2", 4], ["d3", 4]]) {
+    const r = [];
+    for (const K of L5.KS) r.push(await l5Case(variant, K, 0));
+    r.push(await l5Case(variant, L5.WRAP_K, L5.WRAP_START));
+    const n = r.map((x) => x[0]), failed = r.reduce((s, x) => s + x[1], 0);
+    log("    M5 " + variant + ": K=" + L5.KS.join("/") + "/" + L5.WRAP_K + "(wrapped) delivered=" + n.join("/") + " controls failed=" + failed + "/" + want);
+    if (failed !== want) throw fail("M5 " + variant + ": " + failed + " controls failed, not " + want);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M8 a / b -- L8: mode "transfer", and "auto" without isolation on one side or
+// on both. All 12 lanes must settle on the fallback and lose nothing.
+// ---------------------------------------------------------------------------
+const L8_RUNS = [
+  { name: "transfer", lmode: "transfer", main: true, worker: true },
+  { name: "auto-worker", lmode: "auto", main: true, worker: false },   // W2M: no SAB to offer; M2W: a SAB it cannot read
+  { name: "auto-both", lmode: "auto", main: false, worker: false },
+];
+
+async function l8Run({ name, lmode, main, worker }) {
+  const { N } = L8;
+  await withRun("M8 " + name, { mode: "run", lane: "L8", lmode, iso: worker }, async (run) => {
+    const { transport: t, ctl, lanes, check } = run;
+    let far = null;
+    t.on("t:rows", (d) => { far = d; });
+    const near = await l8Side({ t, ctl, me: CTL.M_STAGE, peer: CTL.W_STAGE, prods: L8.M2W, cons: L8.W2M,
+      lmode, iso: main, seed: SEED, lanes, check: (what) => check("M8 " + name + " " + what) });
+    await waitUntil(run, () => far !== null, "M8 " + name + " worker rows");
+    const rows = [...near.tx, ...far.tx], want = L8.M2W.length + L8.W2M.length;
+    if (rows.length !== want) throw fail("M8 " + name + ": " + rows.length + " lanes judged, not " + want);
+    for (const p of rows) {
+      const c = [...near.rx, ...far.rx].find((r) => r.id === p.id), m2w = near.tx.includes(p);
+      const tag = "M8 " + name + " lane " + p.id + " (" + p.type + ")";
+      log("    " + tag + ": accepted=" + p.accepted + " FULL=" + p.full + " delivered=" + c.delivered + " mismatches=" + c.mismatches +
+        " prologue=" + p.pro + " windowBad=" + p.bad + " drains=" + c.drains + " naks=[" + p.naks + "] SAB offers=" + p.sabs);
+      if (!oracleOk(p.accepted, c.delivered, c.mismatches) || c.delivered !== N) {
+        throw fail(tag + ": oracle accepted=" + p.accepted + " delivered=" + c.delivered + " mismatches=" + c.mismatches + " (want " + N + ")");
+      }
+      if (p.bad !== 0) throw fail(tag + ": " + p.bad + " pushes broke FULL <=> CAP records un-acked");
+      if (!floorOk([c.drains], [p.accepted, p.full])) throw fail(tag + ": coverage floor drains=" + c.drains + " (>= 1000) FULL=" + p.full + " (>= 1)");
+      const why = nak6Why(p.naks, p.attached || c.attached);
+      if (why !== "") throw fail(tag + ": " + why);
+      if (p.mode !== "transfer" || c.mode !== "transfer") throw fail(tag + ": modes " + p.mode + " / " + c.mode + " != transfer");
+      if ((p.sabs > 0) !== (name === "auto-worker" && m2w)) throw fail(tag + ": " + p.sabs + " offers carried a SAB");
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// M8 c -- 21 producers on main, their consumers in one worker, each offer but
+// the twins' (and for some cases also a record or a reply) altered by the
+// case's port.
+// ---------------------------------------------------------------------------
+/** A fault on the offer: one header word set, or the buffer swapped for a copy of the header. */
+const word = (ix, v) => (m) => { Atomics.store(L.hdr(m.sab), ix, v(m)); return m.sab; };
+const swapTo = (Buf, extra) => (m) => {
+  const b = new Buf(m.sab.byteLength + extra);
+  L.hdr(b).set(L.hdr(m.sab));
+  return b;
+};
+const badCap = word(L.CAP, () => 2 * L8R.CAP);
+
+// One fault per why 1 to 5. SLOTS and SLOT_BYTES (also why 1) are not here: B3a A3.
+const FIELDS = [
+  { what: "byteLength", why: 1, offer: swapTo(SharedArrayBuffer, 128) },
+  { what: "CAP", why: 2, offer: badCap },
+  { what: "W", why: 3, offer: word(L.W, () => L8R.W + 1) },
+  { what: "TYPE", why: 4, offer: word(L.TYPE, () => L.typeCode("f64")) },
+  { what: "GEN", why: 5, offer: word(L.GEN, (m) => m.gen + 1) },
+];
+// `rec(i, m, kept)` returns the messages to send for fallback record i.
+const CASES = [
+  ...FIELDS.map((f, i) => ({ id: 20 + i, mode: "auto", kind: "refused", ...f })),
+  ...FIELDS.map((f, i) => ({ id: 25 + i, mode: "shared", kind: "refused", ...f })),
+  { id: 30, mode: "auto", kind: "twin", what: "held records", rec: (i, m, kept) => { kept.push(m); return []; } },
+  { id: 31, mode: "shared", kind: "twin", what: "untouched" },
+  { id: 32, mode: "auto", kind: "refused", what: "C8", why: 6, offer: swapTo(ArrayBuffer, 0) },
+  { id: 33, mode: "shared", kind: "refused", what: "C8", why: 6, offer: swapTo(ArrayBuffer, 0) },
+  { id: 34, mode: "auto", kind: "c8sab", what: "C8 control", offer: swapTo(SharedArrayBuffer, 0) },
+  { id: 35, mode: "auto", kind: "optimist", what: "C11", offer: badCap },
+  { id: 36, mode: "auto", kind: "model", what: "C11-nak", offer: badCap, lose: "lw:mb:nak" },
+  { id: 37, mode: "auto", kind: "model", what: "C11-ack", offer: badCap, lose: "lw:mb:ack" },
+  { id: 38, mode: "auto", kind: "credit", what: "C11-credit", offer: badCap },
+  { id: 39, mode: "auto", kind: "model", what: "C11-rec", offer: badCap, rec: (i, m) => (i === 5 ? [] : [m]) },
+  { id: 40, mode: "auto", kind: "model", what: "C11-swap", offer: badCap,
+    rec: (i, m, kept) => { if (i === 5) { kept.push(m); return []; } return i === 6 ? [m, kept.pop()] : [m]; } },
+];
+
+/**
+ * The transport one case's producer sees: the real one, for its id only, with
+ * the case's faults. Acks and naks wait in `held` until release(), so the first
+ * pushes are sent before the verdict. `acked` and `naks` are what the wire
+ * carried, also when the producer never gets it; nakIdx is the push count when
+ * the nak reached the producer, -1 if it never did.
+ */
+function casePort(t, c, codes) {
+  const fns = {}, held = [], kept = [];
+  let sent = null, released = false;
+  const take = (type, m) => {
+    const nak = type === "lw:mb:nak";
+    if (nak) port.naks.push(m.why); else port.acked = m.delivered;
+    if (c.lose === type || !fns[type]) return;
+    if (nak) port.nakIdx = codes.length;
+    fns[type](m);
+  };
+  const port = {
+    hello: false, held, sab: null, recs: 0, acked: 0, naks: [], nakIdx: -1, swapped: false,
+    on(type, fn) { fns[type] = fn; return () => { delete fns[type]; }; },
+    post(type, m) {
+      if (type === "lw:mb:sab") {
+        // Re-posted on hello: the same altered buffer again, in a fresh message
+        // (the producer keeps its own message object).
+        if (sent === null) { port.sab = m.sab; sent = c.offer ? c.offer(m) : m.sab; port.swapped = sent !== m.sab; }
+        t.post(type, { id: m.id, gen: m.gen, sab: sent });
+      } else {
+        for (const x of c.rec ? c.rec(port.recs, m, kept) : [m]) t.post(type, x);
+        port.recs++;
+      }
+    },
+    reply(type, m) { fns[type](m); },
+    release() { released = true; for (const [type, m] of held.splice(0)) take(type, m); },
+    sendKept() { for (const m of kept.splice(0)) t.post("lw:mb:rec", m); },
+  };
+  t.on("lw:mb:hello", (m) => { if (m.id === c.id) { port.hello = true; if (fns["lw:mb:hello"]) fns["lw:mb:hello"](m); } });
+  for (const type of ["lw:mb:ack", "lw:mb:nak"]) {
+    t.on(type, (m) => { if (m.id === c.id) { if (released) take(type, m); else held.push([type, m]); } });
+  }
+  return port;
+}
+
+/** The C11 producer: it offers a SAB, writes to it at once and never reads a reply. */
+function optimist(port, id) {
+  const { CAP, W, TYPE } = L8R, sab = new SharedArrayBuffer(L.stride(CAP, W, TYPE)), h = L.hdr(sab);
+  const pv = new Int32Array(sab, L.PAYLOAD, CAP * W);
+  for (const [ix, v] of [[L.GEN, 1], [L.CAP, CAP], [L.W, W], [L.TYPE, L.typeCode(TYPE)]]) Atomics.store(h, ix, v);
+  port.post("lw:mb:sab", { id, gen: 1, sab });
+  return {
+    push(src, off) {
+      const tail = Atomics.load(h, L.TAIL);
+      if (((tail - Atomics.load(h, L.HEAD)) | 0) === CAP) return mailbox.FULL;
+      for (let k = 0; k < W; k++) pv[L.elemOf(tail, CAP, W) + k] = src[off + k];
+      Atomics.store(h, L.TAIL, (tail + 1) | 0);
+      return mailbox.OK;
+    },
+    dispose() {},
+  };
+}
+
+function makeCase(run, c) {
+  const { CAP, W, TYPE } = L8R, codes = [], port = casePort(run.transport, c, codes);
+  run.ports.push(port);
+  const lane = c.kind === "optimist" ? optimist(port, c.id)
+    : mailbox(port, { capacity: CAP, words: W, type: TYPE }, { role: "producer", mode: c.mode, id: c.id });
+  run.lanes.push(lane);
+  return { c, port, lane, codes, inFlight: [], P: producerState(lane, SEED ^ SALT.L8R_KEY ^ c.id, W, TYPE), marks: 0, tally: null };
+}
+
+/** pushOne() for a lane that may also answer REJECTED. */
+function casePush(X) {
+  const { P, codes, inFlight, port } = X;
+  if (!P.staged) { P.gen.fill(P.stage); P.staged = true; }
+  inFlight.push(P.accepted - port.acked);
+  const r = P.lane.push(P.stage, 0);
+  codes.push(r);
+  if (r === mailbox.OK) { P.accepted++; P.staged = false; }
+  return r;
+}
+
+/** One drain in the worker. Its ack comes before its tally: a lost record is a wrong count, not a timeout. */
+async function mark(run, X) {
+  const n = ++X.marks;
+  run.transport.post("t:mark", { id: X.c.id, n });
+  await waitUntil(run, () => X.tally !== null && X.tally.n === n, "M8 case " + X.c.id + " mark " + n);
+  return X.tally.drained;
+}
+
+/** Plays one case; returns "" or the reason it left its script. */
+async function playCase(run, X) {
+  const { CAP, PRE, ROUNDS } = L8R, { c, port } = X, what = "M8 case " + c.id;
+  const fill = () => { for (let k = 0; k <= CAP && casePush(X) === mailbox.OK; k++); };
+  await waitUntil(run, () => port.hello && port.held.length > 0, what + " verdict");
+  if (c.kind === "optimist") {
+    for (let k = 0; k < 3 * CAP; k++) casePush(X);
+    port.release();
+    await mark(run, X);
+    return "";
+  }
+  for (let k = 0; k < PRE; k++) {
+    if (casePush(X) !== mailbox.OK) return "push " + k + " before the verdict returned " + CODE[X.codes[k]];
+  }
+  if (c.kind === "c8sab") { await mark(run, X); return ""; }   // the copy is not the producer's SAB: stop here
+  port.release();
+  if (c.kind === "refused" && c.mode === "shared") {
+    for (let k = 0; k < 4; k++) casePush(X);
+    await mark(run, X);
+    return "";
+  }
+  if (c.kind === "credit") {
+    fill();
+    port.reply("lw:mb:ack", { id: c.id, gen: 1, delivered: 1, attached: false });   // nothing was drained
+    casePush(X);
+    return "";
+  }
+  for (let r = 0; r < ROUNDS; r++) {
+    fill();
+    const n = await mark(run, X);
+    if (r === 0 && c.id === 30) {
+      // FBN says 3, none has arrived: the 8 SAB records must wait for them.
+      const tail = Atomics.load(L.hdr(port.sab), L.TAIL);
+      if (n !== 0 || tail !== CAP) return "drained " + n + " with the fallback records held, TAIL " + tail + " (want 0, " + CAP + ")";
+      port.sendKept();
+      const m = await mark(run, X);
+      if (m !== PRE + CAP) return "drained " + m + " after the held records arrived, not " + (PRE + CAP);
+    }
+  }
+  casePush(X);
+  await mark(run, X);
+  return "";
+}
+
+/**
+ * The refused handshake, by the producer's trace: the nak reached it; after it a
+ * "shared" lane only answers REJECTED, an "auto" lane never does and is FULL
+ * only while CAP records are un-acked; and nothing accepted was lost.
+ */
+function handshakeWhy({ mode, cap, codes, inFlight, nakIdx, delivered }) {
+  if (nakIdx < 0) return "no nak reached the producer";
+  if (nakIdx >= codes.length) return "no push after the nak";
+  for (let i = nakIdx; i < codes.length; i++) {
+    const rej = codes[i] === mailbox.REJECTED;
+    if (mode === "shared" ? !rej : rej || windowBad(codes[i], inFlight[i], cap)) {
+      return CODE[codes[i]] + " at push " + i + " with " + inFlight[i] + " of " + cap + " in flight";
+    }
+  }
+  const accepted = codes.filter((r) => r === mailbox.OK).length;
+  return accepted === delivered ? "" : "accepted " + accepted + " != delivered " + delivered;
+}
+
+/** C8: a buffer that is not a SharedArrayBuffer must be refused, why 6, whatever its header says. */
+function c8Why(mode, attached, naks) {
+  return mode === "transfer" && attached === false && naks.join() === "6" ? ""
+    : "consumer mode " + mode + ", attached " + attached + ", naks [" + naks.join() + "]";
+}
+
+const traceOf = (X) => ({ mode: X.c.mode, cap: L8R.CAP, codes: X.codes, inFlight: X.inFlight, nakIdx: X.port.nakIdx,
+  delivered: X.tally === null ? 0 : X.tally.delivered });
+/** accepted / FULL / REJECTED / delivered */
+const counts = (X) => [mailbox.OK, mailbox.FULL, mailbox.REJECTED].map((v) => X.codes.filter((r) => r === v).length)
+  .concat(traceOf(X).delivered).join("/");
+
+/** "" when a refused case or a twin did exactly what it must. */
+function caseWhy(X) {
+  const { c, port, P, lane, tally } = X, twin = c.kind === "twin";
+  const want = twin ? "28/3/0/28" : c.mode === "auto" ? "25/3/0/25" : "3/0/4/3";
+  if (port.naks.join() !== (twin ? "" : String(c.why))) return "naks [" + port.naks + "] != [" + (twin ? "" : c.why) + "]";
+  const why = twin ? "" : handshakeWhy(traceOf(X));
+  if (why !== "") return why;
+  if (!oracleOk(P.accepted, tally.delivered, tally.mismatches)) {
+    return "oracle accepted=" + P.accepted + " delivered=" + tally.delivered + " mismatches=" + tally.mismatches;
+  }
+  if (counts(X) !== want) return "OK/FULL/REJECTED/delivered " + counts(X) + " != " + want;
+  const ends = [lane.mode, lane.attached, tally.mode, tally.attached].join();
+  const wantEnds = twin ? "shared,true,shared,true" : (c.mode === "auto" ? "transfer" : "shared") + ",false,transfer,false";
+  if (ends !== wantEnds) return "producer / consumer mode, attached " + ends + " != " + wantEnds;
+  if (twin) {
+    const fbn = Atomics.load(L.hdr(port.sab), L.FBN);
+    return port.recs === L8R.PRE && fbn === L8R.PRE ? "" : "recs " + port.recs + " FBN " + fbn + " != " + L8R.PRE;
+  }
+  return c.why === 6 ? c8Why(tally.mode, tally.attached, port.naks) : "";
+}
+
+async function l8Refused() {
+  const bad = [];
+  await withRun("M8 cases", { mode: "run", lane: "L8R", cases: CASES.map(({ id, mode }) => ({ id, mode })) }, async (run) => {
+    // Same synchronous block as the spawn: a hello that finds no producer is lost.
+    const all = CASES.map((c) => makeCase(run, c)), by = (id) => all.find((X) => X.c.id === id);
+    run.transport.on("t:tally", (d) => { by(d.id).tally = d; });
+    for (const X of all) {
+      const { c } = X;
+      let why = await playCase(run, X);
+      if (why === "" && (c.kind === "refused" || c.kind === "twin")) why = caseWhy(X);
+      if (why !== "") bad.push("case " + c.id + " " + c.mode + " " + c.what + ": " + why);
+    }
+    log("    M8 cases (OK/FULL/REJECTED/delivered, naks): " + all.filter((X) => X.c.kind === "refused" || X.c.kind === "twin")
+      .map((X) => X.c.id + " " + X.c.what + " " + counts(X) + " [" + X.port.naks + "]").join(", "));
+    if (bad.length !== 0) return;   // the controls below reuse these traces
+
+    const control = (id, what, got, want) => {
+      const why = controlWhy(got, want);
+      log("    M8 control " + id + " " + what + ": " + got);
+      if (why !== "") bad.push("control " + id + " " + what + ": " + why);
+    };
+    const hs = (id, over) => handshakeWhy({ ...traceOf(by(id)), ...over });
+    const oracle = (id) => {
+      const { P, tally: y } = by(id);
+      return oracleOk(P.accepted, y.delivered, y.mismatches) ? "" : P.accepted + "/" + y.delivered + "/" + y.mismatches;
+    };
+    const clean = (id, what, got) => { if (got !== "") bad.push("control " + id + " " + what + ": " + got + ", must be clean"); };
+    const s34 = by(34);
+    clean(34, "C8 control swap", s34.port.swapped ? "" : "the offer still carried the producer's own SAB");
+    control(34, "C8 on a real SAB", c8Why(s34.tally.mode, s34.tally.attached, s34.port.naks), "consumer mode shared, attached true, naks []");
+    control(35, "C11", hs(35), "no nak reached the producer");
+    control(35, "C11 with the nak placed at push 8", hs(35, { nakIdx: 8 }), "accepted 8 != delivered 0");
+    clean(35, "C11 counts", counts(by(35)) === "8/16/0/0" ? "" : counts(by(35)));
+    control(36, "C11-nak", hs(36), "no nak reached the producer");
+    clean(36, "C11-nak oracle", oracle(36));
+    clean(36, "C11-nak on the wire", by(36).port.naks.join() === "2" ? "" : "naks [" + by(36).port.naks + "] != [2]");
+    control(37, "C11-ack", hs(37), "FULL at push 9 with 0 of 8 in flight");
+    control(38, "C11-credit", hs(38), "OK at push 9 with 8 of 8 in flight");
+    control(39, "C11-rec", hs(39), "accepted 23 != delivered 22");
+    // Two records swapped: only the mismatch leg of the oracle can see it.
+    control(40, "C11-swap", oracle(40), "25/25/2");
+    clean(40, "C11-swap handshake", hs(40));
+    // The same traces judged by the other rule.
+    control(25, "judged as auto", hs(25, { mode: "auto" }), "REJECTED at push 3 with 3 of 8 in flight");
+    control(20, "judged as shared", hs(20, { mode: "shared" }), "OK at push 3 with 3 of 8 in flight");
+    control(21, "judged by the nak-why-6 check", nak6Why(by(21).port.naks, by(21).lane.attached), "naks [2] != [6]");
+    control(30, "judged by the nak-why-6 check", nak6Why(by(30).port.naks, by(30).lane.attached), "the lane attached");
+  });
+  if (bad.length !== 0) throw fail("M8: " + bad.join("; "));
+}
+
+export async function m8Tier() {
+  if (!SAB_OK) throw fail("M8: no SharedArrayBuffer/Atomics (fail closed)");
+  const iso = () => Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated"), before = iso();
+  for (const r of L8_RUNS) await l8Run(r);
+  await l8Refused();
+  if (!isDeepStrictEqual(iso(), before)) throw fail("M8: crossOriginIsolated on main was not restored");
+}

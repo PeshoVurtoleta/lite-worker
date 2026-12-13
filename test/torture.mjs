@@ -1,6 +1,6 @@
 // test/torture.mjs -- node --expose-gc test/torture.mjs
 //
-// The lite-worker torture suite. Runs fifteen tiers in order; prints exactly
+// The lite-worker torture suite. Runs seventeen tiers in order; prints exactly
 // "ok" to stdout on success (exit 0) and a diagnostic + exit 1 on any failure.
 // Tier progress and the gate summary go to stderr so stdout stays clean.
 //
@@ -13,7 +13,10 @@
 // torture/parity-trace.mjs), then the mailbox tiers (decisions/0003, see
 // torture/mailbox.mjs): M1 (L1 uncontended, main + 1 real worker, 4 lanes),
 // M3 (mb-layout conformance + L3 Int32 wrap), M4 (L4 slow consumer, FULL
-// accounting, retention) and MC (the C3 / C4 SPLICE controls with their twins).
+// accounting, retention), M5 (L5: a producer thread that exits mid-record) and
+// M8 (L8: the fallback under load, offers refused by a real consumer thread, the
+// C8 / C11 controls) -- both in torture/mailbox-death.mjs -- and MC (the C3 / C3c
+// / C4 SPLICE controls with their twins).
 // No pending placeholders remain.
 //
 // Every gate ships a T9 control that MUST report failure; a gate that cannot
@@ -35,6 +38,7 @@ import {
 } from "./torture/harness.mjs";
 import { mpTier } from "./torture/parity-trace.mjs";
 import { m1Tier, m3Tier, m4Tier, mcTier } from "./torture/mailbox.mjs";
+import { m5Tier, m8Tier } from "./torture/mailbox-death.mjs";
 
 // harness.mjs shadows the global URL with a Blob-URL mock, so resolve the entry
 // path via import.meta.resolve rather than `new URL(...)`.
@@ -1025,6 +1029,8 @@ const TIERS = [
   { name: "M1", run: m1Tier },
   { name: "M3", run: m3Tier },
   { name: "M4", run: m4Tier },
+  { name: "M5", run: m5Tier },
+  { name: "M8", run: m8Tier },
   { name: "MC", run: mcTier },
 ];
 

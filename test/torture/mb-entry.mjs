@@ -1,20 +1,25 @@
 // test/torture/mb-entry.mjs -- the mailbox torture's worker entry AND the
 // record generator both sides share (decisions/0003 T-01, plan B2 D3/D4).
 //
-// Imported by mailbox.mjs on the main thread for its exports (the ctl word map,
-// the generator, the compare, the lane constants); run as a node:worker_threads
-// entry with workerData { mode: "run", lane: "L1" | "L3", seed, ctl } it drives
-// the worker side of L1 / L3 through the REAL `mailbox` export of Worker.js over
-// nodeThreadTransport(parentPort). Modes `inject` / `probe` arrive in B4.
+// Imported by mailbox.mjs and mailbox-death.mjs on the main thread for its
+// exports (the ctl word map, the generator, the compare, the lane constants);
+// run as a node:worker_threads entry with workerData { mode, lane, seed, ctl }
+// it drives the worker side of a lane through the REAL `mailbox` export of
+// Worker.js over nodeThreadTransport(parentPort):
+//   mode "run"     L1, L3; L8 (the fallback, l8Side on both threads); L8R (the
+//                  consumers of the refused-offer cases)
+//   mode "inject"  L5 (K pushes, a raw half-done write, then process.exit)
 //
 // Lockstep: `ctl` is a test-side Int32Array(CTL_WORDS) on its own SAB. The
-// worker blocks in Atomics.wait on M_STAGE; the main thread never blocks (it
-// polls W_STAGE with setImmediate). Both sides fail after 30 s with no progress:
-// that is a FAIL timeout, never a measurement.
+// worker blocks in Atomics.wait on M_STAGE (L8 polls and L8R only answers
+// messages: both need the event loop); the main thread never blocks (it polls
+// W_STAGE with setImmediate). Both sides fail after 30 s with no progress (L8R:
+// main alone): that is a FAIL timeout, never a measurement.
 
 import { parentPort, workerData } from "node:worker_threads";
 import { mailbox } from "../../Worker.js";
 import { xorshift32, nodeThreadTransport } from "./harness.mjs";
+import * as L from "./mb-layout.mjs";
 
 export const LIMIT_MS = 30000;
 
@@ -40,6 +45,8 @@ export const SALT = Object.freeze({
   L1_OP: 0x6d620101, L1_KEY: 0x6d620102,
   L3_KEY: 0x6d620302,
   L4_OP: 0x6d620401, L4_KEY: 0x6d620402,
+  L5_KEY: 0x6d620502,
+  L8_OP: 0x6d620801, L8_KEY: 0x6d620802, L8R_KEY: 0x6d620803,
 });
 
 // L1: 4 lanes, ids 1 / 2 main -> worker, 3 / 4 worker -> main.
@@ -50,6 +57,19 @@ export const L1 = Object.freeze({
 });
 // L3: worker producer id 5 started at HEAD = TAIL = 2^31 - 4, ROUNDS x (CAP + 1) pushes.
 export const L3 = Object.freeze({ ID: 5, CAP: 8, W: 2, TYPE: "i32", START: 0x7ffffffc, ROUNDS: 4 });
+// L5: worker producer id 6 pushes K records, half-writes one more and exits.
+export const L5 = Object.freeze({ ID: 6, CAP: 8, W: 4, TYPE: "i32", KS: Object.freeze([0, 1, 7]), WRAP_START: 0x7ffffffc, WRAP_K: 7 });
+/** Word i of the record the L5 worker writes by hand, past push(). */
+export const rawWord = (i) => 0x5a5a0000 + i;
+// L8: 4 lanes on the fallback. A drain takes at most CAP records, so N / CAP =
+// 1000 drains is the minimum whatever the interleaving.
+export const L8 = Object.freeze({
+  CAP: 16, W: 3, N: 16000,
+  M2W: Object.freeze([Object.freeze({ id: 11, type: "i32" }), Object.freeze({ id: 12, type: "f64" })]),
+  W2M: Object.freeze([Object.freeze({ id: 13, type: "i32" }), Object.freeze({ id: 14, type: "f64" })]),
+});
+// L8R: one producer on main per refused-offer case, PRE pushes before the verdict.
+export const L8R = Object.freeze({ CAP: 8, W: 3, TYPE: "i32", PRE: 3, ROUNDS: 3 });
 
 // Word 0 of every 97th record cycles a special. f64 compares with Object.is
 // (NaN by Number.isNaN only: payload bits may canonicalise). i32 lanes push
@@ -131,10 +151,133 @@ export function drainOne(C) {
   return n;
 }
 
-// ---------------------------------------------------------------------------
-// Worker side. Everything below runs only under workerData.mode === "run".
-// ---------------------------------------------------------------------------
 const immediate = () => new Promise((r) => setImmediate(r));
+
+/** Poll `pred` with the event loop running; `check` throws when the other side is gone. */
+export async function until(pred, what, check) {
+  const deadline = Date.now() + LIMIT_MS;
+  while (!pred()) {
+    if (check) check(what);
+    if (Date.now() > deadline) throw new Error(what + ": no progress for 30 s (FAIL timeout)");
+    await immediate();
+  }
+  if (check) check(what);
+}
+
+// ---------------------------------------------------------------------------
+// L8, the fallback under load: both threads run l8Side().
+// ---------------------------------------------------------------------------
+/**
+ * Run fn with crossOriginIsolated false on this thread. Node has no such global,
+ * and mailbox() reads it once, synchronously, so fn must be synchronous.
+ */
+export function withoutIsolation(fn) {
+  const k = "crossOriginIsolated", d = Object.getOwnPropertyDescriptor(globalThis, k);
+  Object.defineProperty(globalThis, k, { value: false, configurable: true, writable: true });
+  try { return fn(); } finally { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+}
+
+/** Window oracle of a fallback lane: FULL exactly when CAP records are un-acked. */
+export const windowBad = (code, inFlight, cap) => (code === mailbox.FULL) !== (inFlight === cap);
+
+/** "" when the producer got exactly one nak, why 6, and never attached. */
+export function nak6Why(naks, attached) {
+  return attached ? "the lane attached" : naks.join() === "6" ? "" : "naks [" + naks.join() + "] != [6]";
+}
+
+/**
+ * One side of L8. `prods` / `cons` are this side's lanes, `me` / `peer` the two
+ * stage words of ctl. Every lane goes into `lanes` for the caller to dispose.
+ * The tap reads the wire, not the lane: the offers sent, the naks, the last ack.
+ */
+export async function l8Side({ t, ctl, me, peer, prods, cons, lmode, iso, seed, lanes, check }) {
+  const { CAP, W, N } = L8;
+  const tx = prods.map(({ id, type }) => ({ id, type, P: null, acked: 0, attached: false, naks: [], sabs: 0, bad: 0, pro: "" }));
+  const of = (m) => tx.find((x) => x.id === m.id);
+  const post = t.post;
+  t.post = function (type, d, tr) {
+    if (type === "lw:mb:sab" && d.sab) of(d).sabs++;
+    post.call(t, type, d, tr);
+  };
+  try {
+    t.on("lw:mb:ack", (m) => { const x = of(m); if (x) { x.acked = m.delivered; if (m.attached) x.attached = true; } });
+    t.on("lw:mb:nak", (m) => { const x = of(m); if (x) x.naks.push(m.why); });
+    const make = (id, type, o) => {
+      const build = () => mailbox(t, { capacity: CAP, words: W, type }, { ...o, mode: lmode, id });
+      const lane = iso ? build() : withoutIsolation(build);
+      lanes.push(lane);
+      return lane;
+    };
+    const rx = cons.map(({ id, type }) => {
+      const C = consumerState(seed ^ SALT.L8_KEY ^ id, W, type);
+      C.lane = make(id, type, { role: "consumer", onRecord: C.onRecord });
+      return C;
+    });
+    for (const x of tx) x.P = producerState(make(x.id, x.type, { role: "producer" }), seed ^ SALT.L8_KEY ^ x.id, W, x.type);
+    const stage = (n) => { signal(ctl, me, n); return until(() => Atomics.load(ctl, peer) >= n, "L8 stage " + n, check); };
+    const push = (x) => {
+      const inFlight = x.P.accepted - x.acked, r = pushOne(x.P);
+      if (windowBad(r, inFlight, CAP)) x.bad++;
+      return r;
+    };
+
+    await until(() => tx.every((x) => x.naks.length > 0 || x.attached), "L8 verdicts", check);
+    for (const x of tx) {
+      const why = nak6Why(x.naks, x.attached);
+      if (why !== "") throw new Error("L8 lane " + x.id + " verdict: " + why);
+    }
+    await stage(1);
+    // Prologue: no side drains before both are done, so the window must shut at
+    // CAP and stay shut while the event loop runs.
+    for (const x of tx) {
+      for (let k = 0; k <= CAP; k++) push(x);
+      for (let k = 0; k < 3; k++) { await immediate(); push(x); }
+      x.pro = x.P.accepted + "+" + x.P.full;
+      if (x.pro !== CAP + "+4") throw new Error("L8 lane " + x.id + " prologue: OK+FULL " + x.pro + " != " + CAP + "+4");
+    }
+    await stage(2);
+
+    // Mixed phase: L1's op shape. Records and acks are messages, so every
+    // iteration yields.
+    const op = xorshift32(seed ^ SALT.L8_OP);
+    let progress = 0, lastProgress = 0, last = Date.now();
+    for (;;) {
+      let busy = false;
+      for (const x of tx) {
+        if (x.P.accepted >= N) continue;
+        busy = true;
+        const len = 1 + ((op() * CAP) | 0);
+        for (let k = 0; k < len && x.P.accepted < N && push(x) === mailbox.OK; k++) progress++;
+        // Stop here: an overfilled consumer fails closed, and that would only show
+        // as a timeout.
+        if (x.bad !== 0) throw new Error("L8 lane " + x.id + ": " + x.bad + " of " + x.P.pushes + " pushes broke FULL <=> CAP records un-acked");
+      }
+      for (const C of rx) {
+        if (C.delivered >= N) continue;
+        busy = true;
+        progress += drainOne(C);
+      }
+      if (!busy) break;
+      if (check) check("L8 mixed");
+      const now = Date.now();
+      if (progress !== lastProgress) { lastProgress = progress; last = now; }
+      else if (now - last > LIMIT_MS) throw new Error("L8 mixed: no progress for 30 s (FAIL timeout)");
+      await immediate();
+    }
+    return {
+      tx: tx.map(({ id, type, P, naks, sabs, bad, pro }) => ({ id, type, naks, sabs, bad, pro,
+        accepted: P.accepted, full: P.full, mode: P.lane.mode, attached: P.lane.attached })),
+      rx: rx.map((C) => ({ id: C.lane.id, delivered: C.delivered, mismatches: C.mismatches, drains: C.drains,
+        mode: C.lane.mode, attached: C.lane.attached })),
+    };
+  } finally {
+    t.post = post;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Worker side. Everything below runs only under a workerData.mode.
+// ---------------------------------------------------------------------------
 
 function waitWord(ctl, idx, atLeast, what) {
   const deadline = Date.now() + LIMIT_MS;
@@ -245,13 +388,64 @@ async function runL3(ctl, seed) {
   signal(ctl, CTL.W_STAGE, W_DONE);
 }
 
-if (workerData?.mode === "run") {
-  const { lane, seed, ctl } = workerData;
+/** L5: K real pushes, then one record written past push(), then a real exit. */
+async function runL5(ctl, seed, variant, k) {
+  if (variant !== "d1" && variant !== "d2" && variant !== "d3") throw new Error("mb-entry L5: unknown variant '" + variant + "'");
+  const { ID, CAP, W, TYPE } = L5;
+  const t = nodeThreadTransport(parentPort), post = t.post;
+  let sab = null;
+  t.post = (type, d, tr) => { if (type === "lw:mb:sab") sab = d.sab; post(type, d, tr); };
+  const P = producerState(mailbox(t, { capacity: CAP, words: W, type: TYPE }, { role: "producer", mode: "shared", id: ID }),
+    seed ^ SALT.L5_KEY, W, TYPE);
+  await until(() => P.lane.attached, "mb-entry L5 attach");
+  signal(ctl, CTL.W_STAGE, 1);
+  waitWord(ctl, CTL.M_STAGE, 1, "L5 positions");
+  for (let i = 0; i < k; i++) {
+    if (pushOne(P) !== mailbox.OK) throw new Error("mb-entry L5: push " + i + " of " + k + " not OK");
+  }
+  Atomics.store(ctl, CTL.ACCEPTED, P.accepted);
+  Atomics.store(ctl, CTL.FULL, P.full);
+  // push() up to the point of death: d1 half the words, d2 all of them, d3 the
+  // TAIL store too.
+  const h = L.hdr(sab), pos = Atomics.load(h, L.TAIL), e = L.elemOf(pos, CAP, W);
+  const pv = new Int32Array(sab, L.PAYLOAD, CAP * W);
+  for (let i = 0; i < (variant === "d1" ? W / 2 : W); i++) pv[e + i] = rawWord(i);
+  if (variant === "d3") Atomics.store(h, L.TAIL, (pos + 1) | 0);
+  signal(ctl, CTL.W_STAGE, W_DONE);
+  process.exit(0);
+}
+
+async function runL8(ctl, seed, lmode, iso) {
+  const t = nodeThreadTransport(parentPort);
+  const rows = await l8Side({ t, ctl, me: CTL.W_STAGE, peer: CTL.M_STAGE, prods: L8.W2M, cons: L8.M2W, lmode, iso, seed, lanes: [] });
+  t.post("t:rows", rows);
+}
+
+/** L8R: one consumer per case. Each t:mark drains its lane once and is answered by one t:tally. */
+function runL8R(seed, cases) {
+  const { CAP, W, TYPE } = L8R;
+  const t = nodeThreadTransport(parentPort), byId = new Map();
+  for (const { id, mode } of cases) {
+    const C = consumerState(seed ^ SALT.L8R_KEY ^ id, W, TYPE);
+    C.lane = mailbox(t, { capacity: CAP, words: W, type: TYPE }, { role: "consumer", mode, id, onRecord: C.onRecord });
+    byId.set(id, C);
+  }
+  t.on("t:mark", ({ id, n }) => {
+    const C = byId.get(id), drained = drainOne(C);
+    t.post("t:tally", { id, n, drained, delivered: C.delivered, mismatches: C.mismatches, mode: C.lane.mode, attached: C.lane.attached });
+  });
+}
+
+if (workerData?.mode === "run" || workerData?.mode === "inject") {
+  const { mode, lane, seed, ctl } = workerData;
   const i32 = new Int32Array(ctl);
   try {
-    if (lane === "L1") await runL1(i32, seed | 0);
-    else if (lane === "L3") await runL3(i32, seed | 0);
-    else throw new Error("mb-entry: unknown lane '" + lane + "' (known: L1, L3)");
+    if (mode === "inject" && lane === "L5") await runL5(i32, seed | 0, workerData.variant, workerData.k);
+    else if (mode === "run" && lane === "L1") await runL1(i32, seed | 0);
+    else if (mode === "run" && lane === "L3") await runL3(i32, seed | 0);
+    else if (mode === "run" && lane === "L8") await runL8(i32, seed | 0, workerData.lmode, workerData.iso);
+    else if (mode === "run" && lane === "L8R") runL8R(seed | 0, workerData.cases);
+    else throw new Error("mb-entry: unknown lane '" + lane + "' in mode '" + mode + "' (known: run L1, L3, L8, L8R; inject L5)");
   } catch (e) {
     // Surface as the worker's 'error' event on the main thread (a FAIL there).
     process.nextTick(() => { throw e; });
