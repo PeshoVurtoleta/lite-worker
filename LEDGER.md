@@ -6,8 +6,8 @@ clears **every** gate the entry names.*
 
 Scope: `@zakkster/lite-worker` (frameChannel, post / call / on, and the unreleased `mailbox()`
 lane of track M), state at ba40d8d (2026-12-13);
-A11, B5, C4, D7 and F4 come from wave 2 (B3b-1). B3b (retire hook, seal, bye), B5 (slab, waitAsync)
-and M5 (MPMC) are designs, not code.
+A11, B5, C4, D7 and F4 come from wave 2 (B3b-1, af7b911), A12 to A15, C5, D8 and F5 from wave 3.
+The `bye` half of B3b, B5 (slab, waitAsync) and M5 (MPMC) are designs, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -36,6 +36,8 @@ RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section
   the entry says "no provenance in the source". "By reading" means nothing was run.
 - Unless an entry says otherwise the host is one Apple M4 Pro with Node v26.8.2. No mailbox number
   here covers a browser, Node 22 / 24, or another CPU. Timings are REPORTED: they gate nothing.
+  Correctness only: the three test files passed at ba40d8d on Linux arm64 with Node v22.23.5 and
+  v24.23.0 (140 of 140 on each, two runs each, 2026-12-13).
 
 ## How to add an entry
 
@@ -93,6 +95,8 @@ HEAD is stored after each record, so ring places open before the bits are freed,
 to 1.06 atomic updates per message, not the claimed 1 per 30.2 (2026-12-13, PRELIMINARY).
 **Verdict.** (a) REFUSED (M-D5c). (b) DO NOT. The faster layouts themselves are not refused:
 they need M-06 (and for the split, M-D5b and D3) reopened before B5a.
+**Update 2026-12-13 (Q-S1 ruled).** An SPSC lane needs no bitmap: slot = record position, so
+`SLOTS = CAP` is enough when FULL is checked first and the slot is free before the HEAD store.
 **Source.** `decisions/0002` M-05, M-06; `AV/resources/RESULT.md` R-10, R-12, R-13;
 `AV/laneb/RESULT.md` L-25, L-26, "Where the slab gain comes from".
 **Reopen only if:** (a) a lane's slab can be retired alone and a late write cannot reach another
@@ -130,19 +134,24 @@ was wrong too: 205 tickets, not 256 (CAP 1024, 32 B, stride 5).
 **Reopen only if:** (a) the waited word is written after the publish and 0 waiters strand;
 (b) the map is one-to-one over each lap and a probe at CAP >= 64 beats plain padding.
 
-### A5. Two push() bodies, one for i32 and one for f64
+### A5. Two push() bodies, or a plain type branch, for i32 and f64
 
 **Tried.** Both lane types share push()'s type feedback, so an f64 lane in the same isolate
-deoptimizes the i32 lane ("wrong map"). The obvious cure is a second body.
-**Evidence.** 2026-12-13, host QUIET, K = 7, fresh process per sample, push + drain on ONE thread.
-Two bodies against today's: 1.008 [0.953..1.084] and 0.987 [0.941..1.026], a tie, and slower than
-one type branch in all 4 shared cells. One branch: mixed isolate 0.76-0.93 of today's time,
-i32-only 0.99-1.02. Two bodies also double each splice anchor (0003 D1).
-**Verdict.** Two bodies REFUSED. The single branch is recommended but NOT adopted: it was never run
-across two threads (`.handoff/lanes-w2/LANES.md`, lane B item 4).
-**Source.** `AV/laneb/RESULT.md` L-13 to L-23 and Q-P1; `AV/laneb/raw/p4-poly.txt`.
-**Reopen only if:** two bodies beat one branch across two threads, A/A inside its spread and the
-slow control caught, with every anchor still occurring once.
+deoptimizes the i32 lane ("wrong map"). Tried: (a) a second body, (b) one branch on the type, (c) a
+branch only for f64 lanes of at most 8 words, its flag fixed at creation.
+**Evidence.** One thread, 2026-12-13, host QUIET, K = 7: two bodies tie with today (1.008, 0.987)
+and are slower than one branch in all 4 shared cells; they also double each splice anchor (0003 D1).
+Two threads, host QUIET, K = 9, two runs, A/A and slow control in the run, f64 lane beside an i32
+lane, time / today: (b) 0.80 / 0.77 at 4 words, 1.06 / 1.08 at 16, 0.95 / 0.93 at 32; (c) 0.81 /
+0.78 at 4, 1.00 / 1.01 at 16. The i32 lane at 8 words: 0.67 / 0.66 (b), 0.66 / 0.69 (c). An isolate
+with one lane type gains nothing up to 16 words. Both add 53 bytes to push() (251 -> 304).
+**Verdict.** (a) and (b) REFUSED. (c) RULED IN for after B5b (2026-12-13), only if it still inlines
+and shows no loss on x86. Lane B had measured (b) at 4 and 16 words only, the best and the worst
+width: sweep the widths before ruling.
+**Source.** `AV/laneb/RESULT.md` L-13 to L-23; `.handoff/research/b5/raw/p1-time.txt` and
+`raw/run1/`; `.handoff/research/b5-hybrid/RESULT.md`.
+**Reopen only if:** (a) or (b) beats (c) across two threads at every width from 2 to 32, A/A inside
+its spread and the slow control caught, with every anchor still occurring once.
 
 ### A6. Half measures on the shared HEAD line (false sharing, 128-byte lines)
 
@@ -225,6 +234,50 @@ sleeps, one run.
 **Source.** `.handoff/lanes-w2/E/f3-wake-model.mjs`, `f3-thread.mjs`, `evidence/f3.log`.
 **Reopen only if:** the emptiness test reads TAIL after the publish and the same model gives 0
 stuck.
+
+### A12. Slab: claim the slot, then copy
+
+**Tried.** M-06's order: claim a bitmap bit, copy the payload, publish.
+**Evidence.** One M4 Pro, Node v26.8.2, 2026-12-13. One thread, 4 slots, a source whose read throws:
+after 4 throws every later push returned SLAB_EXHAUSTED for good. Copy first, then claim, then
+publish: 0,0,0,0,1 after 6 throws. Claiming after the publish is wrong too: the consumer frees first
+and the bit stays set (control orLate failed 5 of 5 on two threads).
+**Verdict.** DO NOT AS WRITTEN. Copy, claim, publish.
+**Source.** `.handoff/research/b5/raw/s1.txt`, `raw/s2.txt`.
+**Reopen only if:** a claim-first order gives the slot back on every failed exit, shown by the same
+throw test.
+
+### A13. Wait: deliver inside the message listener
+
+**Tried.** A watched lane on the fallback called drain() from its `lw:mb:rec` listener.
+**Evidence.** One M4 Pro, Node v26.8.2, 2026-12-13. On a synchronous transport the ack arrives
+before push() has spent its credit, so it credits nothing: 64 of 200 records, then FULL. From a
+microtask: 200 of 200.
+**Verdict.** DO NOT. Deliver from a microtask.
+**Source.** `.handoff/research/b5/raw/w1-run2.txt`, control syncRec.
+**Reopen only if:** slow() spends the credit before post() and still gives it back when post()
+throws.
+
+### A14. Wait: loop in place when TAIL moved while arming
+
+**Tried.** Drain, arm, see a new TAIL, drain again, all in one turn.
+**Evidence.** One M4 Pro, Node v26.8.2, 2026-12-13. Flat-out producer, 1 s, two runs: longest gap on
+main 77.3 / 43.2 ms and 178 / 221 timer runs, against 1.4 / 1.1 ms and 999 timer runs for a wait on
+the current TAIL that notifies itself.
+**Verdict.** REFUSED: it blocks the thread the library exists to keep free.
+**Source.** `.handoff/research/b5/raw/w1-run2.txt`, `raw/w1.txt`.
+**Reopen only if:** the loop has a bound per turn and the same probe shows every timer run.
+
+### A15. Wait: stop watching as soon as STATE reads 1
+
+**Tried.** The first watch() prototype stopped after one drain once the producer had retired.
+**Evidence.** One M4 Pro, Node v26.8.2, 2026-12-13. Producer disposes with `lw:mb:rec` messages in
+flight, main busy in short slices, 40 lanes per cell: 30 and 40 of 40 lanes were left with records;
+0 of 40 with the rule below. The first suite had an idle main and missed it.
+**Verdict.** DO NOT. Teardown stores FBN before STATE 1; the consumer stops only when fbHead has
+reached FBN.
+**Source.** `.handoff/research/b5/raw/w1b.txt`, `review1/r4.out`.
+**Reopen only if:** another signal tells the consumer how many fallback records are still coming.
 
 ---
 
@@ -333,8 +386,9 @@ What keeps these tiers honest: each anchor must occur exactly once, else MC says
 unmutated twin (9 accepted / 0 delivered against 32 / 32); M4's pinned lane must stay tracked
 (size 1) or the retention gate "cannot fail". If `setPositions` also wrote word 34, C3c would pass
 and MC would report it decorative, so it must not.
-**Verdict.** FIXED in a3e6a3c (M1) and ba40d8d (M3, C3c). Left: FBN -> 35 still survives, and no
-in-suite control covers oracleOk's `mismatches === 0` leg.
+**Verdict.** FIXED in a3e6a3c (M1) and ba40d8d (M3, C3c). Two
+later gaps are closed by tier M8 (2026-12-13): FBN -> 35 (cases 30, 31) and oracleOk's
+`mismatches === 0` leg (control 40: 25 accepted, 25 delivered, 2 swapped).
 **Source.** Commits a3e6a3c, ba40d8d; `.handoff/HISTORY.md` "M3 B2 burst"; `.handoff/NEXT.md`;
 `.handoff/b3l/b2/run1/mutants.log`.
 **Reopen only if:** an anchor's text changes: re-record it in `decisions/0003` and in
@@ -363,6 +417,17 @@ reported fail 0.
 **Source.** `.handoff/lanes-w2/A/h/run-final-b3b0.log`;
 `.handoff/lanes-w2/A/evidence/r1-revert-b3b0.log`.
 **Reopen only if:** never use `todo` for a gate; a revert check reads the `fail` count.
+
+### C5. A fuzz that spends its one throw on the outer post()
+
+**Found.** 2026-12-13, review 1 of PR-1. The re-entrant fuzz armed one throwing post() per step, so
+the throw always hit the outer call and never the nested one.
+**Evidence.** It read 0 bad of 40,000 seeds while an answer lost in a nested post() left a producer
+at FULL forever. The reviewer's fuzz, with throwing posts, found 12 and 8 bad seeds.
+**Verdict.** Arm throws per post site and per depth, and show a mutant of each site being caught.
+**Source.** `.handoff/lanes-w3/A/rvw1/probe.mjs` D1, `rvw1/fuzz.mjs`;
+`.handoff/lanes-w3/A/NEXT-A.md`.
+**Reopen only if:** never read "0 bad" from a fuzz that has no mutant per throw site.
 
 ---
 
@@ -446,8 +511,10 @@ was never re-run without its timeout.
 (the test's own transports) from scattered cycles, never a producer or consumer. Run one at a
 time: 30 of 30 pass. One more `await settle()`: 0 of 200. Yield first: 1 of 200.
 **Verdict.** Symptom confirmed; the audit's cause is refuted, and the errored-worker cause does not
-fit the 15 clean failures. True cause unknown. OPEN as F-08: at ba40d8d the check still settles
-twice. Use the extra settle; combining both fixes is untested.
+fit the 15 clean failures. True cause unknown.
+**Update 2026-12-13.** Fixed by count in the B4 torture unit: three settles, in the lane and in its
+pinned control. 20 processes in parallel, builds interleaved: two settles failed 24 of 200, three
+0 of 200, which only says the rate is below about 1.5 percent.
 **Source.** `AV/VERDICTS.md` F-08; `AV/findings/batch2.out`, `flake2-*.txt`;
 `.handoff/HISTORY.md` "M3 B2 burst" (the older, narrower claim: cycles 502-503, clean order 0 of
 25); `.handoff/lanes-w2/LANES.md` lane C.
@@ -467,6 +534,16 @@ hang (host QUIET).
 file as stdin (spawnText). The mechanism inside node was not found.
 **Source.** `.handoff/lanes-w2/A/evidence/pipe/`; `.handoff/lanes-w2/A/h/run-*.log`.
 **Reopen only if:** a child hangs with file stdin.
+
+### D8. A window check that only counts turns a bug into a timeout
+
+**Trap.** The first M8 tier counted broken windows and read the count at the end.
+**Evidence.** 2026-12-13, engine mutant `credit = cap`: the lane stopped making progress, so the
+tier failed only at its 30 s limit, with a message about progress. Throwing at the end of the first
+broken burst fails in 33 ms and names the broken rule.
+**Verdict.** A per-operation rule is checked per operation and is fatal within the same burst.
+**Source.** `.handoff/lanes-w3/C/evidence/coder-mutants.log`, `window-count-only.log`.
+**Reopen only if:** a tier needs the count of all breaks, not the first.
 
 ---
 
@@ -527,10 +604,10 @@ cleaning up in catch / finally, NOT by posting first (A8). Show it on a real wor
 | Finding | State at ba40d8d | Evidence | Full entry |
 |---|---|---|---|
 | F-04 gate red, no mailbox lane, no tsc | OPEN, budget is the maintainer's | run | C3 |
-| F-05 i32 / f64 lanes share feedback | OPEN, one branch proposed | run, one thread | A5 |
+| F-05 i32 / f64 lanes share feedback | PLANNED after B5b, conditional | run, two threads | A5 |
 | F-06 drain() check can be one compare | OPEN, optional | below | - |
 | F-07 gate blind to transient allocation | OPEN, lane planned | run | D1 |
-| F-08 M4 flake | OPEN, extra settle() planned | run | D6 |
+| F-08 M4 flake | FIXED by count, cause unknown | run | D6 |
 | F-09 frameChannel: two small holes | OPEN, low priority | below | - |
 
 - F-06: the shorter check is equivalent (7,140 cases, 0 mismatches; 123 / 123) and saves 7 bytes,
@@ -554,7 +631,23 @@ transfer and in shared mode; with no earlier producer 12 of 12 arrive. Lane A, w
 producer retired before its offer was read: with 2 records still in the ring the consumer fails
 closed and 4 accepted SAB records are lost.
 **State.** OPEN, not caused by B3b-1. RULED by the maintainer: fix before B3b-2 (unit PR-1). Laws 1
-and 3.
+and 3. PR-1 was built and stopped at review 1 (2026-12-13, parked as w3-PR1): every push of the main
+probe arrives, but a replacement producer stays at FULL forever when one handshake message is lost
+because its post() threw; 626e4413 recovers there. Ruled: repair both such cases.
 **Source.** `.handoff/lanes-w2/main-gate/replace.mjs`, `replace.out`;
 `.handoff/lanes-w2/A/rvw2/claims.log` run 2.
 **Reopen only if:** fixed without a gate for each leg above.
+
+### F5. FBN is stored one short when a post() delivers the attaching ack
+
+**Found.** 2026-12-13, review 1 of PR-1; older than PR-1. The producer posts a fallback record first
+and counts it after. If that post() delivers the waiting attaching ack before it returns, FBN is
+stored without the record in flight.
+**Evidence.** Main run on 626e4413 and on the parked PR-1 build alike, CAP 4, "auto", no
+replacement: pushes 0,0,0,0,0 then 4; the consumer got record 1, accepted records 2 to 5 are lost,
+the consumer detached.
+**State.** OPEN, RULED into the fix unit (2026-12-13). Law 1. It needs a transport whose post()
+delivers incoming messages before it returns; a real postMessage does not.
+**Source.** `.handoff/lanes-w3/A/rvw1/probe2.mjs`; `.handoff/lanes-w3/main-gate/gate.out`.
+**Reopen only if:** fixed without a gate for this schedule and one for a throwing post(), which must
+still accept nothing.
