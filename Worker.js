@@ -448,8 +448,8 @@ function makeFrameChannel(transport, layout, options) {
 //   consumer line   [0] HEAD     next position to read (consumer-only writes)
 //   producer line  [32] TAIL     next position to write; the store publishes
 //                  [33] FBN      fallback records the producer sent before
-//                                the switch: 0 at construction, stored at
-//                                its attached ack, before the first TAIL store
+//                                the switch (below): 0 at construction, stored
+//                                once at the switch, before the first TAIL store
 //                  [34] HEADC    the producer's copy of HEAD: re-read from
 //                                word 0 only when the copy shows no free slot,
 //                                stored only when there is room
@@ -545,15 +545,19 @@ function makeFrameChannel(transport, layout, options) {
 // has no gen, and a later producer may share its consumer with an earlier one
 // whose records still fill the fallback ring: its window opens only on its own
 // answer, an ack or a nak with its gen (why 7 opens nothing). Each lw:mb:rec
-// spends one, each ack returns the difference between its `delivered` and the
-// last count the producer accepted (a wrapping Int32 subtraction); a
+// spends one before its post(), since the ack for it can come back inside that
+// post(); a post() that throws gives it back. Each ack returns the difference
+// between its `delivered` and the last count the producer accepted (a wrapping
+// Int32 subtraction); a
 // `delivered` that is not an Int32, or a difference outside [0, CAP - window],
 // credits nothing and its `attached` is ignored, but the ack still opens the
 // window; a count the producer already accepted adds 0 when re-posted (an ack
 // whose post() threw before sending is credited in full by its re-post). push()
 // returns FULL at window 0, so the consumer's CAP-record fallback ring cannot
-// overflow. Before the verdict, and on a "transfer" lane, every push() takes
-// the fallback.
+// overflow. Before the switch, and on a "transfer" lane, every push() takes
+// the fallback. The count rests on the post() of a lw:mb:rec throwing only when
+// it did not send: after one that sends and then throws, accepted records can be
+// lost (decisions/0002, Amendment F5 / F8).
 // Verdict (consumer, latched once per generation: a copy of an offer it has
 // answered, or of one that waits, and any offer of a lower generation are
 // ignored): an offer this end cannot read as a SAB (mode "transfer", no SAB /
@@ -561,8 +565,11 @@ function makeFrameChannel(transport, layout, options) {
 // 0 -> no answer; one whose byteLength, SLOTS, SLOT_BYTES (why 1), CAP (2), W
 // (3) or TYPE (4) do not match its own layout, or whose GEN is not msg.gen (5)
 // -> nak with that why (fail closed); else it attaches and acks.
-// Switch: the producer's attached ack stores FBN (the records it sent on the
-// fallback) and then pushes to the SAB. The consumer's drain() delivers the
+// Switch: on its attached ack the producer stores FBN (the records it sent on the
+// fallback), and from then on it pushes to the SAB. An attached ack that comes
+// inside the post() of a lw:mb:rec waits until the outermost such post() has
+// ended: until then push() stays on the fallback and a post() that throws still
+// takes its record out of the count. The consumer's drain() delivers the
 // fallback ring first and reads the SAB only once it has delivered exactly FBN
 // fallback records (more -> fail closed). After terminate() on its handle no
 // missing one can arrive: with fewer than FBN received, the SAB records behind
@@ -730,7 +737,7 @@ function makeMailbox(transport, layout, options) {
   }
 
   if (role === "producer") {
-    // gate: 0 SAB, -1 fallback (pre-verdict, or "transfer"), 4 RETIRED,
+    // gate: 0 SAB, -1 fallback (before the switch, or "transfer"), 4 RETIRED,
     // 5 REJECTED (a "shared" lane the consumer naked).
     var gate = -1;
     var open = false, credit = 0, fbn = 0, last = 0;
@@ -772,8 +779,19 @@ function makeMailbox(transport, layout, options) {
       owed = false;
       try { transport.post("lw:mb:sab", meta); } catch (e) { owed = true; throw e; }
     };
+    var fly = 0, att = false;   // rec post()s running; an attaching ack came inside one
+    // The switch, once per lane: at the attaching ack, or when the outermost rec
+    // post() it came inside ends. fbn is final from here on.
+    var attach = function () {
+      att = false;
+      Atomics.store(i32, 33, fbn);    // FBN before the first TAIL store
+      gate = 0;
+      if (mode === "auto") mode = "shared";
+    };
     // Cold path of push: gate !== 0. Fallback: one lw:mb:rec per accepted
-    // record (a fresh typed array of W elements), credit-bounded: FULL at 0.
+    // record (a fresh typed array of W elements), credit-bounded: FULL at 0. Once
+    // the window is open, credit is always cap - (fbn - last). The copy and post()
+    // can both run foreign code that pushes, attaches or ends this lane.
     var slow = function (src, off) {
       if (gate !== -1) return gate;
       // With the window never opened, a lost repeat of the offer goes out first; a
@@ -783,9 +801,22 @@ function makeMailbox(transport, layout, options) {
       if (credit === 0) { if (owed && !open) offer(); return 1; }
       var v = tcode === 1 ? new Float64Array(w) : new Int32Array(w);
       for (var k = 0; k < w; k++) v[k] = src[off + k];
-      transport.post("lw:mb:rec", { id: id, gen: gen, v: v });
-      credit--;                   // after post() returned: a throw accepts nothing
-      fbn = (fbn + 1) | 0;
+      // Reading src ran code that attached or ended the lane, or took the last
+      // credit: this record is not sent. After an attach that is a FULL with room in
+      // the SAB; it loses nothing, and going on there would read src twice.
+      if (gate !== -1 || credit === 0) return gate > 0 ? gate : 1;
+      // Counted before post(): the ack for this record can come back inside it.
+      credit--; fbn = (fbn + 1) | 0; fly++;
+      try {
+        transport.post("lw:mb:rec", { id: id, gen: gen, v: v });
+      } catch (e) {
+        // A throw accepts nothing: undo the count. fbn === last: the consumer has
+        // already counted this record, so it did go out. A post() that sends and
+        // then throws without that ack is out of contract: the undo is then wrong,
+        // and accepted records can be lost.
+        if (fbn !== last) { credit++; fbn = (fbn - 1) | 0; }
+        throw e;
+      } finally { if (--fly === 0 && att && gate === -1) attach(); }
       return 0;
     };
     // Retire the lane: close the gate, mark STATE retired and release the SAB
@@ -832,12 +863,7 @@ function makeMailbox(transport, layout, options) {
         var d = (h - last) | 0;
         if (d < 0 || d > cap - credit) return;
         credit += d; last = h;
-        if (m.attached === true && !vd && i32 !== null) {
-          vd = true;
-          Atomics.store(i32, 33, fbn);    // FBN before the first TAIL store
-          gate = 0;
-          if (mode === "auto") mode = "shared";
-        }
+        if (m.attached === true && !vd && i32 !== null) { vd = true; if (fly === 0) attach(); else att = true; }
       });
       offNak = onOff("lw:mb:nak", function (m) {
         if (gate > 0 || !m || m.id !== id || m.gen !== gen) return;
@@ -886,8 +912,8 @@ function makeMailbox(transport, layout, options) {
       // FULL. Around the switch both can happen: at most 2 x CAP records in
       // all. HEAD is cached in word 34, in the SAB; neither HEAD nor TAIL is
       // ever kept in a JS field. ARMED is loaded after the TAIL store, never
-      // reused from before it (a lost wake otherwise). Pre-verdict and
-      // "transfer" lanes take slow(). There a push() that finds the window still
+      // reused from before it (a lost wake otherwise). Before the switch, and on
+      // a "transfer" lane, it takes slow(). There a push() that finds the window still
       // closed may repeat an offer whose post() threw. It accepts nothing: it
       // returns FULL, or throws if that post() throws again.
       push: function (src, off) {
@@ -1670,8 +1696,11 @@ export function frameChannel(transport, layout, options) {
  * reserved for the slab and never returned in this release. push() never
  * drops silently and never throws on a valid typed array, except that a
  * transport post() throwing on the fallback propagates (that record is not
- * accepted: no credit spent); before the consumer has answered, that post() can
- * also be a repeat of the offer. OK means accepted, not delivered: once the
+ * accepted, and its credit is given back); before the consumer has answered, that
+ * post() can also be a repeat of the offer. The post() of a fallback record must
+ * throw only if it did not send: after one that sends and then throws, accepted
+ * records can be lost (no fixed bound; one such throw cost up to 2 x `capacity` + 1
+ * in a run). OK means accepted, not delivered: once the
  * consumer has ended, push() still returns OK while the SAB ring has a free slot
  * or the fallback has credit (at most `capacity` records on each path, so 2 x
  * `capacity` when it ended during the switch). After that the ring returns
@@ -1716,12 +1745,13 @@ export function frameChannel(transport, layout, options) {
  * Call dispose() to release the buffers.
  *
  * `mode` getter: the configured mode, except that an "auto" lane reports
- * "shared" once attached (producer: after the consumer's attached ack) and
+ * "shared" once attached (producer: once the consumer's attached ack has taken
+ * effect, so not yet inside a fallback post() that delivers that ack) and
  * "transfer" after a nak; a consumer reports "transfer" after it refused an
  * offer, in every configured mode, and keeps delivering the fallback. With a new
  * producer both getters of the consumer follow that one's offer.
- * `attached` getter: producer -- the consumer acked the SAB and push() writes
- * it (false again after dispose() or terminate(), or once push() returned
+ * `attached` getter: producer -- that ack has taken effect and push() writes the
+ * SAB (false again after dispose() or terminate(), or once push() returned
  * RETIRED); consumer -- it holds the SAB views (false before its answer, on
  * the fallback, after dispose() or a fail-closed stop). terminate() leaves a
  * consumer's `attached` as it was; it turns false if a later drain() has to

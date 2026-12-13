@@ -9,11 +9,12 @@
 //       publishes early, because the worker does the last write itself; the unit
 //       test "push order: copy before TAIL store" covers that.
 //   M8  L8: the fallback under load, 3 runs x 4 lanes, with the window oracle on
-//       every push; then 21 lanes whose consumers run in a real worker, 19 of
+//       every push; then 23 lanes whose consumers run in a real worker, 21 of
 //       their offers altered on the wire: refused (one fault per why 1 to 5;
 //       SLOTS and SLOT_BYTES share why 1 with byteLength and are left to B3a
 //       A3), attached (the twins, untouched), C8 (a plain ArrayBuffer), and the
-//       C11 must-fail models.
+//       C11 must-fail models, and a gen that is no gen (0 and -1, in the SAB
+//       word and in msg.gen: nak why 5 on the wire, neither end attached).
 //
 // The unit tests hold the same rules on one thread and are not repeated here:
 // B3a A1 (window), A2 (FBN), A3 (why order, STATE 1, latch), A4 (REJECTED, never
@@ -232,7 +233,7 @@ async function l8Run({ name, lmode, main, worker }) {
 }
 
 // ---------------------------------------------------------------------------
-// M8 c -- 21 producers on main, their consumers in one worker, each offer but
+// M8 c -- 23 producers on main, their consumers in one worker, each offer but
 // the twins' (and for some cases also a record or a reply) altered by the
 // case's port.
 // ---------------------------------------------------------------------------
@@ -244,6 +245,9 @@ const swapTo = (Buf, extra) => (m) => {
   return b;
 };
 const badCap = word(L.CAP, () => 2 * L8R.CAP);
+// GEN 0 and -1 are not generations at all: the consumer naks why 5 and changes nothing. The SAB word and msg.gen agree, so only the
+// gen check itself can refuse them. The nak carries that gen, so the producer ignores it: neither end attaches.
+const genAt = (g) => word(L.GEN, () => g);
 
 // One fault per why 1 to 5. SLOTS and SLOT_BYTES (also why 1) are not here: B3a A3.
 const FIELDS = [
@@ -269,6 +273,8 @@ const CASES = [
   { id: 39, mode: "auto", kind: "model", what: "C11-rec", offer: badCap, rec: (i, m) => (i === 5 ? [] : [m]) },
   { id: 40, mode: "auto", kind: "model", what: "C11-swap", offer: badCap,
     rec: (i, m, kept) => { if (i === 5) { kept.push(m); return []; } return i === 6 ? [m, kept.pop()] : [m]; } },
+  { id: 41, mode: "auto", kind: "gen", what: "GEN 0", gen: 0, offer: genAt(0) },
+  { id: 42, mode: "auto", kind: "gen", what: "GEN -1", gen: -1, offer: genAt(-1) },
 ];
 
 /**
@@ -296,7 +302,7 @@ function casePort(t, c, codes) {
         // Re-posted on hello: the same altered buffer again, in a fresh message
         // (the producer keeps its own message object).
         if (sent === null) { port.sab = m.sab; sent = c.offer ? c.offer(m) : m.sab; port.swapped = sent !== m.sab; }
-        t.post(type, { id: m.id, gen: m.gen, sab: sent });
+        t.post(type, { id: m.id, gen: c.gen === undefined ? m.gen : c.gen, sab: sent });
       } else {
         for (const x of c.rec ? c.rec(port.recs, m, kept) : [m]) t.post(type, x);
         port.recs++;
@@ -363,7 +369,9 @@ async function mark(run, X) {
 async function playCase(run, X) {
   const { CAP, PRE, ROUNDS } = L8R, { c, port } = X, what = "M8 case " + c.id;
   const fill = () => { for (let k = 0; k <= CAP && casePush(X) === mailbox.OK; k++); };
-  await waitUntil(run, () => port.hello && port.held.length > 0, what + " verdict");
+  // A gen that is no gen is refused without a trace: a mark after the hello proves the worker handled the offers (the naks are held).
+  if (c.kind === "gen") { await waitUntil(run, () => port.hello, what + " hello"); await mark(run, X); }
+  else await waitUntil(run, () => port.hello && port.held.length > 0, what + " verdict");
   if (c.kind === "optimist") {
     for (let k = 0; k < 3 * CAP; k++) casePush(X);
     port.release();
@@ -433,9 +441,25 @@ const traceOf = (X) => ({ mode: X.c.mode, cap: L8R.CAP, codes: X.codes, inFlight
 const counts = (X) => [mailbox.OK, mailbox.FULL, mailbox.REJECTED].map((v) => X.codes.filter((r) => r === v).length)
   .concat(traceOf(X).delivered).join("/");
 
+/**
+ * "" when a GEN 0 / -1 case did what it must: the consumer naks why 5 on the wire (every offer of the producer, the constructor's and
+ * the hello's: it remembers nothing of a refused gen), the producer ignores the nak (its gen differs), neither end attached, and the
+ * counts of case 24 (the same fault with a valid msg.gen).
+ */
+function genWhy(X) {
+  const { port, P, lane, tally } = X;
+  if (port.naks.length === 0 || port.naks.some((w) => w !== 5)) return "naks [" + port.naks + "] are not all 5 (at least one)";
+  if (lane.attached !== false || tally.attached !== false) return "attached " + lane.attached + " / " + tally.attached + " != false / false";
+  if (!oracleOk(P.accepted, tally.delivered, tally.mismatches)) {
+    return "oracle accepted=" + P.accepted + " delivered=" + tally.delivered + " mismatches=" + tally.mismatches;
+  }
+  return counts(X) === "25/3/0/25" ? "" : "OK/FULL/REJECTED/delivered " + counts(X) + " != 25/3/0/25";
+}
+
 /** "" when a refused case or a twin did exactly what it must. */
 function caseWhy(X) {
   const { c, port, P, lane, tally } = X, twin = c.kind === "twin";
+  if (c.kind === "gen") return genWhy(X);
   const want = twin ? "28/3/0/28" : c.mode === "auto" ? "25/3/0/25" : "3/0/4/3";
   if (port.naks.join() !== (twin ? "" : String(c.why))) return "naks [" + port.naks + "] != [" + (twin ? "" : c.why) + "]";
   const why = twin ? "" : handshakeWhy(traceOf(X));
@@ -463,10 +487,10 @@ async function l8Refused() {
     for (const X of all) {
       const { c } = X;
       let why = await playCase(run, X);
-      if (why === "" && (c.kind === "refused" || c.kind === "twin")) why = caseWhy(X);
+      if (why === "" && (c.kind === "refused" || c.kind === "twin" || c.kind === "gen")) why = caseWhy(X);
       if (why !== "") bad.push("case " + c.id + " " + c.mode + " " + c.what + ": " + why);
     }
-    log("    M8 cases (OK/FULL/REJECTED/delivered, naks): " + all.filter((X) => X.c.kind === "refused" || X.c.kind === "twin")
+    log("    M8 cases (OK/FULL/REJECTED/delivered, naks): " + all.filter((X) => X.c.kind === "refused" || X.c.kind === "twin" || X.c.kind === "gen")
       .map((X) => X.c.id + " " + X.c.what + " " + counts(X) + " [" + X.port.naks + "]").join(", "));
     if (bad.length !== 0) return;   // the controls below reuse these traces
 

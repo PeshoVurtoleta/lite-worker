@@ -518,7 +518,8 @@ design is decisions/0003.
   (mode "transfer", never REJECTED). `lw:mb:nak` and `lw:mb:ack` join the
   reserved `lw:mb:*` namespace. Pre-verdict pushes use the fallback until the
   consumer's ack, then switch to the SAB; nothing is re-sent (maintainer
-  Q2b).
+  Q2b). (F5 / F8, 2026-12-13: an ack that comes inside the producer's own
+  fallback `post()` takes effect when that `post()` ends.)
 - **A5.** The M2 torture design (lanes, injector, probe, controls, protocol)
   is decisions/0003-mailbox-torture.md, Status: proposed.
 - **A6.** E2 passed 2026-10-18. The maintainer read the license at the
@@ -616,7 +617,9 @@ Every message is one of these. The fields are exactly these.
   an ack or nak only with its own `gen`. Any other is ignored.
 - `gen` in `rec` lets a consumer that was made late learn the generation of
   the records it already holds. A `rec` whose `gen` differs from the one the
-  consumer knows is not checked: a FIFO transport cannot produce one.
+  consumer knows is not checked: a FIFO transport cannot produce one. (F5 / F8,
+  2026-12-13: it can, when a producer is replaced inside its own fallback
+  `post()` before that `post()` sends; open, see that amendment.)
 - `why`: 1 byteLength, SLOTS or SLOT_BYTES; 2 CAP; 3 W; 4 TYPE; 5 GEN, or an
   offer that carries no valid generation; 6 not a SharedArrayBuffer here;
   7 the consumer has failed closed.
@@ -667,7 +670,8 @@ Every message is one of these. The fields are exactly these.
   generation 1 with nothing. It answers every later generation once with nak
   why 7, also an offer that was parked when it died. The producer retires on
   why 7 at once: `push` returns RETIRED (4). This holds whatever the mode,
-  and also after that producer had its verdict.
+  and also after that producer had its verdict. One exception: a "shared"
+  producer that was already refused ignores why 7 and stays REJECTED (5).
 
 ### Credit
 
@@ -682,6 +686,9 @@ Every message is one of these. The fields are exactly these.
   throws, the next drain() posts an ack for this generation, also with an
   empty ring. After a lost attaching ack a generation-1 lane now attaches
   through the next idle drain(); before, it stayed on the fallback.
+- F5 / F8, 2026-12-13: a fallback record spends its credit and is counted in
+  FBN BEFORE its post(), and a post() that throws undoes both. Until then both
+  were done after post() returned (Amendment F5 / F8).
 
 ### Producer replacement (maintainer rulings, 2026-12-13)
 
@@ -729,3 +736,61 @@ The maintainer ruled three points. Each one names what it lost to.
   nobody). Generation 1 keeps its SAB offer: its window opened on the hello,
   so it recovers on the fallback already, and a refusal would turn a working
   "shared" lane into REJECTED.
+
+## Amendment F5 / F8 (2026-12-13)
+
+Two faults of the fallback half of `push()`, LEDGER F5 and F8. The change is in
+`slow()`, the producer's ack listener and a new `attach`. The tokens of `push()`
+and `drain()`, the layout, the messages and the push codes are the same.
+
+**What was wrong.** (a) The producer counted a fallback record after its
+`post()`. When that `post()` delivered the attaching ack before it returned, FBN
+was stored one short: accepted records were lost and the consumer detached. When
+it delivered the ack for the record in flight, the credit did not come back: at
+CAP 1 `push` stayed at FULL. (b) A source whose getter pushes during the copy
+took the last credit twice: 13 accepted, 0 delivered at CAP 4 (LEDGER F8). A
+real `postMessage` does not deliver inside `post()`, and a typed array runs no
+code, so this needs a custom transport or a custom source.
+
+**The rule.**
+
+- Credit and FBN are counted before `post()`. Once the window is open,
+  credit = CAP - (FBN count - last accepted `delivered`), always.
+- An attaching ack that comes inside a fallback `post()` takes effect when the
+  outermost such `post()` ends, returned or thrown. Pushes nested in it stay on
+  the fallback. So FBN is stored once, and it is final: what `seal()` relies on
+  (TAIL before FBN, M-09) still holds.
+- A `post()` that throws accepts nothing: credit and count are given back,
+  unless the consumer has already counted this record (count = last `delivered`).
+- After the copy the gate and the credit are read again. If the source attached
+  or ended the lane, or took the last credit, the record is not sent: FULL (1),
+  or the lane's own code 4 or 5. FULL right after an attach is spurious and loses
+  nothing; the next `push` writes the SAB. Going on would read the source twice.
+
+Lost: storing FBN at the ack and lowering it in the catch. A nested push can
+already be in the SAB and the lane disposed when `post()` throws; FBN then stays
+one too high and the consumer waits for ever.
+
+**Transport contract.** The `post()` of a fallback record throws only if it did
+not send. A transport that delivers messages inside `post()` lets no listener's
+throw out of it once it has sent.
+
+**Limit: a `post()` that sends and then throws.** The producer takes the record
+out of the count, the consumer still gets it. The loss has no fixed bound. With
+one such throw the most seen was 2 x CAP + 1 where both ends share, CAP + 1 on
+the fallback or on a refused "shared" lane. On the fallback each further throw
+can cost one more (64 throws: 68 lost at CAP 4). 0 lost if the record is acked
+inside that `post()`, nothing is pushed inside it, and it does not run inside
+another fallback `post()`. (Runs of 2026-12-13, CAP 1, 2 and 4.)
+
+**Not new, named here.** `terminate()` on the consumer's handle inside a fallback
+`post()` that has taken the attaching ack: a nested push is then still a fallback
+record in flight, and it is lost. That is M-09's rule for fallback records in
+flight at `terminate()`.
+
+**Open, not cured here.** A producer replaced inside its own fallback `post()`
+before that `post()` sends: the old producer's record follows the new producer's
+offer, and the consumer counts it as the new one's, because it does not compare
+the `gen` of a `lw:mb:rec`. CAP 4, "auto": the new producer loses accepted
+records, then gets RETIRED. "transfer": nothing lost, FULL for good. The build
+before does the same.
