@@ -1,0 +1,560 @@
+# lite-worker -- the consolidated ledger
+
+*Designs refused, defects found and fixed, gates that had to be given teeth, measurement traps,
+and the short laws they produced. Nothing here is re-litigated without a **new mechanism** that
+clears **every** gate the entry names.*
+
+Scope: `@zakkster/lite-worker` (frameChannel, post / call / on, and the unreleased `mailbox()`
+lane of track M), state at ba40d8d (2026-12-13);
+A11, B5, C4, D7 and F4 come from wave 2 (B3b-1). B3b (retire hook, seal, bye), B5 (slab, waitAsync)
+and M5 (MPMC) are designs, not code.
+
+Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
+`.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
+`.handoff/lanes-w1/`, `.handoff/lanes-w2/LANES.md`; `.handoff/audit-verify-2026-12-12/`;
+`.handoff/probe-cacheline-2026-12-12/`. Everything under `.handoff/` is gitignored: those paths
+exist only in the maintainer's main checkout. Tracked files were read at ba40d8d.
+
+Commits cited: 73ee9e6 (1.3.1, 2026-08-09), ab45a4c (1.3.3, 2026-08-09), 816d7e2 (1.3.4,
+2026-08-09), a6b5d46 (ADR 0002, 2026-10-18), b595f9e (ADR 0003, 2026-10-18), ba4e441 (parity tier
+MP, 2026-10-19), f6b35ba (MP under npm test, 2026-10-19), 51c3260 (B1 mailbox lane, 2026-10-20),
+751b19c (E6 off() fix, 2026-10-20), a3e6a3c (B2 torture tiers, 2026-10-20), 082daed (B3a-1 fallback,
+2026-10-21), 01f788f (B3a-2 docs, 2026-10-21), ca4083c (B3a-3 cumulative ack, 2026-12-12), 1eb1be8
+(lite-utils tooling, 2026-12-12), ba40d8d (B3-L cached HEAD, 2026-12-13).
+
+Path short forms: AV = `.handoff/audit-verify-2026-12-12`, DP = `.handoff/lanes-w1/D/probe`,
+RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
+
+## How to read this file
+
+- The laws first; each cites the entries that prove it.
+- IDs: `A` refused, `B` engine defects fixed, `C` gates given teeth, `D` measurement and harness
+  traps, `E` known limits, `F` open findings. `F-02` with a dash is an audit finding id from
+  `AV/VERDICTS.md`, not an entry here. `AD`, `C-nn` and `M-nn` are ids in plan.md and the ADRs.
+  Unit tests also use names like A3 or G1; the text says "test" or names the unit when it means one.
+- Numbers are copied from the source with date, host and run count. Where the source gives none,
+  the entry says "no provenance in the source". "By reading" means nothing was run.
+- Unless an entry says otherwise the host is one Apple M4 Pro with Node v26.8.2. No mailbox number
+  here covers a browser, Node 22 / 24, or another CPU. Timings are REPORTED: they gate nothing.
+
+## How to add an entry
+
+1. Take the next free number in the section. Never renumber.
+2. Say what was tried or found, the evidence, the verdict, the sources, and "Reopen only if".
+3. A number enters only from a run log, with date, host and run count. Say "by reading" or
+   "derived" when that is all there is. An accepted limit needs the run that shows it (law 2).
+4. A fixed `F` entry moves to `B` with its commit; the `F` number stays and points there.
+
+## The laws (read this first)
+
+1. **No path loses a record silently.** A push that cannot be kept returns a code; a state that
+   cannot be trusted retires the lane and writes nothing. *(A1, A2, B1, B3, B4, E1)*
+2. **A limit is accepted from a run, never from a prose trace.** The one time it was not, the
+   "limit" was record loss. *(B1, B4, E1, E2)*
+3. **Publish, then look; arm, then look again.** Every lost-wake and lost-record protocol here
+   read a word on the wrong side of a store. *(A3, A4, B4)*
+4. **A gate is tested by its mutants.** A control must fail for its own reason, and a control that
+   passes is reported as decorative. *(C1, C2, C3, A6)*
+5. **Say what the gate cannot see.** Retention is not allocation, SAME covers only code that ran,
+   a check that reads 0 proves nothing about the word. *(D1, D3, C2, C3)*
+6. **Bytes are not time, and a ratio without an A/A copy and a slow control is not a result.**
+   *(A5, A10, D2, D4)*
+7. **Check the proposed fix as hard as the finding.** Several confirmed findings came with a fix
+   that was wrong. *(A3, A7, A8, A9, D6)*
+8. **Finish your own teardown before you call foreign code, and clear the field first.**
+   *(B2, B4)*
+
+---
+
+## A. Designs refused
+
+### A1. Fallback: optimistic SAB write with a re-send, and an unbounded postMessage queue
+
+**Tried.** (a) The producer writes to the SAB at once and re-sends after a nak. (b) Without
+COOP / COEP, fall back to plain postMessage with no bound.
+**Evidence.** Design decisions, no run. (a) lost to "start on the fallback, switch after the ack,
+nothing is re-sent; lossless by construction" (maintainer Q2b, 2026-10-18). (b) lost because code
+tested without COOP / COEP would never see FULL; the fallback keeps CAP through a credit window
+(M-D6).
+**Verdict.** Both REFUSED. The built order is gated by the FBN switch rule (082daed).
+**Source.** `decisions/0003` T-07 and "Maintainer decisions"; `decisions/0002` M-08, A4.
+**Reopen only if:** (a) a scheme shows 0 lost and 0 duplicated across a nak without a re-send
+buffer; (b) the fallback can still return FULL at the same CAP.
+
+### A2. Slab: one shared slab per main, and freeing slots once per drain()
+
+**Tried.** (a) One slab on main for all its lanes. (b) The audit's split-bitmap sketch, which
+frees a whole batch of slots after the drain.
+**Evidence.** (a) By argument: a dead worker's slab must retire with its lane, and a thread that a
+browser terminate() did not stop could still clear bits in a slab another lane uses. (b) Derived:
+HEAD is stored after each record, so ring places open before the bits are freed, and with
+`SLOTS = CAP + 1` a false SLAB_EXHAUSTED becomes reachable. The audit's prototype hid this: it used
+`SLOTS = 2 x CAP` and never printed its `exhausted` count. With a per-record free the cost is 1.03
+to 1.06 atomic updates per message, not the claimed 1 per 30.2 (2026-12-13, PRELIMINARY).
+**Verdict.** (a) REFUSED (M-D5c). (b) DO NOT. The faster layouts themselves are not refused:
+they need M-06 (and for the split, M-D5b and D3) reopened before B5a.
+**Source.** `decisions/0002` M-05, M-06; `AV/resources/RESULT.md` R-10, R-12, R-13;
+`AV/laneb/RESULT.md` L-25, L-26, "Where the slab gain comes from".
+**Reopen only if:** (a) a lane's slab can be retired alone and a late write cannot reach another
+lane; (b) 0 SLAB_EXHAUSTED at `SLOTS = CAP + 1`, with every atomic update on both sides counted.
+
+### A3. Wake-up: a library-owned frame loop, and "check STATE before waitAsync"
+
+**Tried.** (a) `watch()` with a library rAF loop (audit Q-W1); earlier, a library setTimeout poll,
+a postMessage doorbell, and a blocking `Atomics.wait` in workers. (b) The audit's order for a
+consumer about to sleep (Q-W3): it checks STATE before it calls waitAsync.
+**Evidence.** (a) By ruling: without waitAsync "the caller drives `drain()` once per frame" (M-07),
+and the library ships no scheduler (M-D3a); a blocked worker stops its event loop. (b) 2026-12-13,
+model on real threads: 8,738 of 20,000 retired lanes left a consumer asleep forever; the fixed
+order 0 of 20,000. Scripted: a push and a retire between the two checks gave published 1,
+delivered 0. Retirement does not change TAIL, so waitAsync's value check cannot see it. Also:
+stop() then watch() in one tick left 2 live waiters.
+**Verdict.** (a) REFUSED. (b) DO NOT AS WRITTEN. Order that passed: ARMED = 1, check TAIL,
+waitAsync, THEN read STATE; if retired, disarm, notify yourself, drain once more. Not built.
+**Source.** `decisions/0002` M-07; `AV/laneb/RESULT.md` L-10, L-11, L-12;
+`AV/laneb/raw/p1-wake-model.txt`.
+**Reopen only if:** (a) the maintainer amends M-07 and the API has an epoch against the second
+waiter; (b) the new order gives 0 stranded and 0 skipped records on the same model and on threads.
+
+### A4. MPMC (M5): waiting on enqPos, and the shifted stride formula
+
+**Tried.** Audit proposals: (a) sleeping consumers wait on the enqueue position; (b) spread ring
+cells with `((pos * STRIDE) + (pos >> shift)) & MASK`.
+**Evidence.** (a) 2026-12-13, scripted: job published, 0 woken, 1 stranded. enqPos moves at the
+claim, before the publish. (b) Derived: a ring needs `cell(pos + CAP) === cell(pos)`; with CAP
+1024, STRIDE 32, shift 5, position 0 maps to cell 0 and 1024 to cell 32. The audit named folly as
+the source; folly uses a small prime stride and has no shift term.
+**Verdict.** Both DO NOT. An odd stride is a valid idea, but its claimed "no false sharing" window
+was wrong too: 205 tickets, not 256 (CAP 1024, 32 B, stride 5).
+**Source.** `AV/laneb/RESULT.md` L-41, L-42; `AV/resources/RESULT.md` R-44, R-45, R-46.
+**Reopen only if:** (a) the waited word is written after the publish and 0 waiters strand;
+(b) the map is one-to-one over each lap and a probe at CAP >= 64 beats plain padding.
+
+### A5. Two push() bodies, one for i32 and one for f64
+
+**Tried.** Both lane types share push()'s type feedback, so an f64 lane in the same isolate
+deoptimizes the i32 lane ("wrong map"). The obvious cure is a second body.
+**Evidence.** 2026-12-13, host QUIET, K = 7, fresh process per sample, push + drain on ONE thread.
+Two bodies against today's: 1.008 [0.953..1.084] and 0.987 [0.941..1.026], a tie, and slower than
+one type branch in all 4 shared cells. One branch: mixed isolate 0.76-0.93 of today's time,
+i32-only 0.99-1.02. Two bodies also double each splice anchor (0003 D1).
+**Verdict.** Two bodies REFUSED. The single branch is recommended but NOT adopted: it was never run
+across two threads (`.handoff/lanes-w2/LANES.md`, lane B item 4).
+**Source.** `AV/laneb/RESULT.md` L-13 to L-23 and Q-P1; `AV/laneb/raw/p4-poly.txt`.
+**Reopen only if:** two bodies beat one branch across two threads, A/A inside its spread and the
+slow control caught, with every anchor still occurring once.
+
+### A6. Half measures on the shared HEAD line (false sharing, 128-byte lines)
+
+**Tried.** push() read HEAD, and after its TAIL store ARMED, both in the line the consumer writes
+on every record. Candidates: cache HEAD only; move ARMED only; store HEAD once per drain or every
+32 records; cache with a bare `=== cap`; cache in a closure variable.
+**Evidence.** 2026-12-12 04:53Z, host QUIET, K = 9, 2,000,000 records, one run. Time per record
+against the old build, W4 CAP 1024 spin: cached HEAD only 1.19, ARMED moved only 1.03, both 0.56,
+HEAD once per drain 1.41, every 32 1.28. The bare `=== cap` variants overwrote an unread record on
+a lane seeded at 2^31 - 4 (9 OK, 0 FULL; L0, 2026-12-12). The closure won nothing over a word in
+the SAB and risks a boxed number. The trap underneath: hot words 64 bytes apart still share a line
+on this CPU (`hw.cachelinesize` 128), so keep them 128 bytes apart.
+**Verdict.** Only both changes together, with a guarded check, landed (ba40d8d). Spin .49 and .52
+of the old time; with a sleeping consumer push() medians are 1.00 in four of five valid cells and
+.92 in the fifth (Q4, one run, K = 9, synthetic waiter).
+**Source.** `.handoff/LAYOUT-armed-head.md`; `.handoff/probe-cacheline-2026-12-12/out.txt`;
+`.handoff/b3l/l0/RESULT.md`; `.handoff/b3l/q4/RESULT.md`; `decisions/0002` "Amendment B3-L";
+`RESEARCH.md` 4.3.
+**Reopen only if:** a variant beats the landed body in the spin cells, passes the seeded-wrap
+check, and keeps the HEAD store after each callback (M-05).
+
+### A7. AD14's fbDrain guard `if (pv === null) return c;`
+
+**Tried.** Plan addendum AD14 used it to stop a fallback drain when a seal ran inside onRecord.
+**Evidence.** `pv` is null on every transfer lane, sealed or not. With the literal guard 14 of 123
+tests fail, one record per drain, no ack (2026-12-12). Lane D reproduced it (build guardLit: 14
+more failures, drains [1,1], 0 acks, 2026-12-13). Never shipped.
+**Verdict.** REFUSED. No guard is needed; without it seal in fbDrain delivers 1..5 in order.
+**Source.** `AV/VERDICTS.md` F-01; `AV/findings/batch.out`; `DP/RESULT.md`; plan.md C-38.
+**Reopen only if:** a guard tells "sealed" from "never attached", keeps 123 / 123, and guardLit
+stays a must-fail control.
+
+### A8. call(): post first, register the pending entry after
+
+**Tried.** The obvious fix for the leak in F2: move `_pending.set` below `postMessage`.
+**Evidence.** It cures the leak (pending 0) and the suite stays 123 / 123, but a transport that
+replies inside postMessage finds no entry: the call HANGS (2026-12-12, mocked Worker). Register
+first and clean up in catch / finally: pending 0, and the synchronous reply resolves.
+**Verdict.** REFUSED. The suite does not catch this; a green run proves nothing about it.
+**Source.** `AV/VERDICTS.md` F-03; `AV/findings/batch2.out` "## call", `batch.out` "## variants".
+**Reopen only if:** the variant resolves a synchronous reply and a test for that case exists.
+
+### A9. Two one-for-one swaps: contentRect, threadCpuUsage
+
+**Tried.** Audit proposals: (a) adoptCanvas reads the observer's `contentRect` instead of calling
+`getBoundingClientRect`; (b) M4 reports `threadCpuUsage` instead of `cpuUsage`.
+**Evidence.** (a) Under `scale(1.5)` the two differ: 300x150 against 200x100 (one
+run in the app's built-in Chromium, 2026-12-12, no raw file kept; with a 4 px border and 10 px
+padding 228x128 against 200x100). (b) By reading: threadCpuUsage leaves out GC and compiler
+helper threads, which are part of what postMessage costs.
+**Verdict.** (a) DO NOT. (b) Use it BESIDE cpuUsage, never in its place.
+**Source.** `AV/VERDICTS.md` F-09 and "Wave 6"; `AV/resources/RESULT.md` R-34, A-08.
+**Reopen only if:** (a) the canvas size is redefined as the untransformed box, with a migration
+note; (b) helper-thread cost is counted some other way.
+
+### A10. var to const / let in the factories, and the byte counts offered as proof
+
+**Tried.** An outside study called const / let a regression "in all four tiers" from bytecode and
+machine-code sizes (push 204 -> 238 bytes). The opposite cleanup was also on the table.
+**Evidence.** The byte counts reproduce. The study timed nothing. Timed on 2026-12-12 / 13, 20
+interleaved rounds, two runs (PRELIMINARY, then QUIET), default tiers: push const+let 1.012 /
+1.016 with the A/A copy at 1.002 / 1.008; drain 1.004 / 1.000; slow control 1.497 / 1.507 and
+2.571 / 2.560. Not resolved from noise. Sparkplug only: a real 2-5%. Counter-example to "bigger is
+slower": in its moduleReads case the let / const side has larger code (348 -> 360 bytes) and is 15%
+faster. Inside loops `var` also changes what closures capture.
+**Verdict.** Change nothing, in either direction. Module constants stay `const`.
+**Source.** `AV/tdz/RESULT.md` T-05, T-12, T-25, "Timing", R-1 to R-5.
+**Reopen only if:** an interleaved timing on default tiers puts the whole spread on one side of 1,
+with A/A inside noise and the slow control caught.
+
+### A11. Wake-up: "if the queue was empty, notify"
+
+**Tried.** The textbook producer rule: notify only if the ring was empty, with emptiness read before
+the publish.
+**Evidence.** 2026-12-13, exhaustive interleaving model (3 pushes, 1 consumer, Node v26.8.2):
+was-empty read before the publish reaches 3 stuck end states, ARMED read before the publish 1,
+publish then ARMED 0. The corrected code on two threads: 200,000 of 200,000 in order, 24,999 real
+sleeps, one run.
+**Verdict.** REFUSED. Publish, then load the waiter flag; push() already does this.
+**Source.** `.handoff/lanes-w2/E/f3-wake-model.mjs`, `f3-thread.mjs`, `evidence/f3.log`.
+**Reopen only if:** the emptiness test reads TAIL after the publish and the same model gives 0
+stuck.
+
+---
+
+## B. Engine defects found and fixed
+
+### B1. The mailbox ack counted per drain: accepted records vanished
+
+**Found.** 2026-10-21. The fallback ack carried the credit of one drain. When a transport's post()
+delivered the ack and THEN threw, the next drain sent that credit again.
+**Evidence.** In range: the producer was credited twice, pushed past CAP, and the consumer's
+overflow check killed the lane. Probe on 082daed (Node v26.8.2, `probes-before.txt`): 8 accepted
+where 4 fit, drain after 0. 12 records pushed OK after the throw, 0 delivered. Out of range: the
+whole ack was ignored and the window stayed 6 of 8. First recorded as an accepted limit ("FULL
+forever") from a prose trace; the trace was wrong.
+**Verdict.** FIXED in ca4083c: the ack carries the cumulative `delivered` count and the producer
+credits the difference, so a repeat adds 0. After: drain 8, window 8 / 8. 16 of the 83 mailbox
+tests fail on 082daed. Gates G1, G2, G4a, G4b, G5, G6 with in-suite mutants.
+**Source.** Commits 01f788f, ca4083c; plan.md AD7 (b), AD8, AD9; `decisions/0003` B3a note;
+`.handoff/b3/b3a3/probes-before.txt`, `probes-after.txt`.
+**Reopen only if:** a new ack format stays idempotent under a throw before AND after delivery, and
+across the 2^31 wrap.
+
+### B2. A throwing transport off() ran twice and burned the lane id
+
+**Found.** 2026-10-20, review of 51c3260 (E6). off() was called before its field was cleared and
+before the teardown.
+**Evidence.** An off() that throws ran again from the constructor catch or dispose(), hid the
+original error, and skipped the registry delete: the id stayed "already live" for good. The new
+tests A1-A7 all fail on 51c3260 (33 of 40 pass there). Of 15 one-line mutants 11 were caught at
+once, 3 needed test A7, 2 counted as equivalent (the commit's own numbers; they add up to 16).
+**Verdict.** FIXED in 751b19c: the field is cleared first, and at the teardown sites off() runs
+last. A constructor catch keeps the original error; dispose() lets off()'s error out.
+**Source.** Commit 751b19c; `decisions/0003` "E6"; `.handoff/HISTORY.md` "M3 E6 burst".
+**Reopen only if:** a new off() site is added: it must pass the A1-A7 shape (called once, id free).
+
+### B3. push() wrote a record when HEAD or TAIL was corrupt
+
+**Found.** 2026-12-12, planning B3-L. The FULL check was an equality, so any distance other than
+CAP meant "room".
+**Evidence.** Old build bdb10386: with TAIL forced to 2, 100 or -5 push() returned 0 and
+overwrote the payload; the new build returns 4, payload unchanged, STATE 1. The `B3-L A4` unit
+tests fail on bdb10386. A related hazard came with the cache itself: see the bare `=== cap` in A6.
+**Verdict.** FIXED in ba40d8d: the distance is unsigned and compared `>= cap`; above CAP the lane
+retires (Q3, maintainer, 2026-12-12). Lost: "refuse only", which looks like a slow consumer, and a
+bare `=== cap`. What it still cannot see: E1.
+**Source.** Commit ba40d8d; `decisions/0002` B3-L-Q3; `RA/rvw1/probe.log`; `RA/NEXT-A.md`.
+**Reopen only if:** a corrupt lane must be resumable, with a proof that no unread record is lost.
+
+### B4. Two retirement mechanisms that failed at the design stage (B3b, not shipped)
+
+**Found.** 2026-12-13 by lane D's prototype, before any engine code. (1) The gap: a consumer
+sealed with fewer fallback records than the producer's count (FBN) never read its SAB records and
+said nothing. (2) The bye message retired the producer during a same-id remount.
+**Evidence.** Real threads. (1) 200 of 200 rounds: 12,800 published records unread, `attached`
+still true. (2) Remount in one task, 200 rounds, producer ended RETIRED: no bye 0, AD14's bye 200,
+bye with a latch 199, ruled build 0. Reading FBN before TAIL in the seal also paired FBN 0 with
+TAIL 1 (got [4], with 1..3 missing).
+**Verdict.** Fixed IN THE PLAN (AD15, maintainer): deliver the prefix, then detach; a `sent` latch
+plus a bye delayed by one microtask; seal reads TAIL before FBN. The code has not landed.
+**Source.** `DP/RESULT.md`; `DP/hole.out`, `t0.out`, `final.out`; plan.md C-36, C-42, C-52, C-55.
+**Reopen only if:** the B3b code contradicts the probe, or a mechanism delivers past the gap with
+nothing missing. The limits that remain are E2.
+
+### B5. A sealed consumer still took records through a leftover listener
+
+**Found.** 2026-12-13, review 1 of B3b-1. terminate() seals a consumer and removes its listeners,
+but the fallback `rec` listener checked only `dead`. When an overridden on() returns an off() that
+throws and leaves the listener installed, the sealed lane took a later record (drain 1, got [7]),
+and a malformed one killed the lane and dropped its sealed SAB records. A plain WorkerHandle is not
+affected: its own off() removes the listener.
+**Evidence.** Review run on Worker.js 9b41ad7d, 2026-12-13, node v26.8.2, one host.
+**Verdict.** FIXED before landing: the listener checks `dead || sealed`. Gate "B3b hook: a throwing
+off() that leaves its listener ...", control recUnsealed.
+**Source.** `.handoff/lanes-w2/A/rvw1/`; `.handoff/b3/b3b/fix1/`.
+**Reopen only if:** a listener is added to either role without the retired-state check.
+
+---
+
+## C. Gates given teeth
+
+### C1. Unit gates that passed their own mutants (B3-L A1-A4, and three earlier cases)
+
+**Found.** Review round 1 of B3-L rejected the tests, not the engine: 10 mutants of push() and
+retire survived A1-A4, 32 were caught. Among the survivors: the cache stored before the check,
+HEAD read without Atomics, a notify count of 0 or Infinity, ARMED loaded plainly, ARMED accepted
+only when `=== 1`.
+**Evidence.** After the literal fixes 47 were caught and 3 survived (host QUIET, 2026-12-13). One
+of the 3, `ARMED > 0`, was closed by arming with -1 instead of 2; the other two are `off*` fields
+not nulled and `reg.delete` after offAll. Same pattern before: fake-SAB cases with TAIL 0 passed
+whether or not the consumer attached (7 mutants, 2026-10-19); MP's retention check had no teeth
+until WeakRef; a parity control keyed on "mailbox" would have gone blind when B1 added that name.
+**Verdict.** FIXED in ba40d8d, 51c3260, ba4e441, f6b35ba.
+**Source.** `RA/rvw1/mutants.log`, `RA/rvw1/r2/batch2.log`, `RA/NEXT-A.md`;
+`.handoff/b3l/b2/run1/mutants.log`; `.handoff/archive/HISTORY-2026-10-18-to-2026-10-19.md`.
+**Reopen only if:** a mutant of a gated line passes the suite: that is a finding, not a flake.
+
+### C2. Torture tiers M1, M3, M4, MC: skipped callbacks, zero-reads, anchors, the pinned lane
+
+**Found.** 2026-10-20, review of B2. (1) M1 trusted drain()'s return value: a drain that never
+called onRecord passed. (2) M3 checked ARMED and FBN only by reading 0, so wrong word indexes
+survived (LY4, LY5).
+**Evidence.** (1) After the fix the mutant fails M1 with 15,372 mismatches. (2) Since ba40d8d M3
+proves words by what they do: ARMED -> 2 gives "0 notifies != 1", FBN -> 34 reads 9.
+What keeps these tiers honest: each anchor must occur exactly once, else MC says "source drifted"
+(it does on bdb10386); a mutant that passes says "decorative"; C3 and C3c each run beside an
+unmutated twin (9 accepted / 0 delivered against 32 / 32); M4's pinned lane must stay tracked
+(size 1) or the retention gate "cannot fail". If `setPositions` also wrote word 34, C3c would pass
+and MC would report it decorative, so it must not.
+**Verdict.** FIXED in a3e6a3c (M1) and ba40d8d (M3, C3c). Left: FBN -> 35 still survives, and no
+in-suite control covers oracleOk's `mismatches === 0` leg.
+**Source.** Commits a3e6a3c, ba40d8d; `.handoff/HISTORY.md` "M3 B2 burst"; `.handoff/NEXT.md`;
+`.handoff/b3l/b2/run1/mutants.log`.
+**Reopen only if:** an anchor's text changes: re-record it in `decisions/0003` and in
+`mailbox.mjs` in the same unit, with the mutant shown failing.
+
+### C3. The release gate: it once never ran, and its bundle guard is red now
+
+**Found.** (1) 1.3.1: `bench/gc-gate.mjs` imported `Worker.d.ts`, so `npm run gate` threw
+SyntaxError and had never printed a number. (2) The guard allows 40 KiB and fails. `gate` is a
+separate script: `npm test` and `npm run torture` do not run it, so their green says nothing here.
+**Evidence.** (2) Run on bdb10386, 2026-12-12: "61.3 KiB exceeds budget", exit 1. By file size
+(`git show <sha>:Worker.js | wc -c`): f6b35ba 34,678 bytes, 51c3260 51,223, ba40d8d 64,939. So it
+has been red since the mailbox landed. The gate also has no mailbox lane, and `npm run check` exits
+127 here because tsc is not installed.
+**Verdict.** (1) FIXED in 73ee9e6. (2) OPEN (F-04): the maintainer sets the budget.
+**Source.** `CHANGELOG.md` [1.3.1]; `AV/findings/gate.txt`, `check.txt`; `AV/VERDICTS.md` F-04.
+**Reopen only if:** the number is raised without a stated reason, or `gate` is still outside every
+routine run at release.
+
+### C4. New gates marked `todo` could not fail
+
+**Found.** 2026-12-13, B3b-1. The test batch marked 25 new tests and 2 existing controls `todo` so
+the suite stayed green before the engine change. On the old engine all 27 failed and node:test still
+reported fail 0.
+**Verdict.** Markers removed before review: 27 failures on the old engine, 0 on the new one.
+**Source.** `.handoff/lanes-w2/A/h/run-final-b3b0.log`;
+`.handoff/lanes-w2/A/evidence/r1-revert-b3b0.log`.
+**Reopen only if:** never use `todo` for a gate; a revert check reads the `fail` count.
+
+---
+
+## D. Measurement and harness traps
+
+False sharing and 128-byte lines: A6. Byte size is not time: A10.
+
+### D1. The retention gate does not see transient allocation
+
+**Trap.** The 8 B/op gate measures what SURVIVES a GC. A box or an object per op passes it.
+**Evidence.** 2026-12-12 23:59, host PRELIMINARY (load1 8.16), one run, 8M ops: clean i32 and f64
+0 scavenges, a boxed double per op 122, an object per op 305, and the gate read 0.00 B/op "pass"
+for all four. In the audit's repro a 40 B/op object read 0.27, "pass". The first version of the
+probe read 122 scavenges for the CLEAN lanes too: its own callback summed into a number that outgrew
+int32 and was boxed on every record. Making that sum `| 0` was the only change to the clean op, and
+it read 0. So the probe needs a clean lane that reads 0 before its other rows mean anything.
+**Verdict.** Say "retains" or "0 GC events", never "allocates 0", on this gate's word. The limit was
+already in 0003 T-04, yet the tooling batch declined `alloc-per-op` because "the torture GATE
+already covers it": it does not. OPEN as F-07: a transient lane with a must-fail control.
+**Source.** `AV/findings/batch2.out`, `batch.out`, `alloc.mjs`; `decisions/0003` T-04;
+`.handoff/TOOLING-lite-utils.md`; `AV/resources/RESULT.md` A-07.
+**Reopen only if:** a lane fails on one boxed double per op and reads clean on the shipped body in
+repeated runs.
+
+### D2. Throughput is never quoted as a tight range
+
+**Trap.** Frames/s moves with the machine. Any narrow published range is breached by a later run.
+**Evidence.** About 30 runs on 2026-08-09: ring ~4.5M-5.4M frames/s, shared ~7.1M-8.3M, ratio
+~1.34x-2.1x. Retention held in every run (ring ~0, shared ~0.2-0.3 B/frame). Before that the README
+carried numbers the gate never printed (556K and 758K frames/s); the CHANGELOG calls them
+"overstated by roughly 8x", but they are about 8x BELOW the later runs. Across hosts the queue's
+lead over postMessage moved from 7.5-9x to about 3.2x.
+**Verdict.** Retention is the claim. Throughput is worded "several million frames/s", "typically
+~1.3-2.1x", "re-run it yourself".
+**Source.** 816d7e2, `CHANGELOG.md` [1.3.4] W-01; auto-memory note
+`gate-throughput-is-not-a-tight-range` (private); `RESEARCH.md` 7.2; `ROADMAP.md` "Gates".
+**Reopen only if:** a STATISTICAL gate exists (interleaved A/B, K rounds, control, host verdict).
+
+### D3. suite-run says SAME about code its driver never ran
+
+**Trap.** The staged driver keeps ARMED at 0, so push()'s notify branch never executes. Deopt,
+shape and inlining verdicts are silent about it.
+**Evidence.** By reading the driver, stated with the 1eb1be8 shakedown (2026-12-12): push SAME in
+all four tools, drain DIFF only in bytecode length, 272 -> 273. The verdict is true and covers the
+unarmed path only.
+**Verdict.** Name the branches the driver skips beside every SAME. REPORTED, never a gate. Changes
+to ARMED need unit test `B3-L A3` and the M3 conformance step.
+**Source.** `.handoff/HISTORY.md` 2026-12-13 "Stage reached"; commit 1eb1be8; `ROADMAP.md`
+"Gates".
+**Reopen only if:** the driver runs an armed round and still reads SAME on an identical pair.
+
+### D4. poly.mjs: a probe whose sink nobody reads
+
+**Trap.** The probe behind "an i32 lane is ~10% slower beside an f64 lane" sums into `s` and never
+reads it, so the compiler may drop that work. It has no A/A copy and no slow control.
+**Evidence.** 2026-12-12, host QUIET, 3 process pairs: 31.49 / 31.41 / 31.53 against 28.54 / 29.79 /
+27.59 ns per record. Found by reading; what the dead sink does to the number was not measured.
+**Verdict.** Treat the 10% as a lead only. The later measurement with controls is A5.
+**Source.** `.handoff/probe-cacheline-2026-12-12/poly.mjs`, `out.txt`;
+`.handoff/lanes-w2/LANES.md` lane B item 4.
+**Reopen only if:** the sink is printed and an A/A pair and a slow control are in the same run.
+
+### D5. A finite waitAsync timeout stalls Node later, even when every wait was woken
+
+**Trap.** Waits that were already notified still cost their timer at the deadline.
+**Evidence.** 2026-12-13, host QUIET. 40,000 woken waits with a 1000 ms timeout froze main for
+450.7 / 456.3 / 448.1 ms (3 runs) and 421.6 [402.7..440.5] (K = 5). No timeout, or Infinity: longest
+gap 1.6-2.0 ms. Growth is about quadratic (10k 48.8 ms, 80k 1704.4 ms). Chromium 156: not seen (one
+run, hidden tab). It matches the Q4 cell that went NOT VALID (sleep share 80.8%), but that harness
+was never re-run without its timeout.
+**Verdict.** Pass no timeout. Word it as a Node finding, not a platform one.
+**Source.** `AV/laneb/RESULT.md` L-01, L-02, L-06, L-07; `.handoff/b3l/q4/RESULT.md` "Limits".
+**Reopen only if:** Node's timer removal changes and 40,000 waits show no gap at the deadline.
+
+### D6. The M4 retention flake: the lanes were never the survivors
+
+**Trap.** "2 of 2048 tracked objects survived gc" reads like a lane leak. The first diagnosis
+(2026-10-20) blamed a worker that errored earlier in the process.
+**Evidence.** 2026-12-12, host PRELIMINARY, 20 processes in parallel: today's code failed 29 of 200,
+15 of 100 WITHOUT an earlier error and 14 of 100 with one. Every survivor is a `pt` / `ct` pair
+(the test's own transports) from scattered cycles, never a producer or consumer. Run one at a
+time: 30 of 30 pass. One more `await settle()`: 0 of 200. Yield first: 1 of 200.
+**Verdict.** Symptom confirmed; the audit's cause is refuted, and the errored-worker cause does not
+fit the 15 clean failures. True cause unknown. OPEN as F-08: at ba40d8d the check still settles
+twice. Use the extra settle; combining both fixes is untested.
+**Source.** `AV/VERDICTS.md` F-08; `AV/findings/batch2.out`, `flake2-*.txt`;
+`.handoff/HISTORY.md` "M3 B2 burst" (the older, narrower claim: cycles 502-503, clean order 0 of
+25); `.handoff/lanes-w2/LANES.md` lane C.
+**Reopen only if:** a producer or consumer is ever among the survivors: that is a leak, not this.
+
+### D7. Worker.js piped to a child through spawnSync `input` hangs once it is over 64 KiB
+
+**Found.** 2026-12-13. Test helpers (two on ba40d8d, a third in B3b-1's draft) piped the Worker.js
+text into a child's stdin. With the text above 65,536 bytes a child sometimes hung until its 60 s
+timeout, so the suite would have turned flaky with B3b-1.
+**Evidence.** One run, 2026-12-13, node v26.8.2, M4 Pro, macOS, host PRELIMINARY, 12 tries per cell,
+2.5 s limit: old engine 64,939 B 0 hung; old engine padded to 68,092 B 1 hung; new engine 68,092 B 1
+hung; new engine with comments stripped, 44,534 B, 0; both 68,092 B texts given as a file 0 and 0.
+Before the fix, each of five runs of test/mailbox.test.js on a 66,148 B build had at least one 60 s
+hang (host QUIET).
+**Verdict.** A harness fault, not the engine: the old engine hangs too. The helpers now pass a temp
+file as stdin (spawnText). The mechanism inside node was not found.
+**Source.** `.handoff/lanes-w2/A/evidence/pipe/`; `.handoff/lanes-w2/A/h/run-*.log`.
+**Reopen only if:** a child hangs with file stdin.
+
+---
+
+## E. Known limits
+
+### E1. A wrong HEAD or TAIL that is still in range is not noticed (shipped)
+
+**Limit.** push() checks HEAD only when it re-reads it. A wrong value that lies inside
+[TAIL - CAP, TAIL] by then, or a wrong TAIL that still shows room, passes, and unread records can be
+overwritten.
+**The run.** Lane A review 2 (NEXT-A, 2026-12-13, host QUIET). HEAD in range: pushes 0,0,0,0, STATE
+0, payload 12,13,10,11. TAIL 3 -> 1: push 0, drain 2, got 1,9. HEAD 0 -> 3 at TAIL 1: six pushes
+return 0, drain 4, got 4,5,6,7. The old build gives the same in that last case.
+**Verdict.** RECORDED as a limit in 0002 beside the Q3 ruling; not ruled on by itself. The guard
+covers only distances outside [0, CAP] at the moment of the re-read.
+**Source.** `decisions/0002` B3-L-Q3; `RA/rvw2/probe.log`, `probe2.log`, `probe3.log`.
+**Reopen only if:** a check sees it with no read of HEAD's line on the push OK path (A6).
+
+### E2. What a consumer's end can lose (ruled for B3b, not shipped)
+
+**Limit.** (a) Behind a fallback gap the SAB records are dropped; what was delivered is always a
+prefix. (b) Up to CAP records per path, so 2 x CAP around the switch, can be accepted and never
+delivered. (c) A remount one microtask later, against a producer that already sent, retires the
+lane. (d) A transport closed in the block that called dispose() loses the delayed bye.
+**The run.** Prototype builds, 2026-12-13, host QUIET. (a) 200 of 200 rounds now show `attached`
+false. (b) CAP 4: 8 records accepted around the end, then 4. (c) pushes [0,4], got [1]. (d) pushes
+[0,0,0,0,1,1]: the producer runs to FULL and stays there.
+**Verdict.** ACCEPTED by the maintainer (AD15 Q1, Q2, Q4) and to be documented. Not yet run: a real
+worker that calls dispose() and then self.close().
+**Source.** plan.md C-42, C-54, C-55, AD15; `DP/RESULT.md`; `DP/rv.out`, `r2.out`, `final.out`.
+**Reopen only if:** the landed B3b code shows another loss, or the self.close() check loses more.
+
+---
+
+## F. Open findings (not fixed at ba40d8d)
+
+### F1. The consumer accepts any GEN that matches its own message (F-02)
+
+**Found.** The consumer compares the SAB's GEN with `m.gen`, not with 1. Offers with gen 2, 0 and
+-1 attach (2026-12-12). Today's producer only sends 1, so this needs a foreign or spoofed offer.
+**State.** OPEN. Still `Atomics.load(hv, 64) !== m.gen` at ba40d8d. The fix (also require
+`m.gen === 1`) naks all three and passes 123 / 123. Planned as its own unit, outside B3-L.
+**Source.** `AV/VERDICTS.md` F-02; `AV/findings/batch.out`; plan.md C-7.
+**Reopen only if:** fixed without a rejected-GEN test and its mutant.
+
+### F2. call() leaks its entry when postMessage throws (F-03)
+
+**Found.** A payload that cannot be cloned rejects the call but leaves the pending entry, the pinned
+payload and the timer: pending 1, event loop held 2001 ms (2026-12-12; real DataCloneError, mocked
+Worker). post() and send() pin their payload the same way. The worker side was only read.
+**State.** OPEN: at ba40d8d `_pending.set` still runs before `postMessage` with no catch. Fix by
+cleaning up in catch / finally, NOT by posting first (A8). Show it on a real worker thread.
+**Source.** `AV/VERDICTS.md` F-03; `AV/findings/batch.out`, `batch2.out`.
+**Reopen only if:** fixed without a synchronous-reply test.
+
+### F3. The rest of the audit list
+
+| Finding | State at ba40d8d | Evidence | Full entry |
+|---|---|---|---|
+| F-04 gate red, no mailbox lane, no tsc | OPEN, budget is the maintainer's | run | C3 |
+| F-05 i32 / f64 lanes share feedback | OPEN, one branch proposed | run, one thread | A5 |
+| F-06 drain() check can be one compare | OPEN, optional | below | - |
+| F-07 gate blind to transient allocation | OPEN, lane planned | run | D1 |
+| F-08 M4 flake | OPEN, extra settle() planned | run | D6 |
+| F-09 frameChannel: two small holes | OPEN, low priority | below | - |
+
+- F-06: the shorter check is equivalent (7,140 cases, 0 mismatches; 123 / 123) and saves 7 bytes,
+  273 -> 266. drain() is still not inlined, so it buys nothing measured. "CONFIRMED, little value."
+- F-09: past 2^31 published frames `hasNew` stays false while `read()` works. And a plain
+  ArrayBuffer with a forged prototype still upgrades a frameChannel to shared mode, past the check
+  added in ab45a4c; the mailbox refuses the same buffer (nak why 6). Both shown by a run,
+  2026-12-12. The rest of F-09 was read only.
+
+**Source.** `AV/VERDICTS.md`; `AV/findings/batch.out`, `batch2.out`.
+**Reopen only if:** a row is closed without its run: a fix lands with a gate that fails on ba40d8d.
+
+### F4. A replacement producer on a live consumer never gets going (PR-1)
+
+**Found.** 2026-12-13, review 2 of B3b-1, then widened by the main session. A consumer gives one
+verdict per life, and its record counts do not restart, so a second producer with the same id is not
+served.
+**Evidence.** Main probe, deterministic transport, CAP 4, b71efd73 and 626e4413 alike: after a first
+producer completed its handshake (0 or 3 records sent), the second gets FULL on all 12 pushes in
+transfer and in shared mode; with no earlier producer 12 of 12 arrive. Lane A, where the first
+producer retired before its offer was read: with 2 records still in the ring the consumer fails
+closed and 4 accepted SAB records are lost.
+**State.** OPEN, not caused by B3b-1. RULED by the maintainer: fix before B3b-2 (unit PR-1). Laws 1
+and 3.
+**Source.** `.handoff/lanes-w2/main-gate/replace.mjs`, `replace.out`;
+`.handoff/lanes-w2/A/rvw2/claims.log` run 2.
+**Reopen only if:** fixed without a gate for each leg above.
