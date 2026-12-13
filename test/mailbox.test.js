@@ -670,18 +670,18 @@ test("E6 A4: consumer listener detach throws; attached; dispose does not re-call
 test("E6 A5: producer ctor, post throws: post-boom wins, off once, id freed", T, () => {
   const t = fake6({ post(type) { if (type === "lw:mb:sab") throw new Error("post-boom"); } });
   assert.throws(() => prod6(t), /post-boom/);
-  assert.equal(t.onRet, 3, "producer installs hello + ack + nak");
-  assert.equal(t.offCalls, 3);
+  assert.equal(t.onRet, 4, "producer installs hello + ack + nak + bye (B3b-2, C-52)");
+  assert.equal(t.offCalls, 4);
   freeAfter6(t, "producer");
 });
 
 test("E6 A6: producer dispose() throws off once; second no-op; push RETIRED; id freed", T, () => {
   const t = fake6();
   const p = prod6(t);
-  assert.equal(t.onRet, 3);
+  assert.equal(t.onRet, 4);   // hello + ack + nak + bye (B3b-2, C-52)
   assert.throws(() => p.dispose(), /off-boom/);
   assert.doesNotThrow(() => p.dispose());
-  assert.equal(t.offCalls, 3);
+  assert.equal(t.offCalls, 4);
   assert.equal(p.push([1], 0), 4);
   freeAfter6(t, "producer");
 });
@@ -1008,7 +1008,7 @@ test("B3a A7a: a rec after the SAB latch (sw) kills the lane (drain 0 forever, d
   assert.equal(prod.push([1], 0), 0);
   assert.equal(cons.drain(), 1, "SAB read: the switch is latched");
   a.post("lw:mb:rec", { id: 0, v: new Int32Array([7]) });
-  assert.equal(prod.push([2], 0), 0);
+  assert.equal(prod.push([2], 0), 4);   // B3b-2: the kill posts a bye (C-50); the SAB producer is retired (it was 0 before)
   assert.equal(cons.drain(), 0);
   assert.equal(cons.attached, false);
   assert.equal(cons.drain(), 0);
@@ -1784,10 +1784,10 @@ function gA4(mb, headVal, offThrows) {
   assert.equal(Atomics.load(i32, TAIL), 4, "A4: TAIL unchanged");
   assert.equal(Atomics.load(i32, STATE), 1, "A4: STATE retired");
   assert.equal(a.__lwMb.producer.size, 0, "A4: producer registry empty");
-  assert.equal(offs, 3, "A4: exactly 3 off() calls");
+  assert.equal(offs, 4, "A4: exactly 4 off() calls (hello, ack, nak, bye: B3b-2, C-52)");
   assert.equal(prod.push([98], 0), 4, "A4: second push returns RETIRED");
   assert.doesNotThrow(() => prod.dispose());
-  assert.equal(offs, 3, "A4: dispose after retire calls no off()");
+  assert.equal(offs, 4, "A4: dispose after retire calls no off()");
   thr = false;
   const next = mb(a, cfg, { role: "producer", mode: "shared" });   // the id is reusable
   prod.dispose();
@@ -2114,7 +2114,7 @@ test("B3b A2c: sealed lanes: nested drain 0, dispose() after a seal, terminate()
 // a rec after the switch kills the lane: HEAD 1, so four more fit: [0,0,0,0,4].
 function gB3(mb) {
   {
-    const [a, b] = syncPair(true); let sab = null;
+    const { a, b } = heldPair(["lw:mb:bye"]); let sab = null;   // B3b-2: the bye is held (delivered, it retires the producer before FULL)
     b.on("lw:mb:sab", (m) => { sab = m.sab; });
     const p = mb(a, CB, { role: "producer", mode: "shared" }), c = mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });
     assert.equal(p.push([1], 0), 0, "A3 dispose leg: first push");
@@ -2125,7 +2125,7 @@ function gB3(mb) {
     assert.equal(a.__lwMb.producer.size, 0, "A3 dispose leg: producer registry");
   }
   {
-    const [a, b] = syncPair(true); let sab = null;
+    const { a, b } = heldPair(["lw:mb:bye"]); let sab = null;   // B3b-2: the bye is held (delivered, it retires the producer before FULL)
     b.on("lw:mb:sab", (m) => { sab = m.sab; });
     const p = mb(a, CB, { role: "producer", mode: "shared" }), c = mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });
     assert.equal(p.push([1], 0), 0, "A3 kill leg: first push");
@@ -2351,7 +2351,7 @@ test("B3b A9 control: gapB (hc[33] = fbTail) -> r = 1 delivers [1,4,5]", TB, asy
 // throws). The attaching ack reached the producer, so the retry (same id) stays on the fallback and the
 // producer's FULL reads STATE 1: CAP 4, 6 pushes [0,0,0,0,4,4], STATE 1.
 function gA10(mb) {
-  const [a, b] = syncPair(true); let sab = null, boom = true;
+  const { a, b } = heldPair(["lw:mb:bye"]); let sab = null, boom = true;   // B3b-2: the catch posts its bye at once (C-50); held, the lane keeps its old shape
   b.on("lw:mb:sab", (m) => { sab = m.sab; });
   const b0 = b.post.bind(b);
   b.post = (type, data) => { b0(type, data); if (boom && type === "lw:mb:hello") { boom = false; throw new Error("hello-boom"); } };
@@ -2438,6 +2438,7 @@ function pr1Rig(M, mode) {
   const send = (from, to, type, data) => {
     const d = data !== null && typeof data === "object" && !ArrayBuffer.isView(data) ? { ...data } : data;
     log.push({ from, type, data: d });
+    if (rig.hold !== null && rig.hold.has(type)) { rig.held.push([type, d]); return; }   // B3b-2: a held type is never delivered
     to.q.push([type, d]);
   };
   a.post = (type, data) => send("a", b, type, data);
@@ -2450,7 +2451,7 @@ function pr1Rig(M, mode) {
     }
   };
   const all = () => { while (a.q.length || b.q.length) { to(a); to(b); } };
-  const rig = { a, b, log, got, to, all, n: 0, c: null, swallow: false };
+  const rig = { a, b, log, got, to, all, n: 0, c: null, swallow: false, hold: null, held: [] };
   rig.cons = () => { rig.c = M.mailbox(b, CB, { role: "consumer", mode, onRecord: (v, o) => got.push(v[o]) }); return rig.c; };
   rig.prod = () => M.mailbox(a, CB, { role: "producer", mode });
   // k pushes of consecutive values; the value is spent whether or not it was accepted; acc collects accepted ones.
@@ -2600,8 +2601,8 @@ function gPr1A4(M) {
   assert.deepEqual(got, [1, 2, 3, 4, 21], "A4: got at the end");
 }
 test("PR-1 A4: a late hello does not open the gen-2 producer: [1,1,1,1,1], drain 4, then push 0", TB, () => gPr1A4(NS));
-test("PR-1 A4 control: helloOpens (hello opens every generation) -> pushes [0,4,4,4,4]", TB, async () => {
-  const M = await mutantMod(["if (gen === 1) opened();", "opened();"]);
+test("PR-1 A4 control: helloOpens (hello opens every generation) -> pushes [0,4,4,4,4]", T, async () => {
+  const M = await mutantMod([BYA.OPEN_VD, "opened();"]);
   wrong(() => gPr1A4(M), /A4: pushes after the late hello/, [0, 4, 4, 4, 4]);
 });
 
@@ -2978,7 +2979,7 @@ test("PR-1 A9 control: deadSilent (a dead lane's sab listener says nothing) -> n
   wrong(() => pr2A9all(M.mailbox, ["queued"]), /one nak gen 2 why 7/, []);
 });
 test("PR-1 A9 control: killNoAnswer (kill() drops the parked offer silently) -> no nak", TB, async () => {
-  const M = await mutantMod(['if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });', ""]);
+  const M = await mutantMod(['if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });', "if (x !== null) { }"]);   // B3b-2: kill()'s line has an else (the bye) now
   wrong(() => pr2gA9(M.mailbox, "queued", "corrupt tail", "transfer"), /one nak gen 2 why 7/, []);
 });
 test("PR-1 A9 control: nak7Ignored (the producer takes why 7 as an ordinary nak) -> window opens, [0,0,0,0,1]", TB, async () => {
@@ -3427,6 +3428,7 @@ test("PR-1b A21 control: noNull (the offer keeps the SAB of an ended consumer) -
 // on the ack and ends RETIRED once the ring is full (a dropped SAB would send CAP records to nobody).
 function pr1bA22run(M, mode) {
   const r = pr1Rig(M, mode), acc = [];
+  r.hold = new Set(["lw:mb:bye"]);                            // B3b-2: C1's bye (it attached) is held; delivered, it retires P first
   M.mailbox(r.a, CB, { role: "producer", mode }).dispose();   // gen 2 next
   r.to(r.b);
   const c1 = r.cons(), p = r.prod();
@@ -3506,6 +3508,7 @@ test("PR-1b A23 control: owedAfter (owed set before the post, cleared after) -> 
 // delivered. 4 records accepted in all, no further lw:mb:sab post.
 function gPr1bA24(M) {
   const r = pr1Rig(M, "auto"), tag = "PR-1b A24: ", acc = [], p0 = r.a.post;
+  r.hold = new Set(["lw:mb:bye"]);                            // B3b-2: C1's bye (it took records) is held; delivered, it retires P
   let boom = false, threw = 0;
   r.swallow = true;
   r.a.post = (t, d) => { if (boom && t === "lw:mb:sab") { boom = false; threw++; throw new Error("pr1 T"); } p0(t, d); };
@@ -3697,8 +3700,8 @@ function gPr1bA28(M) {
   assert.equal(p.push([1], 0), 4, "PR-1b A28: RETIRED");
 }
 test("PR-1b A28 pin: a throwing off() after a replayed why 7 does not reach the caller of mailbox()", TB, () => gPr1bA28(NS));
-test("PR-1b A28 control: offRethrow (the late off() rethrows) -> mailbox() throws", TB, async () => {
-  const M = await mutantMod(["offAll(ol, null, null, false);", "offAll(ol, null, null, true);"]);
+test("PR-1b A28 control: offRethrow (the late off() rethrows) -> mailbox() throws", T, async () => {
+  const M = await mutantMod([BYA.OFF_C56 + ";", BYA.OFF_C56.replace("false", "true") + ";"]);
   assert.throws(() => gPr1bA28(M), /PR-1b A28: the constructor/);
 });
 // A29: two copies of one offer reach a dead consumer; the why-7 answer to the first throws, the second is answered.
@@ -3947,8 +3950,9 @@ function gF5A5b(M) {
   assert.deepEqual(r.got, [1, ...acc], tag + "delivered");
 }
 test("FIX F5 A5b: limit: a post() that delivers and throws with no ack: 4 more pushes, then FULL; accepted records still arrive", TB, () => gF5A5b(NS));
-test("FIX F5 A5c: limit: sends, throws, a burst follows: CAP 4 loses 8 (auto, ends 4) or 4 (transfer, ends 1)", TB, () => {
-  for (const [mode, want, lost] of [["auto", "T0000110000" + "4".repeat(6), [2, 3, 4, 5, 8, 9, 10, 11]], ["transfer", "T000011" + "1".repeat(10), [2, 3, 4, 5]]]) {
+// B3b-2 (BT0 a5c.log): the bye now retires the producer after the burst: auto lost 8 -> 4, transfer ends 4 (RETIRED) instead of 1 (FULL).
+test("FIX F5 A5c: limit: sends, throws, a burst follows: CAP 4 loses 4 (auto and transfer), the lane ends RETIRED (4)", T, () => {
+  for (const [mode, want, lost] of [["auto", "T000011" + "4".repeat(10), [2, 3, 4, 5]], ["transfer", "T000011" + "4".repeat(10), [2, 3, 4, 5]]]) {
     const r = f5Rig(NS, mode), acc = []; let codes = "";
     if (mode === "auto") r.start(); else { r.cons(); r.prod(); r.all(); }
     r.after = F5T;
@@ -3993,4 +3997,785 @@ test("FIX F5 A6 control: a module-level mask (the last lane made sets it) -> the
       wrong(() => gF5A6(M, mode, caps), /FIX F5 A6 .*(records|pushes|drain|FULL)/);
     }
   }
+});
+
+// =====================================================================================================================
+// B3b-2 (lw:mb:bye): BY1 to BY18 (+ the E7 pin). Written from plan.md CURRENT (C-50..C-56) and its Assertions, not from the engine
+// diff. CAP 4, W 1 unless said. Push strings: 0 OK, 1 FULL, 4 RETIRED, 5 REJECTED, T threw. Triples are modes.
+// "(pin)" = also passes on 9f99d99d. Every other test fails there, with three exceptions: BY12 control noState (same anchor and outcome),
+// the BY2 "(pin of a known limit)" and the E7 pin hold on both. The limit of BY17 describes this engine: it fails there.
+// Control outcomes ("<mutant> -> <outcome>") are the values of the gen.py mutant builds in .handoff/b3/bye/w3d/out/*-<mutant>.log
+// (BT0; BY17 and BY18: review R1a, lanes-w3d/D/rvw1/a/x5.log and gaps.log), read against the assertion's own description of what the cut must do; they are never read off the build under test.
+// =====================================================================================================================
+// ---- every splice anchor of this section, in one table (B1 may word a line differently: fix it HERE, nowhere else) ----
+const BYA = {
+  LATCH: "sent = true; credit--; fbn = (fbn + 1) | 0; fly++;",                                  // C-52: the latch on slow()'s count line
+  SENTRET: "if (--fly === 0 && att && gate === -1) attach(); }",                                // after it: where the sentAfter control sets the latch
+  GUARD: "if (gate > 0 || !m || m.id !== id || (m.gen !== gen && m.gen !== 0)) return;",         // C-52 line 1
+  GEN_TEST: "(m.gen !== gen && m.gen !== 0)",
+  CLOSE: "if (gate === -1 && !sent) { open = false; credit = 0; return; }",                      // C-52 line 2
+  OPEN_VD: "if (gen === 1 || vd) opened();",                                                    // C-52: the hello listener
+  LATE_D: 'if (!took) later(cg);\n        else try { transport.post("lw:mb:bye", { id: id, gen: cg }); } catch (e) {',   // C-55 in dispose(): the delayed / at-once choice
+  CATCH_B: 'if (!took) later(cg);\n      else try { transport.post("lw:mb:bye", { id: id, gen: cg }); } catch (e2) { /* e wins */ }',   // C-50: the constructor catch
+  CATCH_L: "if (!took) later(cg);\n      else try {",
+  TOOK_C: "var took = pv !== null || fbTail !== 0;",                                             // C-50: what the constructor catch reads
+  SAY: "say = !dead && !sealed && nx === null",                                                 // C-50 in dispose()
+  HAS: "if (reg.has(id)) return;",                                                              // C-55 inside later()
+  KBYE: 'else if (!sealed) transport.post("lw:mb:bye", { id: id, gen: cg });',                   // C-50 in kill()
+  OFF_C56: "offAll(ol, ol2, null, null, false)",                                                // C-53: C-56's late line
+  OFF_CATCH: "offAll(oh, oa, on, ob, false);",                                                  // C-53: the producer's constructor catch
+  OFF_RETIRE: "offAll(oh, oa, on, ob, rethrow);",                                               // C-53: retire()
+  UNDO: "{ credit++; fbn = (fbn - 1) | 0; }",                                                   // C-6: the throw's undo (the latch must stay)
+  RE_STATE: /(if \(!sealed\) reg\.delete\(id\);\s*)if \(i32 !== null\) Atomics\.store\(i32, 65, 1\);/,   // C-41: dispose()'s STATE store
+  RE_RETIRE: /(if \(gate === -1 && !sent\) \{ open = false; credit = 0; return; \}\s*)retire\(false\);/,   // C-52 line 3
+};
+// one edit = [anchor string | RegExp, replacement]; exactly one match each, else "source drifted"
+function byText(...edits) {
+  return edits.reduce((t, [a, to]) => {
+    if (typeof a === "string") return splice(t, a, to);
+    const n = (t.match(new RegExp(a.source, "g")) || []).length;
+    if (n !== 1) throw new Error("MP: source drifted -- /" + a.source + "/ matches " + n + " times, expected 1");
+    return t.replace(a, to);
+  }, SRC);
+}
+const byMod = (...edits) => importText(byText(...edits));
+const byInGuard = (to) => [BYA.GUARD, BYA.GUARD.replace(BYA.GEN_TEST, to)];
+// the controls (gen.py's mutants), each a list of edits
+const BYM = {
+  noRetire: [[BYA.RE_RETIRE, "$1"]],
+  noClose: [[BYA.CLOSE, "if (gate === -1 && !sent) return;"]],
+  ad14: [[BYA.CLOSE, ""]],
+  noCredit0: [[BYA.CLOSE, BYA.CLOSE.replace("open = false; credit = 0;", "open = false;")]],
+  noOpenF: [[BYA.CLOSE, BYA.CLOSE.replace("open = false; credit = 0;", "credit = 0;")]],
+  gen1: [byInGuard("m.gen !== 1")],
+  anyGen: [[BYA.GUARD, BYA.GUARD.replace(" || " + BYA.GEN_TEST, "")]],
+  noVdOpen: [[BYA.OPEN_VD, "if (gen === 1) opened();"]],
+  byeSync: [[BYA.LATE_D, BYA.LATE_D.replace("!took", "false")]],
+  freshVd: [[BYA.LATE_D, BYA.LATE_D.replace("!took", "!took && sg === 0")]],
+  delayAttached: [[BYA.LATE_D, BYA.LATE_D.replace("!took", "fbTail === 0")]],
+  noHas: [[BYA.HAS, ""]],
+  sealedBye: [[BYA.SAY, "say = !dead && nx === null"]],
+  sayDead: [[BYA.SAY, "say = !sealed && nx === null"]],
+  sayParked: [[BYA.SAY, "say = !dead && !sealed"]],
+  off3: [[BYA.OFF_C56, "offAll(ol, null, null, null, false)"]],
+  catchOff: [[BYA.OFF_CATCH, "offAll(oh, oa, on, null, false);"]],
+  retireOff: [[BYA.OFF_RETIRE, "offAll(oh, oa, on, null, rethrow);"]],
+  gate4: [[BYA.GUARD, BYA.GUARD.replace("gate > 0", "gate === 4")]],
+  latchUndo: [[BYA.UNDO, "{ credit++; fbn = (fbn - 1) | 0; sent = false; }"]],
+  noState: [[BYA.RE_STATE, "$1"]],
+  sentAfter: [[BYA.LATCH, BYA.LATCH.replace("sent = true; ", "")], [BYA.SENTRET, BYA.SENTRET + "\n      sent = true;"]],
+  cg1: [[BYA.LATE_D, BYA.LATE_D.replaceAll("cg", "cg || 1")]],
+  noCatchLater: [[BYA.CATCH_L, "if (!took) { }\n      else try {"]],
+  catchLaterOnly: [[BYA.CATCH_B, "later(cg);"]],
+  killSealed: [[BYA.KBYE, BYA.KBYE.replace("else if (!sealed)", "else")]],
+  killCg1: [[BYA.KBYE, BYA.KBYE.replace("gen: cg", "gen: cg || 1")]],
+  catchTookRec: [[BYA.TOOK_C, "var took = fbTail !== 0;"]],
+  offsFirst: [[BYA.LATE_D, "offAll(os, orr, null, null, true); os = null; orr = null;\n        " + BYA.LATE_D]],
+  byeRethrow: [[BYA.RE_RETIRE, "$1retire(true);"]],
+};
+const byCtl = (name) => byMod(...BYM[name]);
+
+test("B3b-2 G0: every anchor of the B3b-2 table occurs exactly once in Worker.js; each control builds", T, async () => {
+  for (const [k, a] of Object.entries(BYA)) {
+    if (k === "GEN_TEST") continue;
+    if (typeof a === "string") splice(SRC, a, a); else assert.equal((SRC.match(new RegExp(a.source, "g")) || []).length, 1, k);
+  }
+  for (const k of Object.keys(BYM)) assert.ok(byText(...BYM[k]) !== SRC, "control " + k + " changes the text");
+});
+
+// ---- the rig: FIFO by-value transport pair with hand-driven microtasks (probe rig.mjs of BT0, ported). toB() = a message task on the
+// consumer's thread: it runs that thread's microtasks first. Run each leg inside byRun(): it swaps queueMicrotask for a hand queue. ----
+const byMicro = [];
+function byRun(fn) {
+  const q0 = globalThis.queueMicrotask; byMicro.length = 0;
+  globalThis.queueMicrotask = (f) => { byMicro.push(f); };
+  try { return fn(); } finally { globalThis.queueMicrotask = q0; byMicro.length = 0; }
+}
+const byFlush = () => { while (byMicro.length) byMicro.shift()(); };
+const BY_T = "BY T";
+const byBoom = () => { throw new Error(BY_T); };
+function byRig(M, { cap = 4, w = 1 } = {}) {
+  const mk = () => ({ M: new Map(), q: [], on(k, f) { (this.M.get(k) || this.M.set(k, new Set()).get(k)).add(f); return () => this.M.get(k).delete(f); } });
+  let a = null, b = null;
+  const S = { get a() { return a; }, get b() { return b; }, msgs: [], aThrow: () => false, bThrow: () => false, bAfter: () => false, hook: null, pre: null, onRec: null, v: 0, got: [] };
+  const give = (X, [k, d]) => { for (const f of [...(X.M.get(k) || [])]) try { f(d); } catch (e) { if (e.message !== BY_T) throw e; } };
+  a = mk(); b = mk();
+  a.post = (k, d) => { if (S.pre) S.pre(k); if (S.aThrow(k, d)) byBoom(); S.msgs.push(["P", k, { ...d }]); b.q.push([k, { ...d }]); };
+  b.post = (k, d) => {
+    if (S.pre) S.pre(k); if (S.bThrow(k, d)) byBoom();
+    S.msgs.push(["C", k, { ...d }]); a.q.push([k, { ...d }]);
+    if (S.hook) S.hook(k);
+    if (S.bAfter(k)) byBoom();
+  };
+  S.oneA = () => { if (a.q.length) give(a, a.q.shift()); };
+  S.oneB = () => { byFlush(); if (b.q.length) give(b, b.q.shift()); byFlush(); };
+  S.toA = () => { while (a.q.length) S.oneA(); };
+  S.toB = () => { byFlush(); while (b.q.length) S.oneB(); };
+  S.all = () => { do { S.toB(); S.toA(); } while (a.q.length || b.q.length || byMicro.length); };
+  S.C = (mode, c = cap) => M.mailbox(b, { capacity: c, words: w }, { role: "consumer", mode, onRecord: (x, i) => { S.got.push(x[i]); if (S.onRec) S.onRec(x[i]); } });
+  S.P = (mode) => { const p = M.mailbox(a, { capacity: cap, words: w }, { role: "producer", mode }); p.acc = []; return p; };
+  S.push = (p, n = 1) => {
+    let r = "";
+    for (let i = 0; i < n; i++) {
+      const x = ++S.v; let o;
+      try { o = p.push(new Int32Array(w).fill(x), 0); } catch (e) { if (e.message !== BY_T) throw e; o = "T"; }
+      if (o === 0) p.acc.push(x);
+      r += o;
+    }
+    return r;
+  };
+  S.rounds = (p, c, n) => { let r = ""; for (let i = 0; i < n; i++) { S.all(); r += S.push(p); S.all(); c.drain(); S.all(); } return r; };
+  S.lost = (p) => p.acc.filter((x) => !S.got.includes(x)).length;
+  S.listeners = (X) => [...X.M.values()].reduce((n, s) => n + s.size, 0);
+  S.byes = () => S.msgs.filter((m) => m[1] === "lw:mb:bye");
+  S.gens = (g, m) => { for (let i = 1; i < g; i++) S.P(m).dispose(); return S.P(m); };   // g - 1 producers of the id end first: the next is generation g
+  S.inj = (X, k, d) => { for (const f of [...(X.M.get(k) || [])]) f(d); };
+  return S;
+}
+const byLeg = (M, fn) => byRun(() => fn(M));
+const BY_ZERO = (n) => "0".repeat(n);
+
+// ---- BY1 (LEDGER E3, claims.mjs C): n records delivered to C1, then C2 (block or a task later): nothing lost, the producer is told ----
+// Hand: the bye retires a producer that has sent; under C2 every push is RETIRED (4). "auto" with cc=8 is a refused SAB (CAP 2 mismatch).
+function byBY1(M, mode, cc, n, later) {
+  const S = byRig(M), p = S.P(mode), c1 = S.C(mode, cc);
+  S.all(); S.rounds(p, c1, n); c1.dispose(); if (later) S.all();
+  const c2 = S.C(mode, cc);
+  return S.rounds(p, c2, 12) + "/" + S.lost(p);
+}
+const BY1_CELLS = [["transfer", 4], ["auto", 8]];
+test("B3b-2 BY1: n = 2, 4, 6 delivered to C1, then C2 (block or a task later): 4 x 12, lost 0 (transfer; auto with a refused SAB)", T, () => {
+  for (const [mode, cc] of BY1_CELLS) for (const n of [2, 4, 6]) for (const later of [false, true]) {
+    assert.equal(byLeg(NS, (M) => byBY1(M, mode, cc, n, later)), "4".repeat(12) + "/0", `BY1 ${mode} cc=${cc} n=${n} later=${later}`);
+  }
+});
+test("B3b-2 BY1 control: noRetire -> the bye closes nothing, the old run 000011111111 (n = 4)", T, async () => {
+  const M = await byCtl("noRetire");
+  for (const [mode, cc] of BY1_CELLS) assert.equal(byLeg(M, (X) => byBY1(X, mode, cc, 4, false)).split("/")[0], "000011111111", `BY1 noRetire ${mode}`);
+});
+
+// ---- BY2 (LEDGER E3, sched-E1 with a microtask after dispose()): nobody there, k = 3 pushed, then C2 ----
+// Gen 1: the bye reaches a producer that has sent nothing: window closed -> 111; C2's hello reopens it -> 0 x 12. Gen 2 with C1 attached (auto / shared):
+// the producer has sent into the SAB lane -> retired: 444, then 4 x 12.
+function byBY2(M, g, mode, k) {
+  const S = byRig(M), p = S.gens(g, mode);
+  S.toB(); const c1 = S.C(mode); S.toB(); if (g > 1) S.all();
+  c1.dispose(); byFlush(); S.toA();
+  const r = S.push(p, k); S.toB();
+  const c2 = S.C(mode), r2 = S.rounds(p, c2, 12);
+  return r + " " + r2 + " lost " + S.lost(p);
+}
+const BY2_WANT = (g, mode) => g === 1 ? "111 " + BY_ZERO(12) + " lost 0" : "444 " + "4".repeat(12) + " lost 0";
+test("B3b-2 BY2: a consumer gone for one delivery (a microtask after dispose()): gen 1 111 then 0 x 12, gen 2 attached 444 then 4 x 12, lost 0", T, () => {
+  for (const mode of ["auto", "shared", "transfer"]) assert.equal(byLeg(NS, (M) => byBY2(M, 1, mode, 3)), BY2_WANT(1, mode), "BY2 gen 1 " + mode);
+  for (const mode of ["auto", "shared"]) assert.equal(byLeg(NS, (M) => byBY2(M, 2, mode, 3)), BY2_WANT(2, mode), "BY2 gen 2 " + mode);
+});
+// The same with no microtask between dispose() and C2: the delayed bye finds C2 in the registry and is not sent. Only a transport that
+// delivers inside that block, to nobody, can do this. Hand: C2 attaches before the first push of the rounds, with FBN 3 against 0 delivered,
+// so it never reads the SAB: CAP (4) more are accepted, then FULL; 3 + 4 = 7 lost. In transfer only the 3 sent to nobody are lost.
+function byBY2Block(M, mode) {
+  const S = byRig(M), p = S.P(mode);
+  S.toB(); const c1 = S.C(mode); S.toB();
+  c1.dispose(); S.toA();
+  const r = S.push(p, 3); while (S.b.q.length) S.b.q.shift();    // nobody is there to take them
+  const c2 = S.C(mode), r2 = S.rounds(p, c2, 12);
+  return r + " " + r2 + " lost " + S.lost(p) + " byes " + S.byes().length;
+}
+test("B3b-2 BY2 (pin of a known limit): delivered to nobody inside the dispose-and-remount block: no bye, auto and shared lose 7 and end at FULL, transfer loses 3", TB, () => {
+  for (const mode of ["auto", "shared"]) assert.equal(byLeg(NS, (M) => byBY2Block(M, mode)), "000 000011111111 lost 7 byes 0", mode);
+  assert.equal(byLeg(NS, (M) => byBY2Block(M, "transfer")), "000 " + BY_ZERO(12) + " lost 3 byes 0");
+});
+test("B3b-2 BY2 control: noClose -> the old run, 000 then 000011111111 lost 7 (auto, shared) / 0 x 12 lost 3 (transfer)", T, async () => {
+  const M = await byCtl("noClose");
+  assert.equal(byLeg(M, (X) => byBY2(X, 1, "auto", 3)), "000 000011111111 lost 7");
+  assert.equal(byLeg(M, (X) => byBY2(X, 1, "shared", 3)), "000 000011111111 lost 7");
+  assert.equal(byLeg(M, (X) => byBY2(X, 1, "transfer", 3)), "000 " + BY_ZERO(12) + " lost 3");
+});
+test("B3b-2 BY2 control: gen1 (the guard tests m.gen !== 1) -> gen 1 000 then 000011111111 lost 7; gen 2 attached 000 then 044444444444 lost 4", T, async () => {
+  const M = await byCtl("gen1");
+  assert.equal(byLeg(M, (X) => byBY2(X, 1, "auto", 3)), "000 000011111111 lost 7", "gen 1: the consumer never learned a generation, its bye (gen 0) is ignored too");
+  for (const mode of ["auto", "shared"]) assert.equal(byLeg(M, (X) => byBY2(X, 2, mode, 3)), "000 044444444444 lost 4", "BY2 gen1 " + mode);
+});
+
+// ---- BY3: remount in one block (A took nothing; k records in flight): nothing lost, in order (pin); A attached: RETIRED ----
+function byBY3(M, g, mode, cc, k) {
+  const S = byRig(M), p = S.gens(g, mode), c1 = S.C(mode, cc);
+  S.all(); const r1 = S.push(p, k); c1.dispose();
+  const c2 = S.C(mode, cc), r = S.rounds(p, c2, 8);
+  return r1 + "," + r + (S.lost(p) === 0 && JSON.stringify(S.got) === JSON.stringify(p.acc) ? "/ok" : "/LOST");
+}
+// k = 4 in flight: the ring is full until C2 drains (hand: FULL once, then 0 x 7)
+const BY3_PIN = { 0: "," + BY_ZERO(8), 1: "0," + BY_ZERO(8), 4: "0000,1" + BY_ZERO(7) };
+test("B3b-2 BY3 (pin): remount in one block, gen 1 and 2, A took nothing, k = 0, 1, 4 in flight: lost 0, in order", TB, () => {
+  for (const g of [1, 2]) for (const [mode, cc] of BY1_CELLS) for (const k of [0, 1, 4]) {
+    assert.equal(byLeg(NS, (M) => byBY3(M, g, mode, cc, k)), BY3_PIN[k] + "/ok", `BY3 gen ${g} ${mode} cc=${cc} k=${k}`);
+  }
+});
+test("B3b-2 BY3: remount in one block, A attached (auto, shared at cc 4): the bye retires the producer, 4 x 8", T, () => {
+  for (const g of [1, 2]) for (const mode of ["auto", "shared"]) for (const k of [0, 1, 4]) {
+    const want = { 0: "", 1: "0", 4: "0000" }[k] + "," + "4".repeat(8);
+    assert.equal(byLeg(NS, (M) => byBY3(M, g, mode, 4, k)).split("/")[0], want, `BY3 attached gen ${g} ${mode} k=${k}`);
+  }
+});
+for (const name of ["byeSync", "freshVd"]) {
+  test(`B3b-2 BY3 control: ${name} -> red at k = 1 and 4: the sent record is retired (0,44444444 / 0000,44444444)`, T, async () => {
+    const M = await byCtl(name);
+    for (const g of [1, 2]) {
+      assert.equal(byLeg(M, (X) => byBY3(X, g, "transfer", 4, 0)).split("/")[0], "," + BY_ZERO(8), "k=0 stays green");
+      assert.equal(byLeg(M, (X) => byBY3(X, g, "transfer", 4, 1)).split("/")[0], "0," + "4".repeat(8));
+      assert.equal(byLeg(M, (X) => byBY3(X, g, "transfer", 4, 4)).split("/")[0], "0000," + "4".repeat(8));
+    }
+  });
+}
+test("B3b-2 BY3 control: delayAttached -> an attached A's bye is late: auto cc=4 gen 1 ,00004444 / 0,00044444 / 0000,44444444", T, async () => {
+  const M = await byCtl("delayAttached");
+  for (const [k, want] of [[0, ",00004444"], [1, "0,00044444"], [4, "0000,44444444"]]) assert.equal(byLeg(M, (X) => byBY3(X, 1, "auto", 4, k)).split("/")[0], want, "k=" + k);
+});
+
+// ---- BY4 (S8): B never learned a generation, left after A; k = 4 sent after B left; C comes ----
+// The bye carries gen 0 (never learned), which a gen-2 producer accepts: it retires at once -> 0000 (k = 4 sent), then 4 x 10.
+function byBY4(M, g, mode, cc, k) {
+  const S = byRig(M), p = S.gens(g, mode), a = S.C(mode, cc);
+  S.all(); a.dispose(); const b = S.C(mode, cc); S.all(); b.dispose();
+  const r0 = S.push(p, k); S.all();
+  const c = S.C(mode, cc);
+  return r0 + " " + S.rounds(p, c, 10);
+}
+test("B3b-2 BY4: unknown generation (S8), gen 2, k = 4 sent after B left: 0000, then 4 x 10 under C", T, () => {
+  for (const [mode, cc] of BY1_CELLS) assert.equal(byLeg(NS, (M) => byBY4(M, 2, mode, cc, 4)), "0000 " + "4".repeat(10), "BY4 " + mode);
+});
+test("B3b-2 BY4 control: cg1 (gen `cg || 1`) -> the gen-2 producer ignores the bye: 0000 then FULL for good, 1 x 10", T, async () => {
+  const M = await byCtl("cg1");
+  for (const [mode, cc] of BY1_CELLS) assert.equal(byLeg(M, (X) => byBY4(X, 2, mode, cc, 4)), "0000 " + "1".repeat(10), "BY4 cg1 " + mode);
+});
+
+// ---- BY5: a bye before any push, then a consumer a task later: 11 (window closed), then 0 x 8 (the hello reopens), gen 1 and 2 ----
+function byBY5(M, g, mode, cc) {
+  const S = byRig(M), p = S.gens(g, mode), c1 = S.C(mode, cc);
+  S.all(); c1.dispose(); S.all();
+  const r1 = S.push(p, 2), c2 = S.C(mode, cc);
+  return r1 + " " + S.rounds(p, c2, 8);
+}
+test("B3b-2 BY5: a bye before any push, then a consumer a task later: 11, then 0 x 8 (gen 1 and 2; transfer, refused SAB)", T, () => {
+  for (const g of [1, 2]) for (const [mode, cc] of BY1_CELLS) assert.equal(byLeg(NS, (M) => byBY5(M, g, mode, cc)), "11 " + BY_ZERO(8), `BY5 gen ${g} ${mode}`);
+});
+for (const [name, g1, g2] of [["ad14", "44 44444444", "44 44444444"], ["noCredit0", "00 00001111", "00 00001111"], ["noOpenF", "11 11111111", "11 11111111"], ["noVdOpen", "11 " + BY_ZERO(8), "11 11111111"]]) {
+  test(`B3b-2 BY5 control: ${name} -> gen 1 "${g1}", gen 2 "${g2}"`, T, async () => {
+    const M = await byCtl(name);
+    for (const [mode, cc] of BY1_CELLS) {
+      assert.equal(byLeg(M, (X) => byBY5(X, 1, mode, cc)), g1, `BY5 ${name} gen 1 ${mode}`);
+      assert.equal(byLeg(M, (X) => byBY5(X, 2, mode, cc)), g2, `BY5 ${name} gen 2 ${mode}`);
+    }
+  });
+}
+
+// ---- BY6 (pin): B made in the same block as A's dispose(): not one bye; 0 x 8 ----
+function byBY6(M, g, mode, cc) {
+  const S = byRig(M), p = S.gens(g, mode), a = S.C(mode, cc);
+  if (cc === 8 || mode === "transfer") S.all();
+  a.dispose(); const b = S.C(mode, cc), r = S.rounds(p, b, 8);
+  return S.byes().length + " " + r;
+}
+test("B3b-2 BY6 (pin): B made in the block of A's dispose(): 0 byes, 0 x 8 (gen 1 and 2, four modes / caps)", TB, () => {
+  for (const g of [1, 2]) for (const [mode, cc] of [["auto", 4], ["auto", 8], ["shared", 4], ["transfer", 4]]) {
+    assert.equal(byLeg(NS, (M) => byBY6(M, g, mode, cc)), "0 " + BY_ZERO(8), `BY6 gen ${g} ${mode} cc=${cc}`);
+  }
+});
+test("B3b-2 BY6 control: noHas (no `reg.has` test in later()) -> the bye lands behind B's hello and closes its window: 1 x 8", T, async () => {
+  const M = await byCtl("noHas");
+  for (const g of [1, 2]) for (const [mode, cc] of BY1_CELLS) assert.equal(byLeg(M, (X) => byBY6(X, g, mode, cc)).split(" ")[1], "11111111", `BY6 noHas gen ${g} ${mode}`);
+});
+
+// ---- BY7: a throwing bye. Fresh lane: silent. Served lane: dispose() throws after every off() ran (listeners 0), a second dispose() is silent.
+// kill(): it throws (listeners stay: C-13). One try each. Limit (C-51): the fallback producer, 4 records in flight, reads 0000 and then FULL. ----
+function byBY7(M, mode, how) {
+  const S = byRig(M), p = S.P(mode), c1 = S.C(mode, how === "fresh" ? 8 : 4);
+  S.all(); if (how !== "fresh") S.rounds(p, c1, 1);
+  let n = 0; const off0 = S.listeners(S.b);
+  S.bThrow = (k) => k === "lw:mb:bye" && ++n === 1;
+  let t = "silent";
+  try { if (how === "kill") S.inj(S.b, "lw:mb:rec", { id: 0, gen: 1, v: null }); else c1.dispose(); } catch (e) { t = "threw"; }
+  byFlush(); const l1 = S.listeners(S.b);
+  let t2 = "silent"; try { c1.dispose(); byFlush(); } catch (e) { t2 = "threw"; }
+  const r = S.push(p, 6); S.all(); const r2 = S.push(p, 2), c2 = S.C(mode), r3 = S.rounds(p, c2, 6);
+  return { t, ls: off0 + ">" + l1, t2, n, noC: r + "|" + r2, c2: r3 };
+}
+const BY7_WANT = {
+  "fresh auto": { t: "silent", ls: "2>0", t2: "silent", n: 1, noC: "000011|11", c2: "111111" },
+  "fresh shared": { t: "silent", ls: "2>0", t2: "silent", n: 1, noC: "555555|55", c2: "555555" },
+  "fresh transfer": { t: "silent", ls: "2>0", t2: "silent", n: 1, noC: "000011|11", c2: "111111" },
+  "served auto": { t: "threw", ls: "2>0", t2: "silent", n: 1, noC: "000044|44", c2: "444444" },
+  "served shared": { t: "threw", ls: "2>0", t2: "silent", n: 1, noC: "000044|44", c2: "444444" },
+  "served transfer": { t: "threw", ls: "2>0", t2: "silent", n: 1, noC: "000011|11", c2: "111111" },
+  "kill auto": { t: "threw", ls: "2>2", t2: "silent", n: 1, noC: "000044|44", c2: "444444" },
+  "kill shared": { t: "threw", ls: "2>2", t2: "silent", n: 1, noC: "000044|44", c2: "444444" },
+  "kill transfer": { t: "threw", ls: "2>2", t2: "silent", n: 1, noC: "000011|11", c2: "111111" },
+};
+test("B3b-2 BY7: a throwing bye: fresh lane silent; served lane and kill() throw once, every off() ran, a second dispose() is silent", T, () => {
+  for (const [k, want] of Object.entries(BY7_WANT)) { const [how, mode] = k.split(" "); assert.deepEqual(byLeg(NS, (M) => byBY7(M, mode, how)), want, "BY7 " + k); }
+});
+test("B3b-2 BY7 control: byeSync -> the fresh lane's bye is synchronous, its dispose() throws", T, async () => {
+  const M = await byCtl("byeSync");
+  for (const mode of ["auto", "shared", "transfer"]) assert.equal(byLeg(M, (X) => byBY7(X, mode, "fresh")).t, "threw", "BY7 byeSync " + mode);
+});
+test("B3b-2 BY7 control: delayAttached -> the served SAB lane's bye is delayed, its dispose() is silent", T, async () => {
+  const M = await byCtl("delayAttached");
+  for (const mode of ["auto", "shared"]) assert.equal(byLeg(M, (X) => byBY7(X, mode, "served")).t, "silent", "BY7 delayAttached " + mode);
+});
+
+// ---- BY8: fields exactly {id, gen}; a held bye; counts; stale and foreign byes ----
+test("B3b-2 BY8: the bye's fields are exactly {id, gen}: gen = the generation served, 0 when none was ever learned", T, () => {
+  byRun(() => {
+    for (const mode of ["transfer", "shared"]) for (const g of [1, 2]) {
+      const S = byRig(NS), p = S.gens(g, mode), c = S.C(mode);
+      S.all(); S.rounds(p, c, 1); c.dispose(); byFlush();
+      assert.deepEqual(S.byes().map((x) => x[2]), [{ id: 0, gen: g }], `BY8 fields gen ${g} ${mode}`);
+    }
+    const S = byRig(NS), c = S.C("transfer"); c.dispose(); byFlush();
+    assert.deepEqual(S.byes().map((x) => x[2]), [{ id: 0, gen: 0 }], "BY8 no producer ever seen: gen 0");
+  });
+});
+test("B3b-2 BY8: a held bye: one record delivered and acked, dispose(), 5 pushes: 00001 (transfer) / 00004 (shared); once released: 4", T, () => {
+  for (const [mode, want] of [["transfer", "00001"], ["shared", "00004"]]) {
+    byRun(() => {
+      const S = byRig(NS), p = S.P(mode), c = S.C(mode);
+      S.all(); S.push(p); S.all(); c.drain(); S.all(); c.dispose(); byFlush();
+      assert.equal(S.push(p, 5), want, "BY8 held " + mode);
+      S.all(); assert.equal(S.push(p), "4", "BY8 released " + mode);
+    });
+  }
+});
+// [bye count after the first act, after the second]
+function byBY8Counts(M, mode) {
+  const o = {};
+  { const S = byRig(M), p = S.P(mode), c = S.C(mode); S.all(); S.rounds(p, c, 1); c.dispose(); c.dispose(); byFlush(); o.twice = S.byes().length; }
+  { const S = byRig(M), p = S.P(mode), c = S.C(mode); S.all(); S.rounds(p, c, 1); S.inj(S.b, "lw:mb:rec", { id: 0, gen: 1, v: null }); byFlush(); const n1 = S.byes().length; try { c.dispose(); } catch (e) { /* none expected */ } byFlush(); o.malformed = [n1, S.byes().length]; }
+  { const S = byRig(M), p = S.P(mode), c = S.C(mode); S.all(); S.rounds(p, c, 1); S.push(p, 1); S.toB(); S.b.__lwMb.consumer.get(0)(); c.drain(); c.dispose(); byFlush(); o.sealed = S.byes().length; }
+  for (const how of ["dispose", "kill"]) {
+    const S = byRig(M), p = S.P(mode), c = S.C(mode); S.all(); S.push(p, 2); S.toB(); p.dispose(); const p2 = S.P(mode); S.toB(); S.msgs.length = 0;
+    if (how === "dispose") c.dispose(); else S.inj(S.b, "lw:mb:rec", { id: 0, gen: 1, v: null });
+    byFlush();
+    o[how] = S.byes().length + "/" + S.msgs.filter((x) => x[1] === "lw:mb:nak" && x[2].why === 7).length;
+  }
+  return o;
+}
+const BY8_WANT = { twice: 1, malformed: [1, 1], sealed: 0, dispose: "0/0", kill: "0/1" };   // dispose() once; kill then dispose(); sealed; offer parked: bye count / why 7 count
+test("B3b-2 BY8: bye counts: dispose() 1; malformed rec 1 and a later dispose() still 1; sealed 0; offer parked 0 (a why 7 only from kill())", T, () => {
+  for (const mode of ["transfer", "shared"]) assert.deepEqual(byLeg(NS, (M) => byBY8Counts(M, mode)), BY8_WANT, "BY8 counts " + mode);
+});
+test("B3b-2 BY8 control: sayDead (no `!dead`) -> the dispose() after the kill posts a second bye: [1, 2]", T, async () => {
+  const M = await byCtl("sayDead");
+  for (const mode of ["transfer", "shared"]) assert.deepEqual(byLeg(M, (X) => byBY8Counts(X, mode)).malformed, [1, 2], "BY8 sayDead " + mode);
+});
+test("B3b-2 BY8 control: sealedBye (no `!sealed`) -> a sealed consumer posts one: 1", T, async () => {
+  const M = await byCtl("sealedBye");
+  for (const mode of ["transfer", "shared"]) assert.equal(byLeg(M, (X) => byBY8Counts(X, mode)).sealed, 1, "BY8 sealedBye " + mode);
+});
+test("B3b-2 BY8 control: sayParked (no `nx === null`) -> dispose() with an offer parked posts a bye: 1/0", T, async () => {
+  const M = await byCtl("sayParked");
+  for (const mode of ["transfer", "shared"]) { const o = byLeg(M, (X) => byBY8Counts(X, mode)); assert.equal(o.dispose, "1/0", "BY8 sayParked dispose " + mode); assert.equal(o.kill, "0/1", "kill() is unchanged"); }
+});
+function byBY8Foreign(M, mode, d) {
+  const S = byRig(M), p = S.gens(2, mode), c = S.C(mode);
+  S.all(); const r0 = S.rounds(p, c, 1); S.inj(S.a, "lw:mb:bye", d);
+  return r0 + S.rounds(p, c, 4);
+}
+test("B3b-2 BY8 (pin): a stale gen 1 bye on a serving gen 2 producer, and a bye of another id: ignored (00000); the anyGen control is the gate", TB, () => {
+  for (const mode of ["transfer", "shared"]) for (const d of [{ id: 0, gen: 1 }, { id: 1, gen: 2 }, { id: 0, gen: 3 }]) {
+    assert.equal(byLeg(NS, (M) => byBY8Foreign(M, mode, d)), "00000", `BY8 foreign ${mode} ${JSON.stringify(d)}`);
+  }
+});
+test("B3b-2 BY8 control: anyGen (no generation test) -> the stale gen 1 bye retires the serving gen 2 producer: 04444", T, async () => {
+  const M = await byCtl("anyGen");
+  for (const mode of ["transfer", "shared"]) assert.equal(byLeg(M, (X) => byBY8Foreign(X, mode, { id: 0, gen: 1 })), "04444", "BY8 anyGen " + mode);
+});
+
+// ---- BY9: listeners and registry around the producer's listener 4 (C-53, C-56) ----
+const byMkS = () => ({ M: new Map(), o: null, on(k, f) { (this.M.get(k) || this.M.set(k, new Set()).get(k)).add(f); return () => this.M.get(k).delete(f); }, post(k, d) { for (const f of [...(this.o.M.get(k) || [])]) f({ ...d }); } });
+const byCount = (x) => { let n = 0; for (const s of x.M.values()) n += s.size; return n; };
+// an attached ack and a bye delivered INSIDE the producer's constructor (a sync transport): the lane ends in its own constructor
+function byBY9a(M) {
+  const y = byMkS();
+  y.post = (k) => { if (k === "lw:mb:sab") for (const [t, d] of [["lw:mb:ack", { id: 0, gen: y.__lwMb.gen, delivered: 0, attached: true }], ["lw:mb:bye", { id: 0, gen: y.__lwMb.gen }]]) for (const f of [...(y.M.get(t) || [])]) f(d); };
+  const q = M.mailbox(y, CB, { role: "producer" });
+  let z; try { M.mailbox(y, CB, { role: "producer" }); z = "constructs"; } catch (e) { z = "already live"; }
+  return q.push([1], 0) + " " + z + " " + byCount(y);
+}
+// a why 7 replayed inside on("lw:mb:nak"): retire() runs before offBye exists (C-53)
+function byBY9b(M) {
+  const x = byMkS(), on = x.on;
+  x.on = function (k, f) { const o = on.call(this, k, f); if (k === "lw:mb:nak") f({ id: 0, gen: 1, why: 7 }); return o; };
+  x.post = () => {};
+  const q = M.mailbox(x, CB, { role: "producer" });
+  return q.push([1], 0) + " " + byCount(x) + " " + x.__lwMb.producer.size;
+}
+// the constructor's offer post() throws
+function byBY9c(M) {
+  const S = byRig(M); let n = 0, t = "no throw";
+  S.aThrow = (k) => k === "lw:mb:sab" && ++n === 1;
+  try { S.P("shared"); } catch (e) { t = e.message; }
+  const ls = S.listeners(S.a), reg = S.a.__lwMb.producer.size;
+  let again; try { S.P("shared"); again = "constructs"; } catch (e) { again = "id taken"; }
+  return t + " " + ls + " " + reg + " " + again;
+}
+// a bye retires the lane: no listener, no registry entry
+function byBY9d(M, mode) {
+  const S = byRig(M), p = S.P(mode), c = S.C(mode);
+  S.all(); S.rounds(p, c, 1); c.dispose(); S.all();
+  const r = S.push(p), o = r + " " + S.listeners(S.a) + " " + S.listeners(S.b) + " " + S.a.__lwMb.producer.size + " " + S.b.__lwMb.consumer.size;
+  p.dispose(); return o + " " + S.listeners(S.a);
+}
+// a W mismatch on a sync transport: the bye arrives inside the first record's post(), not inside the constructor
+function byBY9e(M) {
+  const a = byMkS(), b = byMkS(); a.o = b; b.o = a;
+  M.mailbox(b, CB, { role: "consumer", onRecord() {} });
+  const p = M.mailbox(a, { capacity: 4, words: 2 }, { role: "producer" }); let r = "";
+  for (let i = 0; i < 6; i++) r += p.push([1, 2], 0);
+  p.dispose(); return r;
+}
+test("B3b-2 BY9: attached ack + bye inside the producer's constructor: push 4, the id constructs again, no listener left", T, () => {
+  assert.equal(byLeg(NS, byBY9a), "4 constructs 0");
+});
+test("B3b-2 BY9 (pin): a why 7 replayed inside on('lw:mb:nak'): push 4, 0 listeners, registry 0", TB, () => {
+  assert.equal(byLeg(NS, byBY9b), "4 0 0");
+});
+test("B3b-2 BY9 control: off3 (C-56's late offAll without the bye listener) -> 1 listener is left", T, async () => {
+  const M = await byCtl("off3");
+  assert.equal(byLeg(M, byBY9b), "4 1 0");
+});
+test("B3b-2 BY9 (pin): the constructor's offer post() throws: the throw reaches the caller, 0 listeners, registry 0, the id is free (catchOff is the gate)", TB, () => {
+  assert.equal(byLeg(NS, byBY9c), BY_T + " 0 0 constructs");
+});
+test("B3b-2 BY9 control: catchOff (the constructor catch without offBye) -> 1 listener is left", T, async () => {
+  const M = await byCtl("catchOff");
+  assert.equal(byLeg(M, byBY9c), BY_T + " 1 0 constructs");
+});
+test("B3b-2 BY9: a bye retires the lane (transfer, shared): push 4, no listener on either side, both Maps empty; dispose() leaves 0", T, () => {
+  for (const mode of ["transfer", "shared"]) assert.equal(byLeg(NS, (M) => byBY9d(M, mode)), "4 0 0 0 0 0", "BY9 " + mode);
+});
+test("B3b-2 BY9 control: retireOff (retire() without offBye) -> the producer's bye listener stays: 1", T, async () => {
+  const M = await byCtl("retireOff");
+  for (const mode of ["transfer", "shared"]) assert.equal(byLeg(M, (X) => byBY9d(X, mode)).split(" ")[1], "1", "BY9 retireOff " + mode);
+});
+test("B3b-2 BY9: sync transport, W mismatch, 6 pushes: 044444 (the first record is sent, the bye comes back inside it)", T, () => {
+  assert.equal(byLeg(NS, byBY9e), "044444");
+});
+test("B3b-2 BY9 control: sentAfter (the latch set after the post) -> 011111", T, async () => {
+  const M = await byCtl("sentAfter");
+  assert.equal(byLeg(M, byBY9e), "011111");
+});
+// 64 remounts: tracker 0 after 2 settles, listeners 0, Maps 0; one pinned SAB keeps the tracker non-empty (the tracker can see a leak)
+async function byBY9f(M, leg, pin) {
+  const { tracker } = makeTracker(), keep = [], seen = new WeakSet(), x = new Int32Array([7]), q0 = globalThis.queueMicrotask;
+  let sabs = 0, S;
+  byMicro.length = 0; globalThis.queueMicrotask = (f) => { byMicro.push(f); };
+  try {
+    S = byRig(M);
+    (function () {
+    const tap = () => { for (const [, k, d] of S.msgs) if (k === "lw:mb:sab" && d.sab && !seen.has(d.sab)) { seen.add(d.sab); sabs++; tracker.track(d.sab, NOOP_CLEANUP, "sab"); if (pin && sabs === 1) keep.push(d.sab); } S.msgs.length = 0; };
+    const post = S.a.post; S.a.post = (k, d) => { S.msgs.length = 0; const r = post(k, { ...d }); tap(); return r; };
+    const mk = (id, mode) => { const cb = () => {}; tracker.track(cb, NOOP_CLEANUP, "cb"); return M.mailbox(S.b, CB, { role: "consumer", mode, id, onRecord: cb }); };
+    if (leg === "ids") {
+      for (let i = 0; i < 64; i++) { const mode = i & 1 ? "transfer" : "shared", p = M.mailbox(S.a, CB, { role: "producer", mode, id: i }), c = mk(i, mode); S.all(); p.push(x, 0); S.all(); c.drain(); S.all(); c.dispose(); S.all(); p.push(x, 0); }
+    } else {
+      let p = M.mailbox(S.a, CB, { role: "producer", mode: "auto", id: 0 }), full = 0;
+      for (let i = 0; i < 64; i++) {
+        const c = mk(0, "auto"); S.all();
+        for (let k = 0; k < 6; k++) { const o = p.push(x, 0); if (o === 4) { p = M.mailbox(S.a, CB, { role: "producer", mode: "auto", id: 0 }); full = 0; } else if (o === 1) full++; S.all(); c.drain(); S.all(); }
+        if (full > 3) { p.dispose(); p = M.mailbox(S.a, CB, { role: "producer", mode: "auto", id: 0 }); full = 0; }
+        c.dispose(); S.all();
+      }
+      S.all(); if (p.push(x, 0) !== 4) p.dispose();
+    }
+    })();
+  } finally { globalThis.queueMicrotask = q0; }
+  byMicro.length = 0; S.msgs.length = 0;
+  if (typeof globalThis.gc !== "function") return null;
+  await settle(); await settle();
+  return { tracked: tracker.size(), listeners: S.listeners(S.a) + S.listeners(S.b), maps: S.a.__lwMb.producer.size + S.b.__lwMb.consumer.size, sabs };
+}
+test("B3b-2 BY9: 64 remounts (nobody calls the producers' dispose()): tracker 0 after 2 settles, listeners 0, Maps 0; a pinned SAB shows as >= 1", T, async () => {
+  for (const leg of ["ids", "one"]) {
+    const o = await byBY9f(NS, leg, false);
+    if (o === null) {   // no gc() (`npm test`): this test runs itself again with it, and fails when that run fails, skips or finds no test
+      assert.equal(process.env.LW_MB_GC_RERUN, undefined, "BY9 remounts: no gc() in the re-run either");
+      const r = spawnSync(process.execPath, ["--expose-gc", "--test", "--test-reporter=tap", "--test-name-pattern=BY9: 64 remounts", fileURLToPath(import.meta.url)],
+        { encoding: "utf8", timeout: 25000, env: { ...process.env, NODE_TEST_CONTEXT: undefined, LW_MB_GC_RERUN: "1" } });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /^ok \d+ - B3b-2 BY9: 64 remounts(?!.*# (SKIP|TODO))/m);
+      return;
+    }
+    assert.deepEqual({ tracked: o.tracked, listeners: o.listeners, maps: o.maps }, { tracked: 0, listeners: 0, maps: 0 }, "BY9 remounts " + leg);
+    const q = await byBY9f(NS, leg, true);
+    assert.ok(q.tracked >= 1, "BY9 remounts " + leg + ": the pinned SAB is seen by the tracker");
+  }
+});
+
+// ---- BY10 (pin): "shared" REJECTED (5), then a bye: stays 5 ----
+function byBY10(M) {
+  const S = byRig(M), p = S.P("shared"), c = S.C("shared", 8);
+  S.all(); const r = S.push(p, 2); c.dispose(); S.all();
+  return r + " " + S.push(p, 2);
+}
+test("B3b-2 BY10 (pin): a shared lane at REJECTED (5) stays 5 after a bye", TB, () => { assert.equal(byLeg(NS, byBY10), "55 55"); });
+test("B3b-2 BY10 control: gate4 (the guard is `gate === 4`, not `gate > 0`) -> the bye retires a REJECTED lane: 55 44", T, async () => {
+  const M = await byCtl("gate4");
+  assert.equal(byLeg(M, byBY10), "55 44");
+});
+
+// ---- BY11: a rec post() that throws without sending, then the consumer leaves: T, then 4 (RETIRED), accepted 0 ----
+function byBY11(M, mode, cc, hold, c2) {
+  const S = byRig(M), p = S.P(mode); let c;
+  if (hold) { S.b.q.length = 0; c = S.C(mode, cc); S.toA(); S.b.q.length = 0; } else { c = S.C(mode, cc); S.all(); }
+  let n = 0; S.aThrow = (k) => k === "lw:mb:rec" && ++n === 1;
+  const r = S.push(p, 1); c.dispose(); S.all();
+  const r1 = S.push(p, 2); let r2 = "";
+  if (c2) { const d = S.C(mode, cc); r2 = S.rounds(p, d, 8); }
+  return r + " " + r1 + " " + r2 + " acc " + p.acc.length;
+}
+const BY11_CELLS = [["transfer", 4, 0], ["auto", 8, 0], ["auto", 4, 1]];
+test("B3b-2 BY11: a rec post() throws without sending, then the consumer leaves: T, then 44, accepted 0 (and 4 x 8 under a new consumer)", T, () => {
+  for (const [mode, cc, hold] of BY11_CELLS) {
+    assert.equal(byLeg(NS, (M) => byBY11(M, mode, cc, hold, false)), "T 44  acc 0", `BY11 ${mode} cc=${cc} hold=${hold}`);
+    assert.equal(byLeg(NS, (M) => byBY11(M, mode, cc, hold, true)), "T 44 44444444 acc 0", `BY11 C2 ${mode} cc=${cc} hold=${hold}`);
+  }
+});
+test("B3b-2 BY11 control: latchUndo (the latch cleared on a throw) -> the bye only closes the window: T 11, then 0 x 8 under a new consumer", T, async () => {
+  const M = await byCtl("latchUndo");
+  for (const [mode, cc, hold] of BY11_CELLS) {
+    assert.equal(byLeg(M, (X) => byBY11(X, mode, cc, hold, false)), "T 11  acc 0", `BY11 latchUndo ${mode}`);
+    assert.equal(byLeg(M, (X) => byBY11(X, mode, cc, hold, true)), "T 11 00000000 acc 8", `BY11 latchUndo C2 ${mode}`);
+  }
+});
+
+// ---- BY12 (pin, by trace): dispose() inside serve()'s attaching-ack post(), run before the send. Nothing sent before: 0000, then 4 (4 accepted).
+// Records sent before: 4 at once. C posts hello, bye, ack. ----
+function byBY12(M, mode, g, k) {
+  const S = byRig(M), p = S.gens(g, mode);
+  S.toB(); const c = S.C(mode); S.toA();
+  const r0 = k ? S.push(p, k) : "-"; let n = 0;
+  S.pre = (x) => { if (x === "lw:mb:ack" && ++n === 1) c.dispose(); };
+  S.all(); S.pre = null;
+  const order = S.msgs.filter((x) => x[0] === "C").map((x) => x[1].slice(6)).join();
+  return r0 + " " + S.push(p, 12) + " acc " + p.acc.length + " " + (k ? order : order.replace("bye,", ""));   // k = 0 is a pin: the bye's position is not compared
+}
+test("B3b-2 BY12: dispose() inside the attaching ack's post(): two records sent before: 4 at once (base: 6 accepted)", T, () => {
+  for (const mode of ["auto", "shared"]) assert.equal(byLeg(NS, (M) => byBY12(M, mode, 1, 2)), "00 444444444444 acc 2 hello,bye,ack", "BY12 sent before " + mode);
+});
+test("B3b-2 BY12 (pin): dispose() inside the attaching ack's post(): nothing sent before: 0000, then 4 (4 accepted)", TB, () => {
+  for (const mode of ["auto", "shared"]) for (const g of [1, 2]) for (const k of [0]) {
+    const want = "- 000044444444 acc 4 hello,ack";
+    assert.equal(byLeg(NS, (M) => byBY12(M, mode, g, k)), want, `BY12 ${mode} gen ${g} k=${k}`);
+  }
+});
+test("B3b-2 BY12 control: noState (dispose() without its STATE store) -> the SAB producer is not told: 000011111111", T, async () => {
+  const M = await byCtl("noState");
+  for (const mode of ["auto", "shared"]) assert.equal(byLeg(M, (X) => byBY12(X, mode, 1, 0)), "- 000011111111 acc 4 hello,ack", "BY12 noState " + mode);
+});
+
+// ---- BY13 (pin, by trace): a real WorkerHandle: dispose(), terminate(), spawn() in one block by a consumer that took nothing, a new one a task later ----
+const byNap = () => new Promise((r) => setTimeout(r, 0));
+async function byBY13(M, mode, cc, when) {
+  const h = M.defineWorker((ctx) => { let p = null, v = 0; ctx.on("make", (m) => { p = ctx.mailbox({ capacity: 4, words: 1 }, { role: "producer", mode: m }); }); ctx.on("go", () => { ctx.post("code", p.push([++v], 0)); }); }).spawn();
+  let codes = ""; h.on("code", (c) => { codes += c; });
+  const got = [], C = () => M.mailbox(h, { capacity: cc, words: 1 }, { role: "consumer", mode, onRecord: (x, i) => got.push(x[i]) });
+  let c;
+  if (when === "before the offer") { c = C(); h.post("make", mode); } else { h.post("make", mode); await byNap(); c = C(); await byNap(); if (when === "after 1 record") { h.post("go"); await byNap(); c.drain(); await byNap(); } }
+  const n0 = got.length; codes = "";
+  c.dispose(); h.terminate(); h.spawn(); h.post("make", mode); await byNap(); h.post("go"); await byNap();
+  const early = codes; codes = ""; c = C(); await byNap();
+  for (let i = 0; i < 12; i++) { h.post("go"); await byNap(); c.drain(); await byNap(); }
+  const o = { early, then: codes, delivered: got.length - n0 };
+  c.dispose(); h.terminate(); return o;
+}
+const BY13_CELLS = [["auto", 4], ["auto", 8], ["shared", 4], ["transfer", 4]].flatMap(([m, cc]) => ["before the offer", "after the answer", "after 1 record"].map((w) => [m, cc, w]));
+test("B3b-2 BY13 (pin): dispose(), terminate(), spawn() in one block, a consumer a task later: 12 of 12 delivered, 0 x 12 (12 cells)", TB, async () => {
+  for (const [mode, cc, when] of BY13_CELLS) assert.deepEqual(await byBY13(NS, mode, cc, when), { early: "1", then: BY_ZERO(12), delivered: 12 }, `BY13 ${mode} cc=${cc} ${when}`);
+});
+test("B3b-2 BY13 control: ad14 (the bye never closes the window) -> 4 x 12, 0 delivered, where the consumer took nothing (before the offer; refused SAB / transfer after the answer)", T, async () => {
+  const M = await byCtl("ad14");
+  for (const [mode, cc, when] of BY13_CELLS) {
+    if (!(when === "before the offer" || (when === "after the answer" && (mode === "transfer" || cc === 8)))) continue;
+    const o = await byBY13(M, mode, cc, when);
+    assert.deepEqual({ then: o.then, delivered: o.delivered }, { then: "4".repeat(12), delivered: 0 }, `BY13 ad14 ${mode} cc=${cc} ${when}`);
+  }
+});
+
+// ---- BY14 (Q2): the consumer's hello post() sends, then throws: nobody there, then a consumer ----
+function byBY14(M, mode, micro) {
+  const S = byRig(M), p = S.P(mode);
+  S.toB(); let n = 0; S.bAfter = (k) => k === "lw:mb:hello" && ++n === 1;
+  try { S.C(mode); } catch (e) { /* the constructor throws */ }
+  S.bAfter = () => false;
+  if (micro) byFlush();
+  S.toA(); const r0 = S.push(p, 4); S.all();
+  const c = S.C(mode);
+  return r0 + " " + S.rounds(p, c, 10);
+}
+test("B3b-2 BY14: the hello's post() sends, then throws: producer 0000 with nobody there, then 4 x 10 (auto, transfer, shared)", T, () => {
+  for (const mode of ["auto", "transfer", "shared"]) assert.equal(byLeg(NS, (M) => byBY14(M, mode, false)), "0000 " + "4".repeat(10), "BY14 " + mode);
+});
+test("B3b-2 BY14: with the microtask run first (the bye leaves before the producer's turn): 1111, then 0 x 10", T, () => {
+  for (const mode of ["auto", "transfer"]) assert.equal(byLeg(NS, (M) => byBY14(M, mode, true)), "1111 " + BY_ZERO(10), "BY14 micro " + mode);
+});
+test("B3b-2 BY14 control: noCatchLater (the catch without `later`) -> the old run: transfer 1 x 10, auto 0000111111", T, async () => {
+  const M = await byCtl("noCatchLater");
+  assert.equal(byLeg(M, (X) => byBY14(X, "transfer", false)).split(" ")[1], "1".repeat(10));
+  assert.equal(byLeg(M, (X) => byBY14(X, "auto", false)).split(" ")[1], "0000111111");
+});
+
+// ---- BY15 (AD19 Q1, S13): the consumer takes k records INSIDE its hello post(), which then throws; a new consumer in the same block ----
+function byBY15(M, g, mode, cc, k) {
+  const S = byRig(M), p = S.gens(g, mode), c0 = S.C(mode, cc);
+  S.all(); const r0 = S.push(p, k); c0.dispose(); let n = 0;
+  S.hook = (x) => { if (x === "lw:mb:hello" && ++n === 1) while (S.b.q.length) { const [kk, d] = S.b.q.shift(); for (const f of [...(S.b.M.get(kk) || [])]) f(d); } };
+  S.bAfter = (x) => x === "lw:mb:hello" && n === 1;
+  let t = "no throw"; try { S.C(mode, cc); } catch (e) { t = "ctor threw"; }
+  S.hook = null; S.bAfter = () => false;
+  const c = S.C(mode, cc), r = S.rounds(p, c, 10);
+  return { t, r0, r, byes: S.byes().length };
+}
+test("B3b-2 BY15: k = 1, 2, 4 records taken inside the hello post(), which then throws; a new consumer in the block: 4 x 10, one bye", T, () => {
+  for (const g of [1, 2]) for (const [mode, cc] of BY1_CELLS) for (const k of [1, 2, 4]) {
+    assert.deepEqual(byLeg(NS, (M) => byBY15(M, g, mode, cc, k)), { t: "ctor threw", r0: BY_ZERO(k), r: "4".repeat(10), byes: 1 }, `BY15 gen ${g} ${mode} cc=${cc} k=${k}`);
+  }
+});
+test("B3b-2 BY15 control: catchLaterOnly (the catch with `later` only) -> k = 1, 2: 0 x 10 (lost with no signal); k = 4: FULL for good, 1 x 10", T, async () => {
+  const M = await byCtl("catchLaterOnly");
+  for (const g of [1, 2]) for (const [mode, cc] of BY1_CELLS) for (const k of [1, 2, 4]) {
+    assert.equal(byLeg(M, (X) => byBY15(X, g, mode, cc, k)).r, (k === 4 ? "1" : "0").repeat(10), `BY15 catchLaterOnly gen ${g} ${mode} cc=${cc} k=${k}`);
+  }
+});
+
+// ---- BY16 (pin, AD19 Q2, S14, transfer): killed by a malformed rec delivered inside its own hello post(), before the send: the bye leaves
+// ahead of the hello, the late message reopens the window: CAP records lost, then FULL. Accepted limit: it needs foreign code inside post(). ----
+function byBY16(M) {
+  const S = byRig(M), p = S.P("transfer"); S.b.q.push(["lw:mb:rec", { id: 0, gen: 1, v: null }]); let n = 0;
+  S.pre = (x) => { if (x === "lw:mb:hello" && ++n === 1) while (S.b.q.length) { const [kk, d] = S.b.q.shift(); for (const f of [...(S.b.M.get(kk) || [])]) f(d); } };
+  const c = S.C("transfer"); S.pre = null;
+  const order = S.msgs.filter((x) => x[0] === "C").map((x) => x[1].slice(6)).join();
+  S.all(); const r = S.push(p, 6); S.all(); c.dispose(); S.all();
+  const c2 = S.C("transfer");
+  return order + " " + r + " " + S.rounds(p, c2, 8);
+}
+test("B3b-2 BY16 (pin): killed inside its own hello post() before the send (transfer): push 000011, then 1 x 8 under a new consumer", TB, () => {
+  assert.equal(byLeg(NS, byBY16).split(" ").slice(1).join(" "), "000011 " + "1".repeat(8));
+});
+test("B3b-2 BY16: the same: the bye leaves ahead of the hello (C posts nak, bye, hello)", T, () => {
+  assert.equal(byLeg(NS, byBY16).split(" ")[0], "nak,bye,hello");
+});
+
+// ---- BY17 (AD20): the next consumer made by the transport inside the post() of the DELAYED bye. Before the send its hello leaves first and the bye
+// closes the window that hello opened: FULL for good, 0 lost. An accepted limit. After the send, or a task later, it is served. ----
+function byBY17(M, g, mode, cc, where) {
+  const S = byRig(M), p = S.gens(g, mode), c1 = S.C(mode, cc); let c2 = null;
+  S.all(); S.msgs.length = 0;
+  const h = (k) => { if (k === "lw:mb:bye" && c2 === null) c2 = S.C(mode, cc); };
+  if (where === "before the send") S.pre = h; else if (where === "after the send") S.hook = h;
+  c1.dispose(); byFlush(); S.pre = null; S.hook = null;
+  const made = c2 !== null; S.all(); if (!made) c2 = S.C(mode, cc);
+  const r = S.rounds(p, c2, 10);
+  return (made ? "inside " : "later ") + S.msgs.filter((x) => x[0] === "C").slice(0, 3).map((x) => x[1].slice(6)).join() + " " + r + " lost " + S.lost(p);
+}
+test("B3b-2 BY17 (limit, AD20): the next consumer made inside the delayed bye's post(), before the send: hello, bye; 1 x 10, lost 0 (base: 0 x 10)", T, () => {
+  for (const g of [1, 2]) for (const [mode, cc] of BY1_CELLS) {
+    assert.equal(byLeg(NS, (M) => byBY17(M, g, mode, cc, "before the send")), "inside hello,bye " + "1".repeat(10) + " lost 0", `BY17 gen ${g} ${mode} cc=${cc}`);
+  }
+});
+test("B3b-2 BY17: its two neighbours, made inside that post() after the send, or a task later: bye, hello, ack; 0 x 10, lost 0", T, () => {
+  for (const g of [1, 2]) for (const [mode, cc] of BY1_CELLS) for (const [where, made] of [["after the send", "inside"], ["a task later", "later"]]) {
+    assert.equal(byLeg(NS, (M) => byBY17(M, g, mode, cc, where)), made + " bye,hello,ack " + BY_ZERO(10) + " lost 0", `BY17 gen ${g} ${mode} cc=${cc} ${where}`);
+  }
+});
+
+// ---- BY18 (review R1a): five clauses no other test of this section runs, one control each ----
+const byGens = (S) => S.byes().map((x) => x[2].id + ":" + x[2].gen).join();   // every bye as id:gen
+const BY_OFF = "BY OFF";
+// every off() taken on X from now on removes its listener, then throws while o.on is true
+function byOffs(X) {
+  const o = { on: false }, on = X.on;
+  X.on = function (k, f) { const off = on.call(this, k, f); return () => { off(); if (o.on) throw new Error(BY_OFF); }; };
+  return o;
+}
+const byCatch = (fn) => { try { fn(); return "silent"; } catch (e) { return e.message; } };
+// a. the SAB is attached and 2 records sent before the ack are still on their way when the lane is sealed: drain() meets the gap and kills it
+function byBY18a(M) {
+  const S = byRig(M), p = S.P("auto"), c = S.C("auto");
+  S.toA(); let r = S.push(p, 2); S.oneB(); S.toA(); r += S.push(p, 2); S.msgs.length = 0;
+  const at = c.attached; S.b.__lwMb.consumer.get(0)(); c.drain(); byFlush();
+  return r + " " + at + ">" + c.attached + " byes [" + byGens(S) + "]";
+}
+test("B3b-2 BY18 a (pin): kill() on a sealed lane with a gap posts no bye; the killSealed control is the gate", TB, () => { assert.equal(byLeg(NS, byBY18a), "0000 true>false byes []"); });
+test("B3b-2 BY18 a control: killSealed (kill() without `!sealed`) -> one bye", T, async () => {
+  const M = await byCtl("killSealed");
+  assert.equal(byLeg(M, byBY18a), "0000 true>false byes [0:1]");
+});
+// b. a malformed rec kills a consumer that never learned a generation
+function byBY18b(M) {
+  const S = byRig(M); S.C("transfer"); S.inj(S.b, "lw:mb:rec", { id: 0, gen: 2, v: null }); byFlush();
+  return byGens(S);
+}
+test("B3b-2 BY18 b: kill() with no generation known: the bye says gen 0", T, () => { assert.equal(byLeg(NS, byBY18b), "0:0"); });
+test("B3b-2 BY18 b control: killCg1 (gen `cg || 1` in kill()) -> gen 1", T, async () => {
+  const M = await byCtl("killCg1");
+  assert.equal(byLeg(M, byBY18b), "0:1");
+});
+// c. the consumer attaches inside its hello post() and takes no record, the post() then throws; a new consumer in the same block
+function byBY18c(M) {
+  const S = byRig(M), p = S.P("auto"); let n = 0;
+  S.hook = (x) => { if (x === "lw:mb:hello" && ++n === 1) while (S.b.q.length) { const [k, d] = S.b.q.shift(); S.inj(S.b, k, d); } };
+  S.bAfter = (x) => x === "lw:mb:hello" && n === 1;
+  const t = byCatch(() => S.C("auto")); S.hook = null; S.bAfter = () => false;
+  const c = S.C("auto");
+  return t + " " + S.rounds(p, c, 10) + " byes [" + byGens(S) + "]";
+}
+test("B3b-2 BY18 c: attached inside its hello post(), which then throws; a new consumer in the block: 4 x 10, one bye", T, () => {
+  assert.equal(byLeg(NS, byBY18c), BY_T + " 4444444444 byes [0:1]");
+});
+test("B3b-2 BY18 c control: catchTookRec (the catch does not look at the attached SAB) -> 0000444444, no bye", T, async () => {
+  const M = await byCtl("catchTookRec");
+  assert.equal(byLeg(M, byBY18c), BY_T + " 0000444444 byes []");
+});
+// d. a served lane whose off() throws in dispose(): the bye goes first
+function byBY18d(M) {
+  const S = byRig(M), o = byOffs(S.b), p = S.P("transfer"), c = S.C("transfer");
+  S.rounds(p, c, 1); S.all(); o.on = true;
+  const t = byCatch(() => c.dispose()); o.on = false; S.all();
+  return t + " byes [" + byGens(S) + "] " + S.push(p, 6);
+}
+test("B3b-2 BY18 d: dispose() of a served lane whose off() throws: the throw gets out, one bye, then 444444", T, () => {
+  assert.equal(byLeg(NS, byBY18d), BY_OFF + " byes [0:1] 444444");
+});
+test("B3b-2 BY18 d control: offsFirst (dispose() detaches before the bye) -> no bye, 000011", T, async () => {
+  const M = await byCtl("offsFirst");
+  assert.equal(byLeg(M, byBY18d), BY_OFF + " byes [] 000011");
+});
+// e. the producer's own off() throws while a bye retires it, inside the transport's delivery
+function byBY18e(M) {
+  const S = byRig(M), o = byOffs(S.a), p = S.P("transfer"), c = S.C("transfer");
+  S.rounds(p, c, 1); S.all(); o.on = true; c.dispose();
+  const t = byCatch(() => S.all());
+  return t + " " + S.push(p);
+}
+test("B3b-2 BY18 e: the producer's off() throws on a bye: nothing reaches the transport, push 4", T, () => { assert.equal(byLeg(NS, byBY18e), "silent 4"); });
+test("B3b-2 BY18 e control: byeRethrow (the bye listener calls retire(true)) -> the throw reaches the transport", T, async () => {
+  const M = await byCtl("byeRethrow");
+  assert.equal(byLeg(M, byBY18e), BY_OFF + " 4");
+});
+
+// ---- E7 pin (LEDGER E7), "transfer", CAP 4: the transport drops one fallback record with nothing behind it, the producer ends, a new one follows:
+// it is served and nothing reports the loss. A PINNED LIMIT of the transport contract (a FIFO transport does not drop), not a gate of the fix. ----
+test("B3b-2 E7 pin (transfer, CAP 4): a dropped fallback record with nothing behind it, the producer ends, a new one follows: served, the loss is never reported", TB, () => {
+  byRun(() => {
+    const S = byRig(NS), p = S.P("transfer"), c = S.C("transfer");
+    S.all(); assert.equal(S.push(p, 3), "000");                                              // records 1, 2, 3
+    S.b.q.splice(S.b.q.findLastIndex(([k]) => k === "lw:mb:rec"), 1);                        // the transport drops record 3
+    S.toB(); S.toA(); c.drain(); S.all(); p.dispose();
+    const p2 = S.P("transfer");
+    assert.equal(S.rounds(p2, c, 6), "000000");                                              // records 4 .. 9
+    assert.deepEqual(S.got, [1, 2, 4, 5, 6, 7, 8, 9]);
+    assert.equal(S.lost(p), 1, "record 3 is lost");
+    assert.equal(S.msgs.filter((m) => m[1] === "lw:mb:nak" && m[2].why === 7).length, 0, "no why 7");
+    assert.equal(S.byes().length, 0, "no bye");
+  });
 });

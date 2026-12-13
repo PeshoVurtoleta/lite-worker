@@ -23,8 +23,8 @@
 // and GC events counted in main + 1 worker; torture/mailbox-alloc.mjs), MC (the
 // C3 / C3c / C4 SPLICE controls with their twins) and MO (the thread-order checker:
 // two threads stepped through every order of their atomic calls and posts, up to a
-// bound on forced switches, posts that throw included, with its own controls and two
-// red rows for LEDGER E3; torture/mb-orders.mjs, `npm run orders` for the long rows).
+// bound on forced switches, posts that throw included, with its own controls;
+// torture/mb-orders.mjs, `npm run orders` for the long rows).
 // No pending placeholders remain.
 //
 // Every gate ships a T9 control that MUST report failure; a gate that cannot

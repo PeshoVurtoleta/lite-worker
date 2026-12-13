@@ -441,7 +441,7 @@ function makeFrameChannel(transport, layout, options) {
 // SELF-CONTAINED, like makeFrameChannel: serialized verbatim into the worker
 // runtime via .toString(), so it references only its arguments and globals
 // (SharedArrayBuffer, crossOriginIsolated, Atomics, Int32Array, Float64Array,
-// Object, Math, Map, Error).
+// Object, Math, Map, Error, queueMicrotask).
 //
 // LAYOUT (Int32 word index; one lane per SAB in this release; a breaking change
 // if it moves -- the torture drives it directly):
@@ -476,14 +476,16 @@ function makeFrameChannel(transport, layout, options) {
 // slot, so it can see a corrupt word only then. drain() takes (TAIL - HEAD) | 0
 // and fails closed outside [0, CAP].
 // STATE is 0 from the producer's construction and goes to 1 once, for good. The
-// producer stores 1 when it gives up its SAB: dispose(), a nak, a construction
-// that failed, a corrupt position found at FULL, terminate() on main. A
+// producer stores 1 when it gives up its SAB: dispose(), a nak, a bye that ends
+// the lane, a construction that failed, a corrupt position found at FULL,
+// terminate() on main. A
 // consumer that attached stores 1 when it ends: dispose(), a fail-closed stop,
 // terminate() on main, a construction that failed after attaching. It also
 // stores 1 when it lets go of this SAB to serve a newer producer. One that ends
 // before it attached has no SAB and stores nothing. push() reads STATE only
 // when the ring is full: 1 there means the consumer takes no more records, so
-// push() returns RETIRED, not FULL. A producer of generation 2 or later also
+// push() returns RETIRED, not FULL. With a free slot it learns of that end from
+// the bye, when one comes (lw:mb:bye, below). A producer of generation 2 or later also
 // reads it when a hello arrives (lw:mb:sab, below). The consumer reads it only
 // on an offer it can read as a SAB: a retired one gets no answer, and the next
 // producer's offer is handled as usual. Once attached it does not read STATE:
@@ -512,7 +514,8 @@ function makeFrameChannel(transport, layout, options) {
 //               already retired re-posts it with sab null: a retired SAB gets
 //               no answer, and that producer cannot send before it has one.
 //               A repeat whose post() threw is posted again by push() while the
-//               window has never opened; that push() accepts nothing.
+//               window is closed: it has never opened, or a bye closed it. That
+//               push() accepts nothing.
 //   lw:mb:hello { id }             consumer -> producer, at construction.
 //   lw:mb:ack   { id, gen, delivered, attached }  consumer -> producer, gen =
 //               the producer it is for: the attaching answer (delivered = the
@@ -540,15 +543,36 @@ function makeFrameChannel(transport, layout, options) {
 //               (v a fresh Int32Array / Float64Array of W elements). gen tells
 //               a consumer that has seen no offer whose records these are; it
 //               is not read otherwise.
+//   lw:mb:bye   { id, gen }        consumer -> producer: this consumer has ended.
+//               gen = the producer it served, 0 when it never learned one; the
+//               producer ignores a gen that is neither 0 nor its own.
+//               At once: from dispose() or a constructor that throws, when this
+//               consumer had attached or received a record of that producer; from
+//               a fail-closed stop, but a producer whose offer waits then gets
+//               the nak why 7 in its place.
+//               One microtask later: from dispose() or a constructor that
+//               throws, when it had done neither, and only if no other consumer
+//               has the id by then. A transport closed before that loses it.
+//               Never: from a consumer that terminate() on its handle ended,
+//               from the dispose() after a fail-closed stop, from a dispose() while an
+//               offer waits, from a constructor whose listeners did not all go
+//               in. One whose post() threw is not repeated.
+//               A producer still on the fallback that has never tried to post a
+//               lw:mb:rec closes its window and waits for the next consumer.
+//               Any other one retires: its SAB is retired, or the next consumer
+//               would miss records whose credit never comes back. A lane that
+//               push() answers with REJECTED ignores it.
 // Credit: the producer's window is 0 until its consumer is known to listen, then
 // opens to CAP. For generation 1 the first hello, ack or nak opens it. A hello
 // has no gen, and a later producer may share its consumer with an earlier one
 // whose records still fill the fallback ring: its window opens only on its own
-// answer, an ack or a nak with its gen (why 7 opens nothing). Each lw:mb:rec
-// spends one before its post(), since the ack for it can come back inside that
-// post(); a post() that throws gives it back. Each ack returns the difference
-// between its `delivered` and the last count the producer accepted (a wrapping
-// Int32 subtraction); a
+// answer, an ack or a nak with its gen (why 7 opens nothing). A bye that does
+// not end the lane closes the window again, to 0. The next hello then opens it,
+// for a later generation too once that one has its verdict; without one it
+// waits for its own answer as before. Each lw:mb:rec spends one before its
+// post(), since the ack for it can come back inside that post(); a post() that
+// throws gives it back. Each ack returns the difference between its `delivered`
+// and the last count the producer accepted (a wrapping Int32 subtraction); a
 // `delivered` that is not an Int32, or a difference outside [0, CAP - window],
 // credits nothing and its `attached` is ignored, but the ack still opens the
 // window; a count the producer already accepted adds 0 when re-posted (an ack
@@ -675,8 +699,8 @@ function makeMailbox(transport, layout, options) {
       (typeof SharedArrayBuffer === "undefined" ? " (unavailable here)" : " under cross-origin isolation (COOP/COEP)")
     );
   }
-  // Every mode rides the typed plane: the handshake, the fallback records and
-  // the credit acks are all post()/on() messages.
+  // Every mode rides the typed plane: the handshake, the fallback records, the
+  // credit acks and the bye are all post()/on() messages.
   if (!transport || typeof transport.post !== "function" || typeof transport.on !== "function") {
     throw new Error(P + " needs a transport with post()/on() (the handshake and the fallback ride the typed plane)");
   }
@@ -722,9 +746,9 @@ function makeMailbox(transport, layout, options) {
   var vd = false;
   // Run every off() once, after teardown. rethrow: the first throw reaches the
   // caller after all have run; otherwise every throw is dropped.
-  function offAll(a, b, c, rethrow) {
-    var fs = [a, b, c], err = null, bad = false;
-    for (var q = 0; q < 3; q++) {
+  function offAll(a, b, c, d, rethrow) {
+    var fs = [a, b, c, d], err = null, bad = false;
+    for (var q = 0; q < 4; q++) {
       if (fs[q] === null) continue;
       try { fs[q](); } catch (e) { if (!bad) { bad = true; err = e; } }
     }
@@ -757,7 +781,10 @@ function makeMailbox(transport, layout, options) {
       Atomics.store(i32, 64, gen);
     }
     var meta = { id: id, gen: gen, sab: sab };
-    var offHello = null, offAck = null, offNak = null;
+    var offHello = null, offAck = null, offNak = null, offBye = null;
+    // A fallback record may have gone out. Set before its post(), which can deliver
+    // a bye, and never cleared, a throwing post() included.
+    var sent = false;
     // Teardown of the SAB side: a consumer that has not handled the offer yet
     // finds it retired and ignores it; one that attached does not read STATE.
     // The views go too: a listener left by a throwing off() must not pin the SAB.
@@ -767,10 +794,12 @@ function makeMailbox(transport, layout, options) {
     };
     // The window opens to CAP on the first consumer message for this lane: the
     // typed plane drops a record posted before the consumer's listener exists. An
-    // ack or nak must carry this lane's gen. A hello has none, so it opens gen 1
-    // only: a later producer may share its consumer with an earlier one, whose
-    // records can still fill the fallback ring, and waits for its own answer. No
-    // answer comes to an offer that did not go out: push() then repeats it (slow).
+    // ack or nak must carry this lane's gen. A hello has none, so before the
+    // verdict it opens gen 1 only: a later producer may share its consumer with
+    // an earlier one, whose records can still fill the fallback ring, and waits
+    // for its own answer. No answer comes to an offer that did not go out: push()
+    // then repeats it (slow). A bye can close the window again, only while no
+    // record was sent, so CAP is right the next time too.
     var opened = function () { if (!open) { open = true; credit = cap; } };
     // Repeat the offer, for a consumer that may have missed the first one. The flag
     // is cleared before the post, not after it: that post() can deliver another
@@ -794,10 +823,11 @@ function makeMailbox(transport, layout, options) {
     // can both run foreign code that pushes, attaches or ends this lane.
     var slow = function (src, off) {
       if (gate !== -1) return gate;
-      // With the window never opened, a lost repeat of the offer goes out first; a
-      // throw of its post() reaches the caller, and the next push() tries again.
-      // Once it has opened there is no repeat here: a consumer made later would
-      // attach, while records sent to the one before it are missing.
+      // With the window closed (never opened, or closed by a bye), a lost repeat
+      // of the offer goes out first; a throw of its post() reaches the caller,
+      // and the next push() tries again. With it open there is no repeat here: a
+      // consumer made later would attach, while records sent to the one before it
+      // are missing.
       if (credit === 0) { if (owed && !open) offer(); return 1; }
       var v = tcode === 1 ? new Float64Array(w) : new Int32Array(w);
       for (var k = 0; k < w; k++) v[k] = src[off + k];
@@ -806,7 +836,7 @@ function makeMailbox(transport, layout, options) {
       // the SAB; it loses nothing, and going on there would read src twice.
       if (gate !== -1 || credit === 0) return gate > 0 ? gate : 1;
       // Counted before post(): the ack for this record can come back inside it.
-      credit--; fbn = (fbn + 1) | 0; fly++;
+      sent = true; credit--; fbn = (fbn + 1) | 0; fly++;
       try {
         transport.post("lw:mb:rec", { id: id, gen: gen, v: v });
       } catch (e) {
@@ -821,18 +851,18 @@ function makeMailbox(transport, layout, options) {
     };
     // Retire the lane: close the gate, mark STATE retired and release the SAB
     // and its views (drop), free the id and move the transport's generation on,
-    // then remove the three listeners, each once. rethrow: true = the first throw
-    // of an off() reaches the caller (dispose), false = it is swallowed (push: the
-    // caller gets the code 4; terminate(); a refusal by the consumer). A retired
-    // lane stays as it is: its id may be in use again.
+    // then remove the four listeners, each once. rethrow: true = the first
+    // throw of an off() reaches the caller (dispose), false = it is swallowed
+    // (push: the caller gets the code 4; terminate(); a refusal or a bye from
+    // the consumer). A retired lane stays as it is: its id may be in use again.
     var retire = function (rethrow) {
       if (gate === 4) return;
       gate = 4;
       drop();
       reg.delete(id); hold.gen++;
-      var oh = offHello, oa = offAck, on = offNak;
-      offHello = null; offAck = null; offNak = null;
-      offAll(oh, oa, on, rethrow);
+      var oh = offHello, oa = offAck, on = offNak, ob = offBye;
+      offHello = null; offAck = null; offNak = null; offBye = null;
+      offAll(oh, oa, on, ob, rethrow);
     };
     // Cold path of push: the re-read HEAD leaves no free slot. ok = the distance
     // is exactly CAP: 1 FULL while STATE is 0. STATE 1 means the consumer has
@@ -846,7 +876,9 @@ function makeMailbox(transport, layout, options) {
     try {
       offHello = onOff("lw:mb:hello", function (m) {
         if (gate > 0 || !m || m.id !== id) return;
-        if (gen === 1) opened();
+        // vd: this lane had its answer and gets no other. Only a bye can have closed
+        // the window since, and this hello is the next consumer's.
+        if (gen === 1 || vd) opened();
         // STATE 1 here: a consumer attached and then ended. A new one ignores a
         // retired SAB, and this lane would wait for an answer for ever. An offer with
         // no SAB gets one, the refusal. The views stay: the first consumer's ack may
@@ -877,23 +909,33 @@ function makeMailbox(transport, layout, options) {
         if (mode === "shared") gate = 5;
         else mode = "transfer";
       });
+      // The consumer has ended (gen 0: it never learned one). On the fallback
+      // with no record sent the window only closes, and the next consumer opens
+      // it again. Otherwise the lane ends: its SAB is retired, or the next
+      // consumer would miss records, and their credit never comes back.
+      offBye = onOff("lw:mb:bye", function (m) {
+        if (gate > 0 || !m || m.id !== id || (m.gen !== gen && m.gen !== 0)) return;
+        if (gate === -1 && !sent) { open = false; credit = 0; return; }
+        retire(false);
+      });
       transport.post("lw:mb:sab", meta);
     } catch (e) {
       gate = 4;
       drop();
       reg.delete(id); hold.gen++;
       // Teardown first, off() last and once: e wins over a throwing off().
-      var oh = offHello, oa = offAck, on = offNak;
-      offHello = null; offAck = null; offNak = null;
-      offAll(oh, oa, on, false);
+      var oh = offHello, oa = offAck, on = offNak, ob = offBye;
+      offHello = null; offAck = null; offNak = null; offBye = null;
+      offAll(oh, oa, on, ob, false);
       throw e;
     }
 
-    // A sync transport can deliver that refusal inside the constructor: the id is
-    // then already free and must stay free. One that replays waiting messages
-    // inside on() delivers it before on() has returned the nak listener's off():
-    // retire() could not run that one, so it runs here.
-    if (gate === 4) { var ol = offNak; offNak = null; offAll(ol, null, null, false); }
+    // A sync transport can deliver that refusal (why 7), or a bye that ends the
+    // lane, inside the constructor: the id is then already free and must stay
+    // free. One that replays waiting messages inside on() delivers the refusal
+    // before on() has returned the nak listener's off(), and before the bye
+    // listener is installed: retire() could not run those two, so they run here.
+    if (gate === 4) { var ol = offNak, ol2 = offBye; offNak = null; offBye = null; offAll(ol, ol2, null, null, false); }
     if (gate !== 4) reg.set(id, function () { retire(false); });
     return {
       role: "producer", id: id,
@@ -904,18 +946,22 @@ function makeMailbox(transport, layout, options) {
       // with one TAIL store. Returns 0 OK, 1 FULL, 5 REJECTED, or 4 RETIRED:
       // after dispose() or terminate() on the handle, when the re-read HEAD
       // shows that HEAD or TAIL is corrupt, when the ring is full and the
-      // consumer has retired the lane, and when the consumer answers that it had
-      // already failed closed. With a free slot push() does not read
-      // STATE: after the consumer ended it returns OK until the ring is full,
-      // so at most CAP records in the SAB are accepted and never delivered. The
-      // fallback has no STATE: there push() spends its credit, then returns
-      // FULL. Around the switch both can happen: at most 2 x CAP records in
-      // all. HEAD is cached in word 34, in the SAB; neither HEAD nor TAIL is
-      // ever kept in a JS field. ARMED is loaded after the TAIL store, never
-      // reused from before it (a lost wake otherwise). Before the switch, and on
-      // a "transfer" lane, it takes slow(). There a push() that finds the window still
-      // closed may repeat an offer whose post() threw. It accepts nothing: it
-      // returns FULL, or throws if that post() throws again.
+      // consumer has retired the lane, when the consumer answers that it had
+      // already failed closed, and once its bye has come. After a bye a
+      // REJECTED lane still returns 5, and one on the fallback with no record
+      // sent returns FULL until the next consumer is here.
+      // With a free slot push() does not read STATE: after
+      // the consumer ended it returns OK until the bye comes or the ring is
+      // full, so at most CAP records in the SAB are accepted and never
+      // delivered. The fallback has no STATE: until the bye comes push() spends
+      // its credit there, then returns FULL. Around the switch both can happen:
+      // at most 2 x CAP records in all. HEAD is cached in word 34, in the SAB;
+      // neither HEAD nor TAIL is ever kept in a JS field. ARMED is loaded after
+      // the TAIL store, never reused from before it (a lost wake otherwise).
+      // Before the switch, and on a "transfer" lane, it takes slow(). There a
+      // push() that finds the window closed may repeat an offer whose post()
+      // threw. It accepts nothing: it returns FULL, or throws if that post()
+      // throws again.
       push: function (src, off) {
         if (gate !== 0) return slow(src, off);
         var t = i32[32];
@@ -985,21 +1031,34 @@ function makeMailbox(transport, layout, options) {
       // swaps when it ends.
       if (draining) { spv = pv; pv = null; } else i32 = hc;
     }
-    offAll(os, orr, null, false);
+    offAll(os, orr, null, null, false);
   }
   // End of a drain() that was sealed from inside: take the HEAD it reached.
   function reseat() { hc[0] = Atomics.load(i32, 0); i32 = hc; pv = spv; spv = null; }
+  // The bye of a consumer that took nothing: one microtask later, and only if no new
+  // consumer has the id by then. Sent behind that one's hello, it would close the
+  // window the hello opened. No caller is left, so a throw is dropped.
+  function later(g) {
+    queueMicrotask(function () {
+      if (reg.has(id)) return;
+      try { transport.post("lw:mb:bye", { id: id, gen: g }); } catch (e) { /* dropped */ }
+    });
+  }
   // Fail closed: mark STATE retired if attached, deliver nothing more, ever (drain
   // returns 0; no record is taken). The id and the listeners go at dispose() or
   // terminate(); until then a later producer is refused with why 7 when its offer
-  // comes. One whose offer was waiting is refused right here, after the teardown:
-  // post() may throw.
+  // comes. One whose offer was waiting is refused right here; with none waiting
+  // the producer served gets a bye, unless terminate() ran. Both after the
+  // teardown: post() may throw. The throw reaches the caller of drain(), or the
+  // transport when a record it delivered ended the lane.
   function kill() {
     var x = nx;
     dead = true; nx = null;
     if (i32 !== null) Atomics.store(i32, 65, 1);
     i32 = null; pv = null; ring = null; spv = null; hc = null;
     if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });
+    // No offer waits: the producer served until now would wait for credit for ever.
+    else if (!sealed) transport.post("lw:mb:bye", { id: id, gen: cg });
   }
   // Deliver the fallback ring; a pass that completes then posts one ack with the
   // cumulative delivered count of this producer (fbHead), not a per-drain amount.
@@ -1116,6 +1175,8 @@ function makeMailbox(transport, layout, options) {
     transport.post("lw:mb:hello", { id: id });
   } catch (e) {
     // A sync transport may have attached inside post().
+    // It may have delivered records too. Read before the teardown, like dispose().
+    var took = pv !== null || fbTail !== 0;
     disposed = true; dead = true; vd = true;
     nx = null;
     reg.delete(id);
@@ -1124,7 +1185,15 @@ function makeMailbox(transport, layout, options) {
     i32 = null; pv = null; ring = null;
     // Teardown first, off() last and once: e wins over a throwing off().
     var os = offSab, orr = offRec; offSab = null; offRec = null;
-    offAll(os, orr, null, false);
+    offAll(os, orr, null, null, false);
+    // The hello may have gone out: the producer must learn that nobody is here. After
+    // an attach or a record, at once: later() says nothing when the caller makes a new
+    // consumer next, and that one would go on with records missing. With no rec
+    // listener no hello went out.
+    if (orr !== null) {
+      if (!took) later(cg);
+      else try { transport.post("lw:mb:bye", { id: id, gen: cg }); } catch (e2) { /* e wins */ }
+    }
     throw e;
   }
 
@@ -1151,7 +1220,9 @@ function makeMailbox(transport, layout, options) {
     // cumulative delivered count of the current producer. Once the records of a
     // replaced producer are all delivered, drain() answers the new one's offer as
     // its last step; if that post() throws, so does drain(), and the next one
-    // posts an ack instead. Returns the count delivered; 0 when disposed, dead or
+    // posts an ack instead. A drain() that fails closed posts a bye or a nak
+    // why 7, unless terminate() ran: it throws too if that post() does, and
+    // nothing repeats it. Returns the count delivered; 0 when disposed, dead or
     // nested. The SAB is read only once FBN fallback records were delivered. A
     // TAIL outside [HEAD, HEAD + CAP] is corrupt: mark STATE retired, detach
     // (attached -> false) and deliver nothing more, ever (fail closed). The same
@@ -1194,6 +1265,10 @@ function makeMailbox(transport, layout, options) {
     },
     dispose: function () {
       if (disposed) return;
+      // Read before the teardown. No bye after kill(), which has told the producer, or
+      // from a sealed lane. With an offer waiting, the producer served has ended and
+      // the one that waits has sent nothing.
+      var say = !dead && !sealed && nx === null, took = pv !== null || fbTail !== 0;
       disposed = true; dead = true; vd = true;
       nx = null;
       // A sealed lane already freed its id; a new lane may hold it now.
@@ -1201,7 +1276,15 @@ function makeMailbox(transport, layout, options) {
       if (i32 !== null) Atomics.store(i32, 65, 1);
       i32 = null; pv = null; ring = null; spv = null; hc = null;
       var os = offSab, orr = offRec; offSab = null; offRec = null;
-      offAll(os, orr, null, true);    // once, after teardown: the first throw reaches the caller
+      // Once, after the teardown: the first throw reaches the caller, after every off().
+      if (say) {
+        if (!took) later(cg);
+        else try { transport.post("lw:mb:bye", { id: id, gen: cg }); } catch (e) {
+          offAll(os, orr, null, null, false);
+          throw e;
+        }
+      }
+      offAll(os, orr, null, null, true);
     }
   };
 }
@@ -1666,8 +1749,9 @@ export function frameChannel(transport, layout, options) {
  * mailbox lane over a SharedArrayBuffer (Lamport's SPSC ring), with a
  * credit-bounded typed-plane fallback. `transport` is a WorkerHandle (main
  * thread) or the worker-side `ctx` -- anything exposing `post(type, data)` and
- * `on(type, fn) -> off`; the handshake, the fallback records and the credit
- * acks ride the typed plane ("lw:mb:*" is reserved). Both ends use the same
+ * `on(type, fn) -> off`; the handshake, the fallback records, the credit acks and
+ * the bye (a consumer's message that it has ended) ride the typed plane
+ * ("lw:mb:*" is reserved). Both ends use the same
  * `options.id` (default 0, at most 2^30 - 1); a second live lane with the same
  * id AND role on one transport throws (a producer and a consumer may share an
  * id).
@@ -1683,11 +1767,13 @@ export function frameChannel(transport, layout, options) {
  *
  * Producer: `push(src, off)` copies `words` elements of `src` from `off` and
  * returns a Smi outcome -- mailbox.OK (0); mailbox.FULL (1) when the ring or
- * the fallback credit window is full, or before the consumer has answered (see
- * "Replacing a producer"); mailbox.RETIRED (4) after dispose(), after
- * terminate() or destroy() on the WorkerHandle the lane was built on, when the
- * ring is full and the consumer has ended (disposed, failed closed or
- * terminated), when the consumer answers that it had failed closed before this
+ * the fallback credit window is full, before the consumer has answered (see
+ * "Replacing a producer"), or while a producer that has sent nothing waits for
+ * the next consumer (see "Replacing a consumer"); mailbox.RETIRED (4) after
+ * dispose(), after terminate() or destroy() on the WorkerHandle the lane was
+ * built on, when the ring is full and the consumer has ended (disposed, failed
+ * closed or terminated), once the consumer's bye has arrived (see "Replacing a
+ * consumer"), when the consumer answers that it had failed closed before this
  * producer's turn came, or when push() finds the lane's HEAD / TAIL positions in
  * the SAB corrupt (in every case the record is not written and the lane stays
  * retired: build a new producer);
@@ -1701,15 +1787,16 @@ export function frameChannel(transport, layout, options) {
  * throw only if it did not send: after one that sends and then throws, accepted
  * records can be lost (no fixed bound; one such throw cost up to 2 x `capacity` + 1
  * in a run). OK means accepted, not delivered: once the
- * consumer has ended, push() still returns OK while the SAB ring has a free slot
- * or the fallback has credit (at most `capacity` records on each path, so 2 x
- * `capacity` when it ended during the switch). After that the ring returns
- * RETIRED, and the fallback FULL, since nothing there tells the producer that
- * the consumer ended. A consumer ack post() that throws in drain(), before or
- * after the transport sent the ack, is re-posted with the current count by the
- * next drain() whose fallback pass completes, unless the lane was disposed,
- * terminated or failed closed first; the producer never credits a record twice.
- * An i32 lane stores ToInt32 of each value (no validation).
+ * consumer has ended, and until its bye arrives, push() still returns OK while
+ * the SAB ring has a free slot or the fallback has credit (at most `capacity`
+ * records on each path, so 2 x `capacity` when it ended during the switch). With
+ * neither left the ring returns RETIRED, and the fallback FULL until the bye
+ * arrives. terminate() on the consumer's WorkerHandle posts no bye. A consumer
+ * ack post() that throws in drain(), before or after the transport sent the ack,
+ * is re-posted with the current count by the next drain() whose fallback pass
+ * completes, unless the lane was disposed, terminated or failed closed first; the
+ * producer never credits a record twice. An i32 lane stores ToInt32 of each value
+ * (no validation).
  *
  * Replacing a producer: once one has ended (dispose(), or push() returned
  * RETIRED), another with the same id can be built on the same transport, and the
@@ -1718,13 +1805,32 @@ export function frameChannel(transport, layout, options) {
  * calling drain(). Any producer built after another one ended on its transport
  * waits for such an answer, whatever its id. If the consumer has failed closed,
  * the new producer gets RETIRED: dispose() both, then build two new ends. A
- * producer built before any other had ended there gets no such answer: on the
- * fallback its push() stays at FULL.
+ * producer built before any other had ended there gets no such answer: if it has
+ * neither attached nor sent a record, its push() stays at FULL.
  *
- * Replacing a consumer: replace its producer too. Under a producer that has
- * already sent records, a new consumer may never get some of them, and push()
- * can stay at FULL for good, even with `attached` true on both ends. dispose()
- * both, then build two new ends.
+ * Replacing a consumer: dispose() it, then build another with the same id. The
+ * ended one posts a bye. A producer that has attached or sent a record (a post()
+ * that threw counts) ends with it: push() returns RETIRED, so build a new
+ * producer too. One that has done neither carries on: push() returns FULL until
+ * the next consumer is there. A consumer that has neither attached nor received a
+ * record can be replaced in one synchronous block: no bye is posted, the producer
+ * carries on, and the records on their way reach the new consumer. A REJECTED
+ * producer stays REJECTED.
+ *
+ * Four limits of a replaced consumer, each from the transport. A bye whose
+ * post() throws is not sent again: accepted records can be lost, and push() on
+ * the fallback can stay at FULL for good, under the next consumer too. A
+ * transport that delivers records inside the block that replaces the consumer,
+ * while there is none, loses them (up to 2 x `capacity`), and push() can then
+ * stay at FULL. With a transport whose post() runs other code before it sends, a
+ * malformed record delivered there, or the next consumer built there, can leave
+ * push() at FULL for good; the first can also lose accepted records. A consumer
+ * that has neither attached nor received a record posts its bye one microtask
+ * later; a transport closed before that loses it, and push() runs to FULL.
+ *
+ * Transport: it must deliver every message, once and in order. A fallback record
+ * that it loses, with no SAB record behind it, is not reported when a new
+ * producer takes over.
  *
  * Limit: use one transport object per channel. Two transport objects over one
  * channel (two wrappers of one port) count their producers separately, so when
@@ -1751,8 +1857,8 @@ export function frameChannel(transport, layout, options) {
  * offer, in every configured mode, and keeps delivering the fallback. With a new
  * producer both getters of the consumer follow that one's offer.
  * `attached` getter: producer -- that ack has taken effect and push() writes the
- * SAB (false again after dispose() or terminate(), or once push() returned
- * RETIRED); consumer -- it holds the SAB views (false before its answer, on
+ * SAB (false again after dispose() or terminate(), or once the lane is RETIRED);
+ * consumer -- it holds the SAB views (false before its answer, on
  * the fallback, after dispose() or a fail-closed stop). terminate() leaves a
  * consumer's `attached` as it was; it turns false if a later drain() has to
  * drop SAB records behind lost fallback records.

@@ -7,6 +7,10 @@
 // goes on when the controller grants it. So only one thread runs at any time, and the
 // controller picks the order.
 //
+// After each operation the thread lets its microtasks run, as an event loop does between
+// two messages of a real MessagePort. A consumer that took nothing posts its lw:mb:bye
+// there, and parks at that post() like at any other.
+//
 // Nothing happens at import unless workerData.mbOrders is set.
 
 import { workerData, receiveMessageOnPort } from "node:worker_threads";
@@ -32,6 +36,7 @@ export const PUSHES = 16;     // push() calls so far
 export const GOT = 17;        // records delivered so far
 export const ERR_LEN = 18, SITE_LEN = 19;
 export const RUSHED = 20;     // steps made under the last RUSH
+export const WORDS_C = 21;    // scenario: the words of the consumer's layout (the producer's: 2)
 export const PUSH_AT = 32;    // 3 words per push: value, code, number of the producer
 export const PUSH_MAX = 32;
 export const GOT_AT = 128;    // 1 word per delivered record: its value
@@ -45,9 +50,11 @@ export const IN_OP = 1, IDLE = 2, POST = 3, DEAD = 4;
 // post() or the end of the operation: for a thread that is the only one that can move.
 export const STEP = 1, DELIVER = 2, RESET = 3, BEFORE = 4, AFTER = 5, LOOK = 6, RUSH = 7, RUN = 100;
 // M make a lane, P push one record, X dispose, D drain, S what terminate() does to a consumer.
-export const OPS = "MPXDS";
+// M tries again in the same block when the constructor throws the injected error. T tries
+// once; the next M then makes the lane if T could not, and else does nothing.
+export const OPS = "MPXDST";
 
-export const KINDS = ["sab", "hello", "rec", "ack", "nak"];   // "lw:mb:" + kind
+export const KINDS = ["sab", "hello", "rec", "ack", "nak", "bye"];   // "lw:mb:" + kind
 export const LANE_STATES = ["none", "ended", "attached", "refused", "waiting", "detached"];
 export const SAW = { fb: 1, sab: 2, seal: 4 };
 export const THREW = 9;             // the code noted for a push() that threw the injected error
@@ -103,6 +110,15 @@ async function run({ t, sab, port, file, spin }) {
   shim.add = (a, i, v) => { point(); const r = R.add(a, i, v); point(); return r; };
   globalThis.__mbAtomics = shim;
 
+  // --- microtasks ----------------------------------------------------------
+  // A throw that leaves one has no caller to reach: a finding, the injected one included.
+  const queue = globalThis.queueMicrotask;
+  let jobs = 0;
+  globalThis.queueMicrotask = (f) => {
+    jobs++;
+    queue(() => { try { f(); } catch (e) { note(e); } jobs--; });
+  };
+
   // --- the transport -------------------------------------------------------
   // The name of a post() site: message, calling function @ operation, side of the throw.
   // The function comes from the first stack line inside the text under test ("-" for an
@@ -146,7 +162,7 @@ async function run({ t, sab, port, file, spin }) {
   };
 
   // --- the operations ------------------------------------------------------
-  let mailbox = null, tr = null, cur = null, made = 0, value = 0, sealed = false;
+  let mailbox = null, tr = null, cur = null, made = 0, value = 0, sealed = false, tried = false;
   const buf = new Int32Array(2);
   const role = t === 0 ? "producer" : "consumer";
   const wasInjected = (e) => e !== null && typeof e === "object" && e.message === INJECTED;
@@ -162,14 +178,16 @@ async function run({ t, sab, port, file, spin }) {
     const shared = v.buffer instanceof SharedArrayBuffer;
     ctl[SEEN] |= shared ? (sealed ? SAW.sab | SAW.seal : SAW.sab) : SAW.fb;
   };
-  const make = () => {
-    const layout = { type: "i32", words: 2, capacity: ctl[CAP] };
+  const once = () => {
+    const layout = { type: "i32", words: t === 0 ? 2 : ctl[WORDS_C], capacity: ctl[CAP] };
     const options = t === 0 ? { role, mode: "auto" } : { role, mode: ctl[REFUSE] ? "transfer" : "auto", onRecord };
+    try { cur = mailbox(tr, layout, options); return true; } catch (e) { if (!wasInjected(e)) throw e; }
+    return false;
+  };
+  const make = () => {
+    if (tried) { tried = false; return; }
     made++;
-    // A caller whose constructor threw the injected error tries again until it has a lane.
-    for (;;) {
-      try { cur = mailbox(tr, layout, options); return; } catch (e) { if (!wasInjected(e)) throw e; }
-    }
+    while (!once());
   };
   const push = () => {
     const n = ctl[PUSHES], v = ++value;
@@ -189,6 +207,7 @@ async function run({ t, sab, port, file, spin }) {
     D: () => cur.drain(),
     // terminate() reaches a lane through the registry on the transport (retireLanes).
     S: () => { sealed = true; tr.__lwMb.consumer.forEach((f) => { if (f !== null) f(); }); },
+    T: () => { tried = once(); },
   };
   const look = () => {
     if (cur === null) return "none";
@@ -200,7 +219,7 @@ async function run({ t, sab, port, file, spin }) {
     while (receiveMessageOnPort(port) !== undefined);
     R.store(ctl, INBOX + t, 0);
     tr = makeTransport();
-    cur = null; made = 0; value = 0; sealed = false;
+    cur = null; made = 0; value = 0; sealed = false; tried = false;
   };
 
   try {
@@ -220,6 +239,7 @@ async function run({ t, sab, port, file, spin }) {
       try {
         if (c === DELIVER) tr.deliver(); else ops[opName]();
       } catch (e) { if (!wasInjected(e)) note(e); }
+      do await null; while (jobs > 0);
     }
   } catch (e) {
     note(e);

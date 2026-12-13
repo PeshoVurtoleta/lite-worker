@@ -147,13 +147,18 @@ into RETIRED, once the ring is full: after at most CAP more records accepted in
 the SAB (test "B3b A3", both legs). If the consumer ended before the producer
 handled its attaching ack, up to CAP more are accepted on the fallback first:
 2 x CAP in all (run 2026-12-13, CAP 4: 8 accepted, then 4; not a gated test).
-Before the ring is full `push` still returns OK.
+Before the ring is full `push` still returns OK, until the consumer's
+`lw:mb:bye` arrives (B3b-2).
 RETIRED also comes from `terminate()` on the handle (M-09). A lane still on
 the fallback has no STATE to read: if its consumer is gone, `push` stays at
-FULL once the credit window is used up; no message tells the producer yet.
+FULL once the credit window is used up. B3b-2, 2026-12-13: the consumer's end is
+now told by `lw:mb:bye`, so the producer no longer waits for ever for a consumer
+that called `dispose()` (Amendment B3b-2); a consumer that dies without it still
+tells nobody.
 PR-1, 2026-12-13: a consumer that has failed closed does answer a LATER
 producer with `lw:mb:nak` why 7, and that producer's `push` returns RETIRED at
-once. It still says nothing to the producer it was serving.
+once. Since B3b-2 it also posts a `lw:mb:bye` to the producer it was serving,
+unless a later producer's offer waits.
 
 Sizing: `CAP >= peak rate / drain rate x safety`. `RESEARCH.md` 4.2's ~61 k
 msgs/s ceiling (CAP 1024 drained once per frame at 60 Hz) is nominal
@@ -274,12 +279,12 @@ reused.
   gets a fresh SAB on the cold path, like the pool's fresh per-start buffers
   (`WorkerPool.js:600-603` in `_start`, `:595-631`).
 - A producer also retires its own lane when the FULL re-read finds HEAD or
-  TAIL corrupt (B3-L, 2026-12-13): STATE goes to 1, the id and the three
-  listeners are freed, and `push` returns RETIRED (4); the SAB is not reused.
+  TAIL corrupt (B3-L, 2026-12-13): STATE goes to 1, the id and the
+  listeners (three then, four since B3b-2) are freed, and `push` returns RETIRED (4); the SAB is not reused.
   PR-1, 2026-12-13: every producer that ends (its `dispose()`, a nak why 7,
   a corrupt distance or a retired consumer found at FULL, `terminate()`, a
-  constructor that threw) also moves the transport's generation counter on
-  by one. A nak why 1 to 6 does not end the producer: it drops the SAB only.
+  constructor that threw; B3b-2: a `lw:mb:bye` once it has attached or
+  sent a record) also moves the transport's generation counter on by one. A nak why 1 to 6 does not end the producer: it drops the SAB only.
 - Late old-generation writes land in memory nobody reads; old-gen-tagged
   messages are ignored (the pool's gen guards, `WorkerPool.js:634`, `:649`).
 - Publish (the TAIL store) is the commit point; an unpublished partial write
@@ -331,9 +336,11 @@ reused.
     on one handle: 0 corrupt records, 0 records outside the snapshot; that run
     produced 0 gap rounds, so it shows nothing about the gap.
   - Out of scope, and not gated: `ctx.close()` in the worker; a worker that
-    dies without main calling `terminate()` (it stores no STATE, so a
-    producer's `push` stays at FULL; main must call `terminate()` on the
-    worker's exit); a custom transport (the retire function is not exported,
+    dies without main calling `terminate()` (it stores no STATE and posts no
+    bye, so a producer's `push` stays at FULL; main must call `terminate()` on
+    the worker's exit. B3b-2: a worker that calls `dispose()` first posts its
+    bye, and a real worker that then calls `self.close()` still delivers it,
+    see Amendment B3b-2); a custom transport (the retire function is not exported,
     so there is no public retire call). A throwing `off()` that leaves its
     listener in place cannot reach a sealed lane: the listeners ignore every
     message once the lane is sealed.
@@ -474,8 +481,10 @@ rounds, a HOST verdict that exits 2).
 
 - No change to any existing export, type or hot body until M3; `Worker.js`
   and `Worker.d.ts` are untouched by M1.
-- A new reserved typed-message namespace, `lw:mb:*` (`lw:mb:sab`,
-  `lw:mb:gen`), documented like `lw:fc:*`.
+- A new reserved typed-message namespace, `lw:mb:*`, documented like `lw:fc:*`.
+  Built and reserved: `lw:mb:sab`, `lw:mb:hello`, `lw:mb:rec`, `lw:mb:ack`,
+  `lw:mb:nak`, `lw:mb:bye` (the fields are in Amendment PR-1, "Messages", and
+  Amendment B3b-2). Designed, not built: `lw:mb:gen` (M-10).
 - Every claim is tiered: correctness, parity and allocation counts are
   DETERMINISTIC; throughput is STATISTICAL (M4, once per release, quiet host);
   benchmark tables and waitAsync bytes per arm are REPORTED with provenance.
@@ -603,7 +612,8 @@ edit is marked PR-1. The tests that gate it are in decisions/0003 (PR-1 note).
 
 ### Messages
 
-Every message is one of these. The fields are exactly these.
+Every message is one of these. The fields are exactly these. (B3b-2 adds
+`lw:mb:bye { id, gen }`, see that amendment.)
 
 | Type | From | Fields |
 |---|---|---|
@@ -678,7 +688,10 @@ Every message is one of these. The fields are exactly these.
 - `hello` opens the window for generation 1 only. A later producer may share
   its consumer with an earlier one, whose records can still fill the
   fallback ring. A producer of generation 2 or more waits for the ack or nak
-  with its own gen. Opened, the window is CAP, as before.
+  with its own gen. Opened, the window is CAP, as before. B3b-2: "once" is
+  now "once between byes". A `lw:mb:bye` closes the window of a producer that
+  is still on the fallback and has sent nothing, and the next `hello` opens it again, also for a producer of
+  generation 2 or more that had its answer (Amendment B3b-2, "Credit").
 - A consumer that is made after the producer had its answer gets no offer.
   It learns the generation from the first `rec` and acks with it.
 - A lost answer is repeated (see "Two lost messages" for the offer side).
@@ -706,7 +719,8 @@ The maintainer ruled three points. Each one names what it lost to.
    tier rely on.
 3. A consumer that is dead answers a replacement with RETIRED at once
    (nak why 7). Lost: leaving the replacement at FULL until the `bye` of
-   B3b-2, which would then need a wider bye: the bye is posted once, when
+   B3b-2 (built since: its gen is the consumer's own or 0, and the producer
+   takes both, Amendment B3b-2), which would then need a wider bye: the bye is posted once, when
    the consumer dies, before the new producer exists.
 
 ### Two lost messages (PR-1, repaired in the same unit)
@@ -722,7 +736,10 @@ The maintainer ruled three points. Each one names what it lost to.
   the fallback would let a remounted consumer attach with FBN = CAP against 0
   delivered, and the next CAP records would be accepted and never delivered.
   "Never opened" keeps generation 1 out by itself. The window opens on a
-  message, so no record has been sent when the test holds.
+  message, so no record has been sent when the test holds. B3b-2: the test in the
+  code is "the window is closed". It also holds after a bye closed it, at
+  generation 1 too; nothing was sent then either (the latch), so the repeat is
+  as safe.
 - A replacement whose first consumer already ended. A producer of generation
   2 or more reads STATE when it handles a hello. If it is 1, its SAB was
   retired by an ended consumer, and a new consumer would ignore the offer for
@@ -794,3 +811,197 @@ offer, and the consumer counts it as the new one's, because it does not compare
 the `gen` of a `lw:mb:rec`. CAP 4, "auto": the new producer loses accepted
 records, then gets RETIRED. "transfer": nothing lost, FULL for good. The build
 before does the same.
+
+
+## Amendment B3b-2 (2026-12-13)
+
+B3b-2 adds `lw:mb:bye`: a consumer that ends tells its producer. It changes the
+consumer's teardown, the producer's listeners and the credit window. The tokens of
+`push()` and `drain()` are the same as in the build before (`push` 181 and `drain`
+215 tokens in both; run log lanes-w3d/D/b1/out/tokens.log; REPORTED: a run log, not a gate). The
+accepted text above is edited only where it became false (M-04, M-09, Consequences,
+Messages, Two lost messages, Credit, the producer-replacement rulings); each edit says B3b-2. The tests that gate
+it are the "B3b-2 ..." titles in `test/mailbox.test.js`; the tier-MO rows are in
+decisions/0003 (Wave 3c note).
+
+### The message
+
+| Type | From | Fields |
+|---|---|---|
+| `lw:mb:bye` | consumer | `{ id, gen }` exactly; `gen` is the generation the consumer serves, 0 when it never learned one |
+
+- `gen` 0 is not "generation 1". A consumer made in the block of a `dispose()` has
+  seen no offer and no record, so it knows no generation; a bye that said 1 would be
+  ignored by a generation 2 producer: 4 records accepted and lost, then FULL for good
+  under a live consumer (LEDGER A18, refused). The producer takes its own gen and 0
+  (test "B3b-2 BY4" and its control `cg1`; DETERMINISTIC). A bye of another id, or a
+  stale one of another generation, is ignored (test "B3b-2 BY8", control `anyGen`).
+- A gen 0 bye cannot overtake. On one FIFO channel it stands ahead of every message of
+  the consumer whose answer opens a later producer's window. Limit, by reading: a custom
+  transport object reused over a second channel while the first still delivers.
+
+### Who posts it, and when
+
+At most once per lane (one exception below), after the lane's teardown, never from a
+sealed consumer (`terminate()` on the handle). With an offer parked `dispose()` posts
+none: the producer served has ended, and the one that waits is answered by the next
+consumer; `kill()` posts it the nak why 7 instead. The constructor catch does not look
+at a parked offer: its bye names the ended producer and is ignored.
+
+- `dispose()`: in the same call, after the teardown and before the `off()` calls, when
+  the lane attached or took a record. The post() may throw: every `off()` still runs
+  and the first throw reaches the caller (tests "B3b-2 BY7", "BY18" d).
+- `dispose()` of a lane that did neither, and the constructor catch of such a lane:
+  one microtask later, and only if no consumer holds the id by then. A consumer made
+  with the same id in the same synchronous block keeps the lane and the records in
+  flight (test "B3b-2 BY3" and "BY6"). A bye sent behind the new consumer's hello
+  would close the window that hello opened (control `noHas`). A throw of that late
+  post() is dropped: nobody is left to receive it.
+- `kill()` (a malformed record, an overflow): at once, when no offer is parked. The
+  throw reaches `drain()`'s caller or the transport's dispatch. A kill on a sealed lane
+  posts none (test "B3b-2 BY18" a).
+- The constructor catch, if the rec listener had been installed: at once when the
+  consumer had attached or taken a record, dropping that post's own throw (the
+  constructor's error wins); else a microtask later (AD19, test "B3b-2 BY14", "BY15").
+  A lane killed inside its constructor whose hello then throws can post two byes; the
+  second is harmless.
+
+### The producer's rule
+
+A fourth listener, installed last: a bye with this id and this gen or gen 0 is taken
+only while the producer is not retired.
+
+- A producer still on the fallback that has sent no record closes its window (`push`
+  returns FULL) and stays. The next consumer opens it again ("Credit" below).
+- Any other one retires, an attached one that has sent nothing included: `push` returns RETIRED (4), the id and the
+  four listeners are freed, the SAB is dropped. A "shared" lane at REJECTED (5) stays 5
+  (test "B3b-2 BY10", control `gate4`).
+- "Sent" is a latch, set in `slow()` before the rec post(), because a transport that
+  delivers inside post() can run the bye there. It is never cleared, a throw included:
+  a producer may then retire with nothing accepted, which is safe (test "B3b-2 BY11",
+  control `latchUndo`; "BY9", control `sentAfter`: 011111 against 044444).
+- Every teardown of a producer passes the fourth `off`: `retire()`, the constructor
+  catch and the late line that follows a nak why 7 replayed inside `on()` (tests "B3b-2
+  BY9", controls `off3`, `catchOff`, `retireOff`). 64 remounts leave no listener, no
+  registry entry and no Map entry (test "B3b-2 BY9").
+
+### Credit
+
+The window is opened by the first message of the consumer, as before (Amendment PR-1,
+"Credit"). A bye can close it, and then it opens again:
+
+- Generation 1 opens on a hello, as before. A later generation opened only on its own
+  ack or nak; after a bye closed its window it also opens on a hello, once it had its
+  answer (`vd`). Without that rule such a producer stays at FULL for good after the
+  first bye (control `noVdOpen`, tests "B3b-2 BY5" and tier row `leave2`).
+- Closing sets the credit to 0. A consumer a task later gets a full window of CAP:
+  a bye before any push, then a new consumer: 11, then 0 x 8 (test "B3b-2 BY5"; gen 1
+  and 2, transfer and a refused SAB).
+- What the LEDGER E3 schedules do now. A consumer ends, the next is made a task later
+  (a microtask after `dispose()`): generation 1 pushes 111 with nobody there, then 0 x 12,
+  nothing lost (test "B3b-2 BY2"); delivered n = 2, 4, 6 to the first consumer: then 4 x 12 once
+  it is retired (test "B3b-2 BY1"). Tier MO rows `e1T1` and `fbT` are green (0 bad of
+  86,735 and of 386 orders; lanes-w3d/D/mo/fix/tier.log). On the build before they
+  were red: 41,568 orders with 32 bad and 90 orders, all FULL for good (BT0,
+  b3/bye/w3d/RESULT.md section 5). DETERMINISTIC.
+- A real worker (REPORTED; Chromium 156 on macOS, cross-origin isolated, one host,
+  CAP 4, 20 rounds per cell, errors 0; log b3/bye/w3d/web/RESULT.txt). Pushes before
+  and after the worker left, build 9f99d99d against bcc2f011 (pushes after it left):
+  transfer, nothing sent: 000011 and 0 byes, against 111111 and 1 bye (delayed);
+  transfer, 1 sent: 000111 against 444444; shared, nothing sent: 000044 against
+  444444; shared, 1 sent: 000444 against 444444. The same line for `dispose()`, for `dispose()`
+  then `ctx.close()` and for `self.close()` then `dispose()`, 20 of 20 in every cell.
+  Firefox and Safari are not run.
+
+### Transport contract (LEDGER E7, ruled 2026-12-13)
+
+A transport delivers every message once and in order. The mailbox does not report a
+message that was lost on the way. One case, run: a fallback record is dropped, no SAB
+record stands behind it, the producer ends and a new one follows. The new one is
+served, and nothing says a record is missing. With a SAB record behind the gap the
+consumer fails closed instead (M-09). Run: "transfer", CAP 4, got 1, 2, 9, push 0
+(lanes-w3c/B/rv1/p.log, 2026-12-13; test "B3b-2 E7 pin"; DETERMINISTIC). A bye is a message
+under the same contract: a lost bye leaves the producer where it was before B3b-2.
+A real `postMessage` loses a message one way: the receiver cannot deserialize it
+(`messageerror`), and the sender is not told.
+
+### The limits, each with its run
+
+Items 1 to 6 are accepted by the maintainer (AD15, AD18, AD19, AD20, 2026-12-13), each
+from its run; item 7 is stated by reading. Numbers are CAP 4.
+
+1. **A transport that delivers the producer's records inside the block that calls
+   `dispose()`, to nobody** (synchronous or pumped by hand; AD18 Q1). The new consumer
+   is made in that block, so no bye is sent (`!reg.has(id)`). Up to 2 x CAP records are
+   lost, then FULL under the new consumer. Run: "auto" and "shared": 0,0,0 with nobody
+   there, then 0,0,0,0,0,1,1,1,1,1,1,1: 8 accepted, 1 delivered (7 lost); "transfer":
+   15 accepted, 12 delivered (3 lost, no FULL). Log b3/bye/w3d/out/schedE1-byeV.log, on
+   the prototype, 2026-12-13; test "B3b-2 BY2 (pin of a known limit)". With one
+   microtask between `dispose()` and the new consumer it passes (BY2).
+2. **A bye whose own post() throws is not repeated** (AD18 Q3; the sentence the `noBye`
+   comment of `test/torture/mb-orders.mjs` points at). A fresh lane is silent. A served
+   SAB lane gets 4 at FULL, because STATE says so. A fallback producer stays at FULL,
+   also under a later consumer. Run, 20,000 seeds per mode, the bye's post() throwing
+   before it sends (auto / shared / transfer): STUCK 51 / 21 / 168, SILENT 131 / 21 / 375
+   (lanes-w3d/D/b1/out/fuzz2-new.log, build bcc2f011). When it throws after it sent: 0 and
+   0 in every mode. Tier MO states the limit as a verdict of its own (`noBye`, rows
+   `tBye`, `tTry`, `tKill`: FULL is right if records are missing and no more than
+   2 x CAP). Test "B3b-2 BY7".
+3. **A lane killed inside its own post(), before the send** (AD19 Q2). Foreign code runs
+   there and delivers a malformed rec: the bye leaves first, the late hello, nak or ack
+   reopens the window. "transfer": the consumer posts nak, bye, hello; the producer reads
+   000011, then 1 x 8 under a new consumer, 4 lost; "auto" and "shared" (ack, bye, hello):
+   444444 and 4 x 8, 0 lost. Run: lanes-w3d/D/b1/out/s13-new.log, S14, build
+   bcc2f011; test "B3b-2 BY16 (pin)". It needs foreign code inside post(); a real
+   `postMessage` has none. It is the same family as LEDGER F9, which the bye does not cure.
+4. **The next consumer is made inside the delayed bye's post(), before it sends** (AD20).
+   The hello leaves first and the bye then closes the window it opened: FULL for good
+   under a live consumer, nothing lost. Run: lanes-w3d/D/rvw1/a/x5.log, "transfer"
+   and "auto", gen 1 and 2: 1111111111, lost 0 (the consumer posts hello, bye); made after
+   the send, or one task later: 0000000000. The build before: 0000000000 in all.
+   Test "B3b-2 BY17 (limit, AD20)". An idea not taken: repeat the hello after that post() when a
+   new consumer has the id. It was not run.
+5. **A custom transport closed in the block that called `dispose()`** (AD15 Q4). The
+   delayed bye is never sent: the producer runs to FULL and stays. Run: pushes
+   0,0,0,0,1,1 ("close right after dispose()", lanes-w1/D/probe/rv.out, prototype
+   builds, 2026-12-13). A real worker that closes itself does not lose it (the web run
+   above).
+6. **A remount a task later, against a producer that already sent** (AD15 Q2). The bye
+   retires the producer when the first consumer took nothing and the producer has sent:
+   pushes 0, 4, got 1 ("remount, after a microtask", lanes-w1/D/probe/rv.out). Before
+   the bye this cell carried on (0, then 0 x 8, all delivered; 9f99d99d,
+   lanes-w3d/D/rvw2/run.log). With a producer that pushes every turn it starved in 199
+   of 200 rounds (lanes-w1/D/probe/t0.out, prototype). In the same block the lane is kept
+   (test "B3b-2 BY3", k = 0, 1, 4 in flight: nothing lost).
+7. **A bye from anyone.** A message with the producer's id and its gen, or 0, retires a
+   producer that has attached or sent, and closes the window of any other. Nothing on the
+   transport tells it from the consumer's own. Not run as a spoof; what such a bye does is
+   in test "B3b-2 BY9" (push 4, no listener left).
+
+The most records one retired producer lost across the fuzz was 8, 8 and 4 for auto,
+shared and transfer (transfer 5 and 6 when a rec post() sends and then throws, which is
+out of contract), so C-54's 2 x CAP bound holds (BT0 fuzz, b3/bye/w3d/RESULT.md section
+3; REPORTED).
+
+### Open, not ruled
+
+`on("lw:mb:rec")` throws after `on("lw:mb:sab")` has replayed the offer, and the
+consumer answered it (a nak or an attaching ack): the constructor catch posts a bye only
+if the rec listener was installed, so none follows. "transfer", a consumer a task later,
+4 pushes before: 0000, then 1 x 10, 4 lost; "auto" and "shared": 4 lost, then 4 for
+good (legs.log O1, lanes-w3d/D/rvw1/a, both on the build before and on bcc2f011). It
+needs a transport that replays the offer and drops records nobody hears. Recorded in
+AD20; no cure is proposed here.
+
+### What it does not do
+
+- LEDGER F9, a producer replaced inside its own fallback post() before the send, is not
+  cured. Run (BT0, b3/bye/w3d/out/itemE.log, build byeV 758deaf8): a replacement inside the rec post(), CAP 4: "transfer" ends
+  1111 for good with 0 lost, on the build before and with the bye; "auto" ends 4444,
+  and 4 records (7 to 10) are lost before, 1 (7) with the bye; CAP 1 loses 1 on both.
+- LEDGER E6, a fallback post() that sends and then throws, is not cured
+  by the bye (seed 7740 is bad on both builds). In test "FIX F5 A5c" the "auto" loss went
+  from 8 to 4, because the lane now retires.
+- A consumer that dies with no `dispose()`, no `terminate()` and no `kill()` tells nobody.
+- A bye closes only the lane of its id on its transport. Two transport objects over one
+  channel stay LEDGER E5.

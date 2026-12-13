@@ -20,17 +20,19 @@
 // throw, before or after the message is sent, so the walk itself arms every post() site it
 // reaches. Every order starts from a fresh pair of transports and ends with a finale: what
 // is still queued is delivered, the consumer drains, and a live lane takes three more
-// pushes. Then the order is judged.
+// pushes. Then the order is judged. Microtasks run after each operation, as they do
+// between two messages of a real MessagePort; a post() made there is a park like any other.
 //
 // Verdicts, in this order of precedence:
 //   threw    an error nobody injected, or an Atomics method the shim does not know
 //   payload  a record put together from two
 //   order    the records delivered are not a prefix of the records accepted. A red row only
-//            asks for accepted and increasing: a consumer's end may lose some (LEDGER E2).
+//            asks for accepted and increasing.
 //   lost     a live lane did not deliver everything it accepted
 //   full     the last push() still says FULL: the lane never opens again
 //   closed   the last push() gives a code that is neither FULL nor the row's `end`
-// A red row does not judge lost or closed.
+// A red row does not judge lost or closed, and a `leaves` row says full before lost. Two accepted limits have a verdict of their own
+// in judge(): a why 7 and a lw:mb:bye whose post() threw before it was sent.
 //
 // The checker is checked first: its judging on canned results (checkJudging), and its walk
 // on a small text that is not Worker.js, against order counts found another way (checkWalk).
@@ -46,13 +48,21 @@
 // operations, in order; real postMessage timing, a transport that delivers inside
 // post(), and so a post() nested in another, are not covered (tests "PR-1 A16", "PR-1b
 // A23" and "PR-1b A26" in test/mailbox.test.js nest posts). Two threads, one transport
-// each, one lane, i32, two words; no slab, no waiting. The final pushes and drains of
-// each order run one whole call at a time. A lw:mb:rec post that throws after it was
-// sent is not armed here: it breaks the lane today, and `npm run orders` shows it on
-// its own red line. Layout refusals (why 1 to 5) are not walked, nor is why 7 sent from
-// inside the lw:mb:rec listener: two honest ends do not get there. Of the throws after
-// sending, only the producer constructor's has a mutant of its own; the others are
-// shown reached and harmless. A capped walk is a failure, never a pass.
+// each, one lane, i32, two words (tKill's consumer has one); no slab, no waiting. The
+// final pushes and drains of each order run one whole call at a time. A lw:mb:rec post
+// that throws after it was sent is not armed here: it breaks the lane today, and `npm run
+// orders` shows it on its own red line. Layout refusals (why 1 to 5) are not walked, nor
+// is why 7 sent from inside the lw:mb:rec listener: two honest ends do not get there. Of
+// the throws after sending, only the two constructors' have a mutant of their own
+// (genKept, noByeTry); the others are shown reached and harmless. A capped walk is a
+// failure, never a pass.
+//
+// Of the five post() sites of lw:mb:bye one is not reached: the consumer constructor's bye
+// after an attach or a record, which needs a transport that delivers inside its hello's
+// post(). Nor is a new consumer made in the block of a dispose(): here microtasks run
+// between any two operations (row tMakeC does it after a constructor that threw). Tests
+// "B3b-2 BY15", "B3b-2 BY3" and "B3b-2 BY6" in test/mailbox.test.js have those. The bye of
+// a kill() inside drain() is not made to throw.
 //
 // terminate() during the switch was cut to fit. The prototype's PPP / DSD, with nothing
 // delivered at the start, did not finish. sealTD keeps DSD, drops two pushes and starts
@@ -81,6 +91,7 @@ const WAIT_MS = 10000, WAITS = 12;      // silence: WAITS waits in a row, so a s
 // SCENARIOS. To add a row, write its moves with the tokens a trace uses:
 //   PM CM  make a lane      PP  push one record      PX CX  dispose      CD  drain
 //   CS     what terminate() does to a consumer       Pm Cm  deliver the next message to P / C
+//   CT     make a lane, one try; CM after it makes one only if that try threw
 //   ~      deliver every message, both ways
 //
 //   setup     moves made before the walk, one whole operation at a time
@@ -92,7 +103,14 @@ const WAIT_MS = 10000, WAITS = 12;      // silence: WAITS waits in a row, so a s
 //   throws    how many posts may throw in one order (default 0)
 //   arms      "rec after": only that throw, which the other rows leave out
 //   refuse    the consumer is made in mode "transfer", so it refuses the SAB
+//   wordsC    the words of the consumer's layout, where it is not the producer's
 //   end       the code of the last push(): 0 a live lane, 4 a retired one, null not judged
+//   leaves    with end 0: a consumer ends, and another follows. RETIRED is then as good as a
+//             live lane, if the producer had sent: what it accepted may miss up to 2 x CAP
+//             records (LEDGER E2). A lane that stays live has lost nothing.
+//   noBye     the code of the last push() in an order in which a bye did not go out and
+//             records are missing. An accepted limit, see decisions/0002: a bye whose own
+//             post() throws is not repeated
 //   saw       deliveries that one order at least must make during the walk: fb a fallback
 //             record, sab a SAB record, seal a SAB record after terminate()
 //   red       a known defect: every bad order must have this verdict, and there must be one
@@ -102,7 +120,8 @@ const WAIT_MS = 10000, WAITS = 12;      // silence: WAITS waits in a row, so a s
 const ATTACH = "PM CM ~ CD ~";            // attached, nothing queued
 const FB1 = "PM CM Pm PP";                // the hello reached P, which sent one fallback record
 // A record of gen 1 was lost with the first consumer, and a SAB record waits behind the gap.
-const GAP = "PM Cm CM Pm PP CX ~ CM ~ PP CD ~";
+// That consumer ends without a bye, as on terminate(): a bye would have retired the producer.
+const GAP = "PM Cm CM Pm PP CS ~ CM ~ PP CD ~";
 const DEADC = GAP + " PX PM ~ CD ~";      // the next producer's offer showed the gap: C failed closed
 
 const AT_ATTACH = "P attached, C attached, queued 0/0, pushed 0, got 0";
@@ -120,11 +139,16 @@ export const SCENARIOS = [
   { name: "handT", cap: 2, setup: FB1, start: AT_FB1, p: "PP", c: "D", bound: 2, end: 0, saw: "fb sab" },
   { name: "refT", cap: 2, refuse: true, setup: FB1, start: "P waiting, C refused, queued 0/3, pushed 1, got 0",
     p: "PP", c: "D", bound: 2, end: 0, saw: "fb" },
-  // LEDGER E3: a consumer made after the producer had its answer.
-  { name: "e1T1", cap: 1, setup: "PM Cm CM CX", start: "P waiting, C ended, queued 1/0, pushed 0, got 0",
-    p: "P", c: "MD", bound: 2, end: 0, red: "full" },
+  // LEDGER E3: a consumer made after the producer had its answer, or had sent to nobody. In
+  // e1T1 the hello and the bye of the first consumer are both still on their way. leave2 is
+  // fbT with a producer of generation 2 that has sent nothing: its window, closed by the bye,
+  // opens for the next hello only because that producer had its answer.
+  { name: "e1T1", cap: 1, setup: "PM Cm CM CX", start: "P waiting, C ended, queued 2/0, pushed 0, got 0",
+    p: "P", c: "MD", bound: 2, end: 0, leaves: true },
   { name: "fbT", cap: 1, refuse: true, setup: "PM CM ~ PP ~ CD ~", start: "P refused, C refused, queued 0/0, pushed 1, got 1",
-    p: "P", c: "XMD", bound: 2, end: 0, red: "full" },
+    p: "P", c: "XMD", bound: 2, end: 0, leaves: true },
+  { name: "leave2", cap: 1, refuse: true, setup: "PM CM ~ PX PM ~", start: "P refused, C refused, queued 0/0, pushed 0, got 0",
+    p: "P", c: "XMD", bound: 2, end: 0, leaves: true },
   // Posts that throw.
   { name: "tHand", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "D", bound: 2, throws: 1, end: 0, saw: "fb sab" },
   { name: "tRef", cap: 1, refuse: true, setup: FB1, start: "P waiting, C refused, queued 0/3, pushed 1, got 0",
@@ -145,6 +169,18 @@ export const SCENARIOS = [
     p: "MP", c: "D", bound: 1, throws: 1, end: 0, saw: "fb" },
   { name: "tMakeC", cap: 1, setup: "PM", start: "P waiting, C none, queued 0/1, pushed 0, got 0",
     p: "P", c: "MD", bound: 1, throws: 1, end: 0, saw: "fb" },
+  // The bye that throws: from dispose() of a consumer on the SAB; from dispose() on the
+  // fallback, at once or a microtask later; from a constructor that threw; from kill(), here
+  // of a consumer with another layout, which takes no record. tKill has no CX: a dispose()
+  // before the first push closes the window, and FULL is then right until another consumer
+  // comes (e1T1 and tBye walk that, with the next consumer).
+  { name: "tEnds", cap: 2, setup: ATTACH, start: AT_ATTACH, p: "PPP", c: "DX", bound: 2, throws: 1, end: 4, saw: "sab" },
+  { name: "tBye", cap: 1, refuse: true, setup: "PM CM ~", start: "P refused, C refused, queued 0/0, pushed 0, got 0",
+    p: "P", c: "XMD", bound: 2, throws: 1, end: 0, leaves: true, noBye: 1 },
+  { name: "tTry", cap: 1, setup: "PM Cm", start: "P waiting, C none, queued 0/0, pushed 0, got 0",
+    p: "P", c: "TM", bound: 1, throws: 2, end: 0, leaves: true, noBye: 1 },
+  { name: "tKill", cap: 2, wordsC: 1, setup: "PM CM ~", start: "P refused, C refused, queued 0/0, pushed 0, got 0",
+    p: "PP", c: "D", bound: 2, throws: 1, end: 4, noBye: 1 },
 
   // --long only.
   { name: "handover", cap: 2, setup: "PM CM", start: AT_BOTH, p: "PPP", c: "DD", bound: 2, end: 0, saw: "fb sab", long: true },
@@ -157,6 +193,12 @@ export const SCENARIOS = [
     p: "MP", c: "D", bound: 2, throws: 1, end: 0, saw: "fb", long: true },
   { name: "tMakeC2", cap: 1, setup: "PM", start: "P waiting, C none, queued 0/1, pushed 0, got 0",
     p: "P", c: "MD", bound: 2, throws: 1, end: 0, saw: "fb", long: true },
+  { name: "tBye1", cap: 1, refuse: true, setup: "PM CM", start: "P waiting, C refused, queued 1/1, pushed 0, got 0",
+    p: "P", c: "XMD", bound: 1, throws: 1, end: 0, leaves: true, noBye: 1, long: true },
+  { name: "tTry1", cap: 1, setup: "PM", start: "P waiting, C none, queued 0/1, pushed 0, got 0",
+    p: "P", c: "TM", bound: 1, throws: 2, end: 0, leaves: true, noBye: 1, long: true },
+  { name: "tTry2", cap: 1, setup: "PM Cm", start: "P waiting, C none, queued 0/0, pushed 0, got 0",
+    p: "P", c: "TM", bound: 2, throws: 2, end: 0, leaves: true, noBye: 1, long: true },
   // push() says it accepted nothing, and the record arrives.
   { name: "recAfter", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "D", bound: 2, throws: 1, arms: "rec after",
     end: 0, red: "order", long: true },
@@ -167,7 +209,7 @@ export const SCENARIOS = [
 // ---------------------------------------------------------------------------
 // SITES: every post() of the mailbox that two honest ends reach, as
 // "<message> <calling function>@<operation>", with the sides on which it is made to throw.
-// "-" is an anonymous listener, @m a delivery. A site that a row reaches and this table
+// "-" is an anonymous listener or a microtask, @m a delivery. A site that a row reaches and this table
 // lacks is a failure ("new post site"), and so is a site of the table that no row reaches.
 // After a change in Worker.js: add the site it names, with a row that reaches it, and a
 // control if losing that message matters.
@@ -184,6 +226,11 @@ export const SITES = [
   { site: "nak6 serve@D", sides: "before after" },
   { site: "nak7 kill@D", sides: "before after" },
   { site: "nak7 -@m", sides: "before after" },
+  { site: "hello makeMailbox@T", sides: "before after" },
+  { site: "bye dispose@X", sides: "before after" },
+  { site: "bye -@X", sides: "before after" },
+  { site: "bye -@T", sides: "before after" },
+  { site: "bye kill@m", sides: "before after" },
   { site: "rec slow@P", sides: "before" },
   { site: "rec slow@P", sides: "after", long: true },
 ];
@@ -232,9 +279,31 @@ export const CONTROLS = [
   { id: "dropAcked", row: "tRepl", want: "full", need: ["ack serve@m before", "ack serve@D before"], cut: [["acked = ~fbHead;", ";"]] },
   { id: "dropAcked", row: "tReplRef", want: "full", need: ["nak6 serve@m before", "nak6 serve@D before"], cut: [["acked = ~fbHead;", ";"]] },
   { id: "noNak7Kill", row: "tGap", want: "full", need: [NO_THROW],
-    cut: [['if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });', ""]] },
+    cut: [['if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });', "if (x !== null) ;"]] },
   { id: "noNak7Dead", row: "tDead", want: "full", need: [NO_THROW],
     cut: [['if (g > 1) { transport.post("lw:mb:nak", { id: id, gen: g, why: 7 }); sg = g; }', "if (g > 1) { sg = g; }"]] },
+  // The bye. noClose: the producer does not close a window it has sent nothing through.
+  // noVdOpen: a window the bye closed opens again for generation 1 only.
+  // noByeX, noByeTry, noByeKill: dispose() of a consumer that took a record, a constructor
+  // that threw, and kill() post none.
+  { id: "noClose", row: "e1T1", want: "full", need: [NO_THROW],
+    cut: [["if (gate === -1 && !sent) { open = false; credit = 0; return; }", "if (gate === -1 && !sent) return;"]] },
+  { id: "noVdOpen", row: "leave2", want: "full", need: [NO_THROW], cut: [["if (gen === 1 || vd) opened();", "if (gen === 1) opened();"]] },
+  { id: "noByeX", row: "fbT", want: "full", need: [NO_THROW],
+    cut: [['try { transport.post("lw:mb:bye", { id: id, gen: cg }); } catch (e) {', "try {} catch (e) {"]] },
+  { id: "noByeTry", row: "tTry", want: "full", need: ["hello makeMailbox@T after"], cut: [["if (orr !== null) {", "if (false) {"]] },
+  { id: "noByeKill", row: "tKill", want: "full", need: [NO_THROW],
+    cut: [['else if (!sealed) transport.post("lw:mb:bye", { id: id, gen: cg });', ""]] },
+  // A producer that sent nothing must not retire; a microtask's throw reaches nobody; the bye
+  // of a consumer remounted in the same block must not go out; with the bye lost, STATE is
+  // what ends a producer on the SAB.
+  { id: "byeRetires", row: "e1T1", want: "closed", need: [NO_THROW],
+    cut: [["if (gate === -1 && !sent) { open = false; credit = 0; return; }", ""]] },
+  { id: "byeLoud", row: "tBye", want: "threw", text: T.INJECTED,
+    cut: [['try { transport.post("lw:mb:bye", { id: id, gen: g }); } catch (e) { /* dropped */ }', 'transport.post("lw:mb:bye", { id: id, gen: g });']] },
+  { id: "noHas", row: "tMakeC", want: "closed", cut: [["if (reg.has(id)) return;", ""]] },
+  { id: "noState", row: "tEnds", want: "full", need: ["bye dispose@X before"],
+    cut: [["if (!sealed) reg.delete(id);\n      if (i32 !== null) Atomics.store(i32, 65, 1);", "if (!sealed) reg.delete(id);"]] },
   // The checker itself: an unknown method must not pass behind a try / catch, and a walk
   // that was cut short must not count as one that finished.
   { id: "unknownMethod", row: "steady1", want: "threw", text: "Atomics.sub",
@@ -376,6 +445,7 @@ function begin(run, row, check) {
   for (const w of [T.LIVE, T.ERR, T.TORN, T.SEEN, T.PUSHES, T.GOT]) ctl[w] = 0;
   ctl[T.CAP] = row.cap;
   ctl[T.REFUSE] = row.refuse ? 1 : 0;
+  ctl[T.WORDS_C] = row.wordsC || 2;
   whole(run, 0, T.RESET); whole(run, 1, T.RESET);
   for (const m of row.moves) if (m === null) flush(run); else whole(run, m[0], m[1]);
   if (ctl[T.ERR] !== 0) throw fail("MO " + row.name + ": setup error: " + errorText(run));
@@ -410,10 +480,21 @@ function judge(run, row, sites) {
   }
   if (got.length > accepted.length || got.some((v, k) => v !== accepted[k])) return "order";
   if (row.end === null) return "";
-  if (row.end === 0 && got.length !== accepted.length) return "lost";
+  const missing = accepted.length - got.length, threwAt = (what, side) => sites.some((s) => s.startsWith(what + " ") && s.endsWith(" " + side));
+  // The accepted limit of the bye: its post() is tried once. If it threw before it was sent,
+  // nobody told the producer. With records missing, at most 2 x CAP, the lane then ends at
+  // the row's `noBye`, and at nothing else; with none missing it is judged like any other.
+  if (row.noBye !== undefined && missing > 0 && threwAt("bye", "before")) {
+    return missing > 2 * row.cap ? "lost" : code === row.noBye ? "" : code === 0 ? "lost" : "closed";
+  }
+  // Retired by the bye. On the fallback a producer that never tried to send has no reason
+  // to; an attached one retires with nothing sent, but no order of a `leaves` row gets there.
+  if (row.leaves && code === 4) return missing > 2 * row.cap ? "lost" : mine === 0 && !threwAt("rec", "before") ? "closed" : "";
+  if (row.leaves && code === 1) return "full";
+  if (row.end === 0 && missing !== 0) return "lost";
   // The accepted limit of PR-1 (test/mailbox.test.js, "PR-1 limit"): when the post of
   // why 7 throws, nothing retires the producer. It stays FULL and has accepted nothing.
-  if (row.end === 4 && sites.some((s) => s.startsWith("nak7 ") && s.endsWith(" before"))) {
+  if (row.end === 4 && threwAt("nak7", "before")) {
     return mine !== 0 ? "lost" : code === 1 ? "" : "closed";
   }
   return code === row.end ? "" : code === 1 ? "full" : "closed";
@@ -554,8 +635,7 @@ function rowProblem(row, r, src) {
   if (unknown.length > 0) return "new post site, add it to SITES: " + unknown.join("; ");
   if (!row.red && r.bad > 0) return r.bad + " of " + r.orders + " orders are bad (" + tally(r) + ")" + first;
   if (row.red && r.bad === 0) {
-    return row.red === "full" ? "LEDGER E3 passes now: move it to the green list"
-      : "a lw:mb:rec post that throws after sending passes now: arm it in every row and make this one green";
+    return "a lw:mb:rec post that throws after sending passes now: arm it in every row and make this one green";
   }
   if (row.red && r.verdicts[row.red] !== r.bad) return "a red row may only be bad as '" + row.red + "', found " + tally(r) + first;
   // With another bound than the row's own, the deliveries may be out of reach.
@@ -638,27 +718,45 @@ function checkSites(reached, long) {
 // ---------------------------------------------------------------------------
 /** Canned results, no threads: each must be refused, with the text that names its fault. */
 function checkJudging() {
-  const red = { name: "canned", red: "full" }, green = { name: "canned", end: 0, saw: "sab" };
+  const red = { name: "canned", red: "order" }, green = { name: "canned", cap: 1, end: 0, saw: "sab" };
+  const leaves = { ...green, leaves: true, noBye: 1 }, kill = { ...green, end: 4, noBye: 1 };
   const result = (over) => ({ orders: 9, bad: 0, verdicts: {}, sites: new Set(), first: null, saw: true, stopped: false, capped: false, ...over });
   const bad = (verdict) => ({ bad: 1, verdicts: { [verdict]: 1 }, first: { verdict, trace: "PP", text: "" } });
   // One producer: push 1 was accepted, push 2 gave `code`, `got` was delivered.
-  const judged = (row, got, code = 0) => {
+  const judged = (row, got, code = 0, sites = [], first = 0) => {
     const ctl = new Int32Array(T.CTL_BYTES / 4);
-    ctl.set([1, 0, 1, 2, code, 1], T.PUSH_AT); ctl[T.PUSHES] = 2;
+    ctl.set([1, first, 1, 2, code, 1], T.PUSH_AT); ctl[T.PUSHES] = 2;
     ctl.set(got, T.GOT_AT); ctl[T.GOT] = got.length;
-    return judge({ ctl }, row, []);
+    return judge({ ctl }, row, sites);
   };
+  const unsent = ["bye -@X before"], sent = ["bye -@X after"], other = ["ack fbDrain@D before"];
   const missing = new Set(sideKeys(false).slice(1));
   for (const [what, said, want] of [
     ["a green row without a fault", rowProblem(green, result(), {}), ""],
-    ["a red row with one bad order", rowProblem(red, result(bad("full")), {}), ""],
+    ["a red row with one bad order", rowProblem(red, result(bad("order")), {}), ""],
     ["a red row without a bad order", rowProblem(red, result(), {}), "passes now"],
-    ["a rec-after row without a bad order", rowProblem({ ...red, red: "order" }, result(), {}), "passes now"],
-    ["a red row that is bad in another way", rowProblem(red, result(bad("order")), {}), "may only be bad as 'full'"],
+    ["a red row that is bad in another way", rowProblem(red, result(bad("full")), {}), "may only be bad as 'order'"],
     ["a red row that lost a record", judged(red, [2]), ""],
     ["a red row with a record out of order", judged(red, [2, 1]), "order"],
     ["a red row with a record not accepted", judged(red, [1, 3]), "order"],
     ["a lane that is FULL again after one push", judged(green, [1], 1), "full"],
+    ["a lane retired by a bye, its record lost", judged(leaves, [], 4), ""],
+    ["a lane retired by a bye, more than 2 x CAP lost", judged({ ...leaves, cap: 0 }, [], 4), "lost"],
+    ["FULL for good, the bye not sent, more than 2 x CAP lost", judged({ ...leaves, cap: 0 }, [], 1, unsent), "lost"],
+    ["a lane retired by a bye, nothing sent", judged(leaves, [], 4, [], 1), "closed"],
+    ["the same, but a record's post threw", judged(leaves, [], 4, ["rec slow@P before"], T.THREW), ""],
+    ["a lane retired where no consumer ends", judged(green, [1], 4), "closed"],
+    ["a live lane that lost a record to a consumer's end", judged(leaves, [2]), "order"],
+    ["a live lane that lost its last record", judged(leaves, [1]), "lost"],
+    ["FULL for good, no bye lost", judged(leaves, [], 1), "full"],
+    ["FULL for good, the bye not sent", judged(leaves, [], 1, unsent), ""],
+    ["FULL for good, the bye sent", judged(leaves, [], 1, sent), "full"],
+    ["FULL for good, another message not sent", judged(leaves, [], 1, other), "full"],
+    ["FULL for good with nothing missing, the bye not sent", judged(leaves, [1], 1, unsent), "full"],
+    ["RETIRED with a record missing, the bye not sent", judged(leaves, [], 4, unsent), "closed"],
+    ["kill(), FULL for good, the bye not sent", judged(kill, [], 1, unsent), ""],
+    ["kill(), FULL for good, another message not sent", judged(kill, [], 1, other), "full"],
+    ["FULL for good in a row without `noBye`", judged({ ...kill, noBye: undefined }, [], 1, unsent), "full"],
     ["a site that SITES lacks", rowProblem(green, result({ sites: new Set(["nak3 serve@m before"]) }), {}), "new post site"],
     ["a site that no row reached", siteProblem(missing, false), "not reached by any row"],
     ["a row without its deliveries", rowProblem(green, result({ saw: false }), {}), "no order made the deliveries"],
@@ -668,8 +766,8 @@ function checkJudging() {
 }
 
 // The walk itself, on a text that is not Worker.js. Its ends meet what a walk can get wrong:
-// a message that arrives while the other end is inside an operation, a store, and a post()
-// on each side after a forced switch. The counts come from a second enumerator, which has
+// a message that arrives while the other end is inside an operation, a store, a post() on
+// each side after a forced switch, and a post() made in a microtask. The counts come from a second enumerator, which has
 // choice rules of its own and no RUSH (mo-fixed-enum.mjs, kept with the lane's hand-off
 // files, not in the repo). After a change of this text or of where the shim parks, count
 // again that way, never with walk().
@@ -677,10 +775,12 @@ const FIXED = `export const mailbox = (tr, layout, options) => {
   const a = new Int32Array(1);
   tr.__lwMb = { [options.role]: new Map([[0, null]]) };
   tr.on("lw:mb:rec", () => { Atomics.load(a, 0); });
+  tr.on("lw:mb:bye", () => { Atomics.load(a, 0); });
   return {
     attached: true,
     push() { tr.post("lw:mb:rec", 0); Atomics.store(a, 0, 1); return 0; },
     drain() { Atomics.load(a, 0); tr.post("lw:mb:ack", 0); return 0; },
+    dispose() { queueMicrotask(() => { try { tr.post("lw:mb:bye", 0); } catch (e) {} }); },
   };
 };
 `;
@@ -691,6 +791,8 @@ const FIXED_ORDERS = [       // p, c, bound, orders
   ["PP", "D", 1, 736],
   ["PP", "D", 2, 3034],
   ["PP", "DD", 1, 12244],
+  ["PP", "X", 2, 2731],
+  ["P", "DX", 2, 2498],
 ];
 
 async function checkWalk() {
@@ -795,7 +897,7 @@ async function main(argv) {
       try { await checkRow(run, text, name, opt, new Set()); } catch (e) {
         bad = 1;
         log(e.message);
-        if (!/: (\d+ of \d+ orders are bad|LEDGER E3 passes|a lw:mb:rec post|a red row may only)/.test(e.message)) break;   // the threads may be stuck
+        if (!/: (\d+ of \d+ orders are bad|a lw:mb:rec post|a red row may only)/.test(e.message)) break;   // the threads may be stuck
       }
     }
   } finally { await close(run); }

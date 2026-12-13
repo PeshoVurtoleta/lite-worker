@@ -380,7 +380,8 @@ and M-08 (Amendment A4).
   push after the nak returns REJECTED, distinct from FULL and RETIRED. In
   "auto" mode delivery stays lossless on the fallback (mode "transfer", never
   REJECTED). `lw:mb:nak` and `lw:mb:ack` join the reserved `lw:mb:*`
-  namespace. (PR-1, 2026-12-13: the nak and the ack carry the generation they
+  namespace (B3b-2, 2026-12-13: so does `lw:mb:bye {id, gen}`; the reserved
+  list is sab, hello, rec, ack, nak, bye). (PR-1, 2026-12-13: the nak and the ack carry the generation they
   answer, and a producer takes only its own. A nak why 7, "the consumer has
   failed closed", retires the producer at once: `push` returns RETIRED in
   every mode.) REJECTED lasts until the producer's `dispose()` or `terminate()`
@@ -580,7 +581,11 @@ proposed; none is code yet.
     2026-12-13: `{id, gen, v}`). The credit
     window is CAP; it opens on the consumer's first message for the id
     (hello, ack or nak), and is decremented only after `post()` returned, so
-    a throwing post() accepts nothing. (PR-1, 2026-12-13: a hello opens the
+    a throwing post() accepts nothing. (F5 / F8, 2026-12-13: credit and FBN are
+    counted BEFORE post() and a throw undoes them. B3b-2, 2026-12-13: a
+    `lw:mb:bye` from a consumer that ended closes the window of a producer
+    that is still on the fallback and has sent nothing, and a later hello opens
+    it again; any other one is retired. See decisions/0002 Amendment B3b-2.) (PR-1, 2026-12-13: a hello opens the
     window of generation 1 only; a later producer opens on the ack or nak
     that carries its own gen.)
   - The verdict is `lw:mb:ack {id, gen, delivered, attached}` (B3a-3; was
@@ -788,7 +793,8 @@ proposed; none is code yet.
         the first consumer had delivered CAP records or more: the new one
         counts from 0, so its acks give no credit back. CAP 4: 4 more accepted
         and delivered, then FULL for good; same on b3b1. All of this stays
-        until the next unit (B3b-2, the bye); LEDGER E2 (c) is the same family.
+        until the next unit (B3b-2, the bye; built since: the bye retires or reopens
+        these lanes, decisions/0002 Amendment B3b-2); LEDGER E2 (c) is the same family.
         A seeded fuzz in review (not in the repo) shows it too: 3 of 20000
         seeds are bad on the approved build, all three of this class and bad
         on b3b1 too; 61 were bad before the two lost-message repairs.
@@ -804,7 +810,8 @@ proposed; none is code yet.
         build.
       - A dead consumer whose why-7 nak post() throws once: the replacement
         stays FULL (pushes 111111) and none of its accepted records is lost.
-        Held by the test "PR-1 limit". B3b-2 must re-check it.
+        Held by the test "PR-1 limit". B3b-2 re-checked it: tier row tDead
+        (511 orders, 0 bad, lanes-w3d/D/mo/fix/tier.log) and the test.
       - Generation 2, the answer to the offer does not throw but the consumer
         is gone: pushes 0,0,0,0 then 4 x8, 4 records accepted and never
         delivered behind a visible RETIRED (LEDGER E2; run with a review
@@ -882,15 +889,26 @@ not know is an error: B5b has to add `waitAsync` there, with its own rows.
 | Ended lane | consEnds, sealT | a prefix of what was accepted; consEnds ends RETIRED |
 | Throwing posts | tHand, tRef, tRepl, tReplRef, tOwed, tMake, tMakeP, tMakeC | as a live lane |
 | Throwing posts, lane ends | tGap, tDead | a prefix of what was accepted; ends RETIRED, or FULL with nothing accepted by that producer when the why-7 post() threw before it was sent ("PR-1 limit") |
-| Red until B3b-2 | e1T1, fbT (LEDGER E3) | at least one bad order, all of them "FULL for good" |
-| Long | handover, sealTD, sealS, sealS1, tMake2, tMakeP2, tMakeC2, recAfter, recAfterRef | as the short rows of their kind; recAfter and recAfterRef are red: at least one bad order, all of them "order"; run on demand |
+| A consumer ends, another follows | e1T1, fbT, leave2 (LEDGER E3) | as a live lane, but RETIRED at the end is as good as live if the producer had sent, and what it accepted may miss up to 2 x CAP (LEDGER E2); "FULL for good" is bad. e1T1 and fbT were red until B3b-2 (e1T1 41,568 orders, 32 bad; fbT 90 orders, all full, on the build before) |
+| Throwing posts, the bye | tEnds, tBye, tTry, tKill | tEnds and tKill end RETIRED; tBye and tTry are `leaves` rows. A bye whose own post() threw before the send may leave FULL (`noBye`) if records are missing, at most 2 x CAP (decisions/0002, limit 2) |
+| Long | handover, sealTD, sealS, sealS1, tMake2, tMakeP2, tMakeC2, tBye1, tTry1, tTry2, recAfter, recAfterRef | as the short rows of their kind; recAfter and recAfterRef are red: at least one bad order, all of them "order"; run on demand |
 
-The ten throwing rows together reach 23 arms, each at least once.
+The fourteen throwing rows of the tier together reach 33 throws at post sites, each
+at least once (log line `MO 33 throws at post sites, all reached`; 34 with --long;
+lanes-w3d/D/mo/fix/tier.log, orders.log). The tier has 24 rows.
 
-- A red row that stops failing fails the tier. B3b-2 moves both to the green list
-  in the same unit. RETIRED at the end counts as good there (the `bye`), and what
+- A red row that stops failing fails the tier. B3b-2 moved e1T1 and fbT to the green
+  list in the same unit: no red row is left in the tier (recAfter and recAfterRef
+  are long and red). RETIRED at the end counts as good there (the `bye`), and what
   a consumer's end may lose is LEDGER E2.
-- The `bye` will also break the setup of tGap and tDead: they need a new one then.
+- The bye broke the setup of tGap and tDead, because microtasks now run after each
+  operation and a delayed bye is posted. Both have new setups: their first consumer
+  ends with `CS` (as on terminate()), which posts no bye. e1T1 starts at `queued 2/0`.
+  "bye" is one of the post kinds a throw can hit. Of the five post() sites of
+  `lw:mb:bye` one is not reached (the constructor's bye after an attach or a record,
+  which needs a transport that delivers inside its hello's post()); tests
+  "B3b-2 BY15" and "BY18 c" in test/mailbox.test.js have it. Nor is a consumer made in
+  the block of a dispose() walked: "BY3" and "BY6" have that.
 - terminate() during the handover did not finish at 12,000,000 orders in its first
   form (3 pushes; drain, terminate(), drain). Cut: sealTD has one push left in the
   walk, with the hello and the first record moved into the setup; sealS has two
@@ -902,14 +920,19 @@ The ten throwing rows together reach 23 arms, each at least once.
   it; `npm run orders` shows it as red.
 - No order counts are pinned for the rows: they move with every mailbox change. The
   walk itself is checked on a small fixed text instead (100, 736, 3,034 and 12,244
-  orders), against counts from a second enumerator with its own choice rules. Change
+  orders; B3b-2 adds 2,731 and 2,498, so six counts in all, the two new ones with a
+  text that has a bye and a dispose), against counts from a second enumerator with its own choice rules. Change
   that text, or where the shim parks, only with a new count made that way. Review 1
   found why: five faults in the walk that lose orders passed every row and control.
   The check sees only what that text meets: a fault that shows only deep in an order,
   past 12,244 orders, or at an operation or message the text lacks would still pass.
-  Review 2 compared whole sets with such an enumerator on all 19 rows of the tier and
-  five of the long ones: none missing, none extra.
-- 20 controls, one per verdict at least: each must be bad as its named verdict, and a
+  Review 2 (before B3b-2, 19 rows) compared whole sets with such an enumerator on all
+  19 rows of the tier and five of the long ones: none missing, none extra. The 24-row
+  tier has not had that comparison as a whole. Nine rows (e1T1, fbT, tGap, tDead, tEnds,
+  tBye, tTry, tKill, tMakeC) were compared again for B3b-2: none missing, none extra
+  (lanes-w3d/D/mo/f-enums.log).
+- 29 controls (B3b-2 adds noClose, noVdOpen, noByeX, noByeTry, noByeKill, byeRetires,
+  byeLoud, noHas, noState; `noNak7Kill` now cuts valid code), one per verdict at least: each must be bad as its named verdict, and a
   replay on fresh threads must agree. `capped` is the one that must be refused.
 
 Anchors, each exactly once in `Worker.js`, else "source drifted": see CONTROLS in
