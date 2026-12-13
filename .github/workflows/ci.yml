@@ -1,0 +1,93 @@
+# ci.yml -- lite-worker gate on hosted runners (2026-12-13; modeled on LiteFastBit32 ci.yml).
+# MANUAL RUNS ONLY for now: Actions tab -> ci -> Run workflow. `push:` and `pull_request:` are added once two
+# known random reds are fixed: LEDGER F6 (readInto() can return a torn frame on ARM; it may show as torture T3 on the
+# macOS legs) and LEDGER F7 (torture T6 on a loaded host).
+# DETERMINISTIC tier only: node --check, npm test, torture, import-audit. No timed gate.
+# Matrix: node 22 / 24 / 26 and the maintainer's 26.8.2, on ubuntu-latest (x64) and macos-latest (arm64). The two
+# CPUs are the point: x64 and ARM order memory differently, and the SharedArrayBuffer lanes depend on that order.
+# Plus one node 18 leg, the shipped engines floor (package.json engines >=18).
+# Named SKIP on node 18: everything but test/Worker.test.js. The mailbox and parity tests and torture import
+# @zakkster/lite-leak (engines >=20). Named SKIP on node 18 and 22: import-audit (import-audit.sh of @zakkster/lite-utils
+# 1.5.2 takes node 24 / 26 / 27 only).
+# Torture has no recorded run on Linux or on node 22 / 24 before this file: a red there is a finding, not noise.
+# Not run here, on purpose: `npm run gate` (red: the 40 KiB size budget is not decided, LEDGER C3), `npm run check`'s
+# tsc half (typescript is not a devDependency), bench/ (timings), test/torture/mb-firing.mjs (nightly.yml).
+# fetch-depth 0 and the shallow check: no test reads git history today (parity uses the committed
+# test/torture/frozen/Worker-1.4.0.js); kept so that a later history pin cannot meet a shallow clone.
+# No lockfile is committed (package-lock.json is gitignored): `npm install`, no npm cache; the resolved versions are
+# printed after install. package.json pins the three devDependencies: lite-gc-profiler 1.16.0 answers "inconclusive"
+# when the heap shrinks inside a measurement, and torture then fails (2026-12-13, 5 of 5 runs).
+
+name: ci
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    # 20 (nominal): not yet timed on a hosted runner
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: ['22', '24', '26', '26.8.2']
+        include:
+          - os: ubuntu-latest
+            node: '18'
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: provenance
+        run: |
+          node --version
+          npm --version
+          uname -a
+          echo "commit: $(git rev-parse HEAD)"
+          node -p '"v8 " + process.versions.v8 + "  arch " + process.arch + "  cpus " + os.cpus().length + " x " + os.cpus()[0].model'
+      - name: full history (not a shallow clone)
+        run: test "$(git rev-parse --is-shallow-repository)" = false
+      - name: install
+        run: npm install --no-audit --no-fund
+      - name: resolved devDependencies
+        run: npm ls --all || true
+      - name: syntax check
+        run: node --check Worker.js
+      - name: npm test
+        if: matrix.node != '18'
+        run: npm test
+      - name: torture
+        if: ${{ !cancelled() && matrix.node != '18' }}
+        run: npm run torture
+      - name: import-audit
+        if: ${{ !cancelled() && matrix.node != '18' && matrix.node != '22' }}
+        run: npm run import-audit
+      - name: import-audit SKIPPED (node 22)
+        if: ${{ !cancelled() && matrix.node == '22' }}
+        run: echo "SKIP import-audit on node 22 -- import-audit.sh of @zakkster/lite-utils 1.5.2 takes node 24 / 26 / 27 only and refuses 22 (exit 2)."
+      - name: shipped-API tests only (node 18)
+        if: matrix.node == '18'
+        run: node --test test/Worker.test.js
+      - name: mailbox + parity tests, torture, import-audit SKIPPED (node 18)
+        if: matrix.node == '18'
+        run: echo "SKIP on node 18 -- test/mailbox.test.js, test/parity.test.js and torture import @zakkster/lite-leak (engines >=20); import-audit takes node 24 / 26 / 27 only. The shipped library keeps engines >=18 and test/Worker.test.js ran above."

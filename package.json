@@ -76,8 +76,8 @@
     "node": ">=18"
   },
   "devDependencies": {
-    "@zakkster/lite-gc-profiler": "^1.11.0",
-    "@zakkster/lite-leak": "^1.8.1",
+    "@zakkster/lite-gc-profiler": "1.15.0",
+    "@zakkster/lite-leak": "1.8.1",
     "@zakkster/lite-utils": "1.5.2"
   }
 }

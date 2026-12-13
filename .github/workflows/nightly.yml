@@ -1,0 +1,75 @@
+# nightly.yml -- the long lite-worker lanes on hosted runners (2026-12-13).
+# MANUAL RUNS ONLY for now: Actions tab -> nightly -> Run workflow. A `schedule:` is added together with ci.yml's push
+# trigger (see there). Never a required check for a push.
+# Today: the firing rates of the must-fail controls C1-r and C2-r (decisions/0003 T-06 / G4), N = 100 each, on x64 and
+# arm64. Tier REPORTED: a rate speaks of that runner only, and a shared runner is not a quiet host, so a "DETERMINISTIC"
+# verdict printed here does not classify a control under T-06.
+# A job is red when the script failed (exit 1: self-check, source drift, a runner error, a leftover temp dir), when a
+# run was INVALID (exit 2), or when the CORRECT build fired or no verdict was printed (exit 3, set below: this commit's
+# mailbox() lost, doubled or tore a record, or the detector is wrong). It is never red because a control fired too
+# seldom: read the rate in the job summary.
+# To come: the long scenarios of the thread-order checker, and readInto() on both CPUs.
+
+name: nightly
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PIN_NODE: '26.8.2'
+
+jobs:
+  firing:
+    name: firing ${{ matrix.control }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # 30 (nominal): not yet timed on a hosted runner
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        control: [C1-r, C2-r]
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.PIN_NODE }}
+      - name: install
+        run: npm install --no-audit --no-fund
+      - name: firing rate, N = 100
+        env:
+          CONTROL: ${{ matrix.control }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/firing"
+          rc=0
+          node --expose-gc test/torture/mb-firing.mjs --control "$CONTROL" --runs 100 --out "$RUNNER_TEMP/firing/$CONTROL.jsonl" \
+            > /dev/null 2> "$RUNNER_TEMP/firing/$CONTROL.stderr" || rc=$?
+          cat "$RUNNER_TEMP/firing/$CONTROL.stderr"
+          if [ "$rc" = 0 ] && ! grep -q ", correct fired 0/100, INVALID 0 -- " "$RUNNER_TEMP/firing/$CONTROL.stderr"; then
+            echo "::error::the correct build fired, or there is no verdict line: see the summary"
+            rc=3
+          fi
+          echo "exit $rc -- $(tail -n 1 "$RUNNER_TEMP/firing/$CONTROL.stderr")" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: keep the rows
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: firing-${{ matrix.control }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/firing/
+          if-no-files-found: error
