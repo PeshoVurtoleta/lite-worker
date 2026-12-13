@@ -555,7 +555,7 @@ test("R1: a transport that replays lw:mb:sab inside on() attaches cleanly", T, (
   b.on = (t, fn) => { const off = on0(t, fn); if (t === "lw:mb:sab") fn(msg); return off; };
   const c = mailbox(b, { capacity: 4, words: 1 }, { role: "consumer", mode: "shared", onRecord() {} });
   assert.equal(c.attached, true);
-  assert.equal(b._t.get("lw:mb:sab").size, 1, "only the capture listener is left");
+  assert.equal(b._t.get("lw:mb:sab").size, 2, "PR-1: the capture listener and the consumer's permanent one");
 });
 
 test("R1: on() returning a non-function throws and rolls back (both roles)", T, () => {
@@ -642,10 +642,13 @@ test("E6 A2: consumer ctor, post throws: post-boom wins, off once, id freed", T,
 test("E6 A3: consumer replay detach throws off-boom; off once; id freed", T, () => {
   const msg = validSabMsg();
   const t = fake6({ on(type, fn) { if (type === "lw:mb:sab") fn(msg); } });
-  assert.throws(() => cons6(t), /off-boom/);
-  // B3a: the number of on() calls that returned, not a fixed 1 (the sab replay runs inside on()).
-  assert.equal(t.onRet, 1);
-  assert.equal(t.offCalls, t.onRet, "each off that exists ran exactly once");
+  // PR-1: the sab listener is permanent, so the replay inside on() detaches nothing and the constructor does not throw.
+  const c = cons6(t);
+  assert.equal(t.onRet, 2, "sab + rec installed");
+  assert.equal(t.offCalls, 0, "no off() ran at the verdict");
+  assert.equal(c.attached, true);
+  assert.throws(() => c.dispose(), /off-boom/);
+  assert.equal(t.offCalls, 2, "dispose runs both offs, once each");
   freeAfter6(t, "consumer");
 });
 
@@ -653,12 +656,12 @@ test("E6 A4: consumer listener detach throws; attached; dispose does not re-call
   const msg = validSabMsg();
   const t = fake6();
   const c = cons6(t);
-  assert.throws(() => t.h.get("lw:mb:sab")(msg), /off-boom/);
+  assert.doesNotThrow(() => t.h.get("lw:mb:sab")(msg));   // PR-1: the verdict detaches nothing
   assert.equal(c.attached, true);
-  assert.equal(t.offCalls, 1);
-  // B3a: dispose now runs the remaining (rec) off, which throws; sab off is not re-called.
+  assert.equal(t.offCalls, 0);
+  // PR-1: dispose runs both offs, once each; the first throw is rethrown after both ran.
   assert.throws(() => c.dispose(), /off-boom/);
-  assert.equal(t.offCalls, 2, "sab off not called a second time; rec off once");
+  assert.equal(t.offCalls, 2, "sab off once; rec off once");
   assert.doesNotThrow(() => c.dispose());
   assert.equal(t.offCalls, 2);
   freeAfter6(t, "consumer");
@@ -753,8 +756,9 @@ test("B3a A1: transfer lane, credit window of CAP, one ack after drain", T, () =
   const recs = aLog.filter((e) => e.type === "lw:mb:rec");
   assert.equal(recs.length, CAP);
   recs.forEach((e, i) => {
-    assert.deepEqual(Object.keys(e.data).sort(), ["id", "v"]);
+    assert.deepEqual(Object.keys(e.data).sort(), ["gen", "id", "v"]);   // PR-1: a rec carries the producer's gen
     assert.equal(e.data.id, 0);
+    assert.equal(e.data.gen, 1);
     assert.ok(e.data.v instanceof Int32Array);
     assert.deepEqual(Array.from(e.data.v), [i + 1, (i + 1) * 10]);
   });
@@ -910,12 +914,12 @@ test("B3a A4: a nak ends the SAB attempt: shared -> REJECTED, auto -> transfer, 
   assert.equal(handshakeOk({ outcomes: [0, 1, 0], nakSeen: true, nakIdx: 1 }), false, "FULL after the nak also fails");
 });
 
-test("B3a A5: corrupt TAIL kills the lane; a leftover listener of a throwing off() stays inert", T, () => {
+test("B3a A5: corrupt TAIL kills the lane; the stale offer listener stays inert and no off() runs", T, () => {
   const msg = validSabMsg();
   const posts = [];
   const t = fake6({ post(type, d) { posts.push({ type, data: d }); } });
   const c = cons6(t);
-  assert.throws(() => t.h.get("lw:mb:sab")(msg), /off-boom/);   // attach, then the sab off() throws
+  assert.doesNotThrow(() => t.h.get("lw:mb:sab")(msg));   // attach; PR-1: no off() runs at the verdict
   assert.equal(c.attached, true);
   const i32 = new Int32Array(msg.sab);
   Atomics.store(i32, TAIL, (Atomics.load(i32, HEAD) + CFG6.capacity + 1) | 0);
@@ -927,7 +931,7 @@ test("B3a A5: corrupt TAIL kills the lane; a leftover listener of a throwing off
   assert.equal(c.attached, false, "the leftover listener must not re-attach");
   assert.equal(c.drain(), 0);
   assert.equal(posts.filter(isReply).length, before, "0 acks / naks for the fresh offer");
-  assert.equal(t.offCalls, 1, "the sab off() is not called again");
+  assert.equal(t.offCalls, 0, "PR-1: no off() ran at all");
 });
 
 test("B3a A6: transfer / auto-attached / auto-naked pairs leave no listener or registry entry", T, async (t) => {
@@ -1562,8 +1566,8 @@ function g4b(mb) {
 test("B3a G4b: an ignored ack still opens the window (no hello)", T, () => g4b(mailbox));
 test("B3a G4b control: openAfterRange (window opens only for an accepted ack) -> G4b FAILS", T, async () => {
   const mb = await mutant(
-    ['offAck = onOff("lw:mb:ack", function (m) {\n        if (gate > 0 || !m || m.id !== id || m.gen !== 1) return;\n        opened();',
-     'offAck = onOff("lw:mb:ack", function (m) {\n        if (gate > 0 || !m || m.id !== id || m.gen !== 1) return;'],
+    ['offAck = onOff("lw:mb:ack", function (m) {\n        if (gate > 0 || !m || m.id !== id || m.gen !== gen) return;\n        opened();',
+     'offAck = onOff("lw:mb:ack", function (m) {\n        if (gate > 0 || !m || m.id !== id || m.gen !== gen) return;'],
     [ACK_TAKE, "opened(); " + ACK_TAKE]);
   assert.throws(() => g4b(mb), /still opens the window/);
 });
@@ -1612,7 +1616,7 @@ function g7a(mb) {
 }
 test("B3a G7a: a consumer whose rec on() throws after installing has an inert rec listener", T, () => g7a(mailbox));
 test("B3a G7a control: ctorCatchNoDead (the ctor catch leaves dead false) -> G7a FAILS", T, async () => {
-  const mb = await mutantCut("// A sync transport may have attached inside post (offSab already null).", "dead = true; ");
+  const mb = await mutantCut("// A sync transport may have attached inside post().", "dead = true; ");
   assert.throws(() => g7a(mb), /never reads m\.id/);
 });
 
@@ -1905,7 +1909,7 @@ const TB = { timeout: 30000 };
 const CB = { capacity: 4, words: 1 }, C8 = { capacity: 8, words: 1 };
 // Splice anchors (each occurs once in Worker.js, except L_STATE, which is cut after L_CATCH); L_FULL_NOSTATE is a replacement, not an anchor.
 const L_HOOK = "if (this.__lwMb !== undefined) retireLanes(this.__lwMb);";
-const L_ACKPOST = 'if (!sealed) transport.post("lw:mb:ack", { id: id, gen: 1, delivered: fbHead, attached: pv !== null });';
+const L_ACKPOST = 'if (!sealed) transport.post("lw:mb:ack", { id: id, gen: cg || 1, delivered: fbHead, attached: pv !== null });';
 const L_REGGUARD = "if (!sealed) reg.delete(id);";
 const L_HC = "hc = new Int32Array(96);";
 const L_FULL_NOSTATE = "var full = function (ok) { if (ok) return 1; retire(false); return 4; };";   // L_FULLFN minus the STATE read
@@ -1913,7 +1917,7 @@ const L_DEFER = "if (draining) { spv = pv; pv = null; } else i32 = hc;";
 const L_TAILRD = "hc[32] = Atomics.load(i32, 32);";
 const L_FBNRD = "hc[33] = Atomics.load(i32, 33);";
 const L_GAP = "if (d > 0 || sealed) kill();";
-const L_CATCH = "// A sync transport may have attached inside post (offSab already null).";
+const L_CATCH = "// A sync transport may have attached inside post().";
 const L_STATE = "if (i32 !== null) Atomics.store(i32, 65, 1);";
 const L_FBDEAD = "if (dead) return c;";
 const L_ATTACHED = "get attached() { return pv !== null || spv !== null; },";
@@ -2411,4 +2415,1304 @@ for (const [name, from, to, re, actual] of [
 ]) test("B3b hook control: " + name + " -> the throwing-off() gate FAILS", TB, async () => {
   const M = await mutantMod([from, to]);
   wrong(() => gHookOff(M), re, actual);
+});
+
+// ===========================================================================
+// PR-1: a replacement producer on a live consumer (generation number, lossless
+// takeover). Expected values come from plan-PR1.md ASSERTIONS A1-A6 (and its
+// Addendum 1), derived by hand from the credit / ring rules: CAP 4, W 1; a
+// window opens on the producer's own answer; the rounds below push 2 per round.
+// "b3b1" means the pre-PR-1 build 626e4413: every gate here fails on it except
+// the legs marked "pin".
+// ===========================================================================
+
+const PR1_MODES = ["transfer", "auto", "shared"];
+// Two FIFO queues, explicit delivery (a.q is delivered TO side a, b.q TO side b). post() copies the
+// message object (a sync transport would pass the live meta) and logs {from, type, data}.
+function pr1Rig(M, mode) {
+  const side = () => ({
+    _t: new Map(), q: [],
+    on(type, fn) { let s = this._t.get(type); if (!s) { s = new Set(); this._t.set(type, s); } s.add(fn); return () => s.delete(fn); },
+  });
+  const a = side(), b = side(), log = [], got = [];
+  const send = (from, to, type, data) => {
+    const d = data !== null && typeof data === "object" && !ArrayBuffer.isView(data) ? { ...data } : data;
+    log.push({ from, type, data: d });
+    to.q.push([type, d]);
+  };
+  a.post = (type, data) => send("a", b, type, data);
+  b.post = (type, data) => send("b", a, type, data);
+  const to = (X, n = Infinity) => {
+    let c = 0;
+    while (X.q.length && c++ < n) {
+      const [k, d] = X.q.shift(), s = X._t.get(k);
+      if (s) for (const f of [...s]) { try { f(d); } catch (e) { if (!rig.swallow || e.message !== "pr1 T") throw e; } }   // swallow: a transport that drops listener throws
+    }
+  };
+  const all = () => { while (a.q.length || b.q.length) { to(a); to(b); } };
+  const rig = { a, b, log, got, to, all, n: 0, c: null, swallow: false };
+  rig.cons = () => { rig.c = M.mailbox(b, CB, { role: "consumer", mode, onRecord: (v, o) => got.push(v[o]) }); return rig.c; };
+  rig.prod = () => M.mailbox(a, CB, { role: "producer", mode });
+  // k pushes of consecutive values; the value is spent whether or not it was accepted; acc collects accepted ones.
+  rig.push = (p, acc, k) => { const o = []; for (let i = 0; i < k; i++) { const c = p.push([++rig.n], 0); if (c === 0) acc.push(rig.n); o.push(c); } return o; };
+  // answers (ack / nak) the consumer posted for generation g or later
+  rig.answers = (g) => rig.log.filter((e) => e.from === "b" && (e.type === "lw:mb:ack" || e.type === "lw:mb:nak") && e.data.gen >= g).map((e) => e.data);
+  return rig;
+}
+// The answer the consumer gives an offer of generation g: a transfer consumer naks why 6 (no SAB shared),
+// auto / shared accepts and acks delivered 0 (an adopted producer starts at 0), attached true.
+const pr1Answer = (mode, g) => mode === "transfer" ? { id: 0, gen: g, why: 6 } : { id: 0, gen: g, delivered: 0, attached: true };
+const PR1_SHARES = (mode) => mode !== "transfer";
+
+// One replacement leg (legs.mjs model). o: first = P1 records, deliver = false keeps them in flight, drained = consumer drains
+// before P1 ends, staleAck = P1's ack stays queued for P2. Then 12 rounds of: pump, P2 pushes 2, pump, drain, pump.
+function pr1Leg(M, mode, o) {
+  const r = pr1Rig(M, mode), acc1 = [], acc2 = [], tag = (o.name || "") + " " + mode + ": ";
+  const c = r.cons();
+  let p = r.prod();
+  r.all();
+  r.push(p, acc1, o.first | 0);
+  if (o.deliver !== false) r.to(r.b);
+  if (o.drained) { c.drain(); if (!o.staleAck) r.all(); }
+  p.dispose();
+  p = r.prod();
+  let stale = null;
+  if (o.staleAck) { r.to(r.a); stale = r.push(p, acc2, 5); }
+  let end = [];
+  for (let i = 0; i < 12; i++) { r.all(); end = r.push(p, acc2, 2).concat(end).slice(0, 4); r.all(); c.drain(); r.all(); }
+  const exp = acc1.concat(acc2);
+  return { r, c, p, acc1, acc2, exp, stale, end, tag, lost: exp.filter((x) => !r.got.includes(x)).length };
+}
+function pr1LegAsserts(x, mode, want) {
+  if (x.stale !== null) assert.deepEqual(x.stale, [1, 1, 1, 1, 1], x.tag + "stale ack of P1 does not open P2");
+  assert.deepEqual(x.end, [0, 0, 0, 0], x.tag + "end (last 4 pushes of P2)");
+  assert.equal(x.lost, 0, x.tag + "records lost");
+  assert.deepEqual(x.r.got, x.exp, x.tag + "delivered in accepted order");
+  assert.equal(x.acc2.length, want, x.tag + "P2 accepted");
+  assert.equal(x.p.attached, PR1_SHARES(mode), x.tag + "P2 attached");
+  assert.equal(x.c.attached, PR1_SHARES(mode), x.tag + "consumer attached");
+  assert.equal(x.p.mode, PR1_SHARES(mode) ? "shared" : "transfer", x.tag + "P2 mode");
+}
+
+// --- A1 (F4 leg 1) -----------------------------------------------------------
+// Hand count, CAP 4, window opens on P2's own answer. first = 0 or P1 drained: the offer is served at once,
+// P2's window opens in round 1: 12 rounds x 2 = 24. Records of P1 still undrained (3 delivered, 3 in flight,
+// 4 = full ring): the offer parks, P2's round-1 pushes are FULL, the round-1 drain adopts, round 2 opens: 11 x 2 = 22.
+const PR1_A1 = [
+  ["first0", { first: 0 }, 24], ["drained3", { first: 3, drained: true }, 24], ["undrained3", { first: 3 }, 22],
+  ["inflight3", { first: 3, deliver: false }, 22], ["full4", { first: 4 }, 22],
+];
+function gPr1A1(M) {
+  for (const mode of PR1_MODES) for (const [name, o, want] of PR1_A1) pr1LegAsserts(pr1Leg(M, mode, { ...o, name: "A1 " + name }), mode, want);
+}
+test("PR-1 A1: replacement on a live consumer, all three modes: lost 0, order kept, P2 window opens on its answer (24 / 22)", TB, () => gPr1A1(NS));
+
+const PR1_LEG_ANCHOR = {
+  genConst: ["var gen = hold.gen;", "var gen = 1;"],
+  adoptNow: ["if (fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }", ""],
+  noReset: ["fbHead = 0; fbTail = 0; acked = 0; sw = 0;", ""],
+};
+for (const [name, re, actual] of [
+  ["genConst", /A1 first0 transfer: end/, [1, 1, 1, 1]],      // gen stays 1: P2's offer is a re-offer, never answered
+  ["adoptNow", /A1 undrained3 transfer: records lost/, 3],      // no left check: the ring is reset under 3 records
+  ["noReset", /A1 drained3 transfer: end/, [1, 1, 1, 1]],       // delivered 3 never resets: P2's acks fall outside its window
+]) test("PR-1 A1 control: " + name + " -> A1 FAILS", TB, async () => {
+  const M = await mutantMod(PR1_LEG_ANCHOR[name]);
+  wrong(() => gPr1A1(M), re, actual);
+});
+
+// --- A2: a stale ack of the ended producer ----------------------------------
+// P1's last ack (gen 1, delivered 3) is still in flight when P2 (gen 2) exists. A gen-1 ack must not open P2:
+// its 5 pushes are all FULL (a stale ack that opens gives [0,0,0,0,1]); then P2 gets its own window: 24 accepted.
+// auto / shared post no fallback ack, so those two legs are pins (b3b1 log: stale 11111).
+function gPr1A2(M) {
+  for (const mode of PR1_MODES) pr1LegAsserts(pr1Leg(M, mode, { first: 3, drained: true, staleAck: true, name: "A2" }), mode, 24);
+}
+test("PR-1 A2: a stale gen-1 ack does not open the gen-2 producer (5 pushes FULL), then 24 accepted", TB, () => gPr1A2(NS));
+test("PR-1 A2 control: ackAnyGen (ack listener ignores m.gen) -> stale pushes [0,0,0,0,1]", TB, async () => {
+  const from = "if (gate > 0 || !m || m.id !== id || m.gen !== gen) return;";
+  const at = SRC.indexOf(from);
+  assert.ok(at >= 0 && SRC.indexOf(from, at + 1) > at, "the ack and nak listeners share the guard line (source drifted)");
+  const text = SRC.slice(0, at) + "if (gate > 0 || !m || m.id !== id) return;" + SRC.slice(at + from.length);   // the first one is the ack listener
+  const M = await importText(text);
+  wrong(() => gPr1A2(M), /A2 transfer: stale ack of P1 does not open P2/, [0, 0, 0, 0, 1]);
+});
+
+// --- A3 (F4 leg 2): claims.mjs case 2, k = 2, auto ---------------------------
+// P1 (auto) is disposed before its offer is handled: the offer is retired and ignored. k fallback records reach the
+// consumer, then P2. Drained: P2 attached by its own offer: r2 [0,0,0] (values 11-13), drain 3, r3 [0,0,0,0,1,1] (ring
+// CAP 4 -> values 14-17 accepted), got [1,2,11..17]. Undrained: the offer parks, r2 [1,1,1], the drain delivers the
+// 2 records and adopts (d1 = 2), r3 [0,0,0,0,1,1], got [1,2,14..17], both ends attached.
+function gPr1A3(M, drained) {
+  const r = pr1Rig(M, "auto"), acc1 = [], tag = "A3 " + (drained ? "drained" : "undrained") + ": ";
+  const c = r.cons();
+  const p1 = r.prod();
+  r.to(r.a);                                   // the consumer's hello: P1's window opens, P1 posts its offer again
+  r.push(p1, acc1, 2);
+  p1.dispose();                                // both queued offers now point at a retired SAB
+  r.all();
+  assert.equal(c.attached, false, tag + "a retired offer is ignored");
+  assert.deepEqual(r.got, [], tag + "nothing drained yet");
+  if (drained) { assert.equal(c.drain(), 2, tag + "drain of the 2 fallback records"); r.all(); }
+  const p2 = r.prod();
+  r.all();
+  r.n = 10;                                    // P2's values are 11, 12, ...
+  const r2 = r.push(p2, [], 3);
+  r.all();
+  const d1 = c.drain();
+  r.all();
+  const r3 = r.push(p2, [], 6);
+  r.all();
+  const d2 = c.drain();
+  assert.deepEqual(r2, drained ? [0, 0, 0] : [1, 1, 1], tag + "r2");
+  assert.equal(d1, drained ? 3 : 2, tag + "d1");
+  assert.deepEqual(r3, [0, 0, 0, 0, 1, 1], tag + "r3");
+  assert.equal(d2, 4, tag + "d2");
+  assert.deepEqual(r.got, drained ? [1, 2, 11, 12, 13, 14, 15, 16, 17] : [1, 2, 14, 15, 16, 17], tag + "got");
+  assert.equal(c.attached, true, tag + "consumer attached");
+  assert.equal(p2.attached, true, tag + "P2 attached");
+}
+test("PR-1 A3: retired P1 offer + 2 fallback records, then P2 (auto): drained and undrained, got [1,2,...], both attached", TB, () => { gPr1A3(NS, true); gPr1A3(NS, false); });
+test("PR-1 A3 control: adoptNow (no left check) -> the offer is answered over 2 undrained records: r2 [0,0,0]", TB, async () => {
+  const M = await mutantMod(PR1_LEG_ANCHOR.adoptNow);
+  gPr1A3(M, true);   // drained: nothing to lose, the gate holds
+  wrong(() => gPr1A3(M, false), /A3 undrained: r2/, [0, 0, 0]);
+});
+
+// --- A4: a late hello must not open a replacement producer -------------------
+// heldPair holds the consumer's hello. Transfer, consumer first: P1 (gen 1) is opened by the nak of its offer and pushes 4
+// (consumer ring full, undrained); P1 ends; P2 (gen 2); the hello is released. P2's window opens only on its own answer:
+// 5 pushes [1,1,1,1,1]; the drain delivers 4 and adopts; the next push is OK (0). b3b1: the hello opens P2 at once.
+function gPr1A4(M) {
+  const hp = heldPair(["lw:mb:hello"]), got = [], bl = tap(hp.b);
+  const c = M.mailbox(hp.b, CB, { role: "consumer", mode: "transfer", onRecord: (v, o) => got.push(v[o]) });
+  const p1 = M.mailbox(hp.a, CB, { role: "producer", mode: "transfer" });
+  assert.deepEqual([1, 2, 3, 4].map((v) => p1.push([v], 0)), [0, 0, 0, 0], "A4: P1 pushes 4");
+  p1.dispose();
+  const p2 = M.mailbox(hp.a, CB, { role: "producer", mode: "transfer" });
+  hp.release("lw:mb:hello");
+  assert.deepEqual([11, 12, 13, 14, 15].map((v) => p2.push([v], 0)), [1, 1, 1, 1, 1], "A4: pushes after the late hello");
+  assert.equal(c.drain(), 4, "A4: drain 4");
+  assert.deepEqual(got, [1, 2, 3, 4], "A4: got after the first drain");
+  assert.deepEqual(bl.filter((e) => e.type === "lw:mb:nak" && e.data.gen === 2).map((e) => e.data), [{ id: 0, gen: 2, why: 6 }], "A4: one answer for gen 2");
+  assert.equal(p2.push([21], 0), 0, "A4: push after the answer");
+  assert.equal(c.drain(), 1, "A4: drain 1");
+  assert.deepEqual(got, [1, 2, 3, 4, 21], "A4: got at the end");
+}
+test("PR-1 A4: a late hello does not open the gen-2 producer: [1,1,1,1,1], drain 4, then push 0", TB, () => gPr1A4(NS));
+test("PR-1 A4 control: helloOpens (hello opens every generation) -> pushes [0,4,4,4,4]", TB, async () => {
+  const M = await mutantMod(["if (gen === 1) opened();", "opened();"]);
+  wrong(() => gPr1A4(M), /A4: pushes after the late hello/, [0, 4, 4, 4, 4]);
+});
+
+// --- A5: an offer inside onRecord, and a throwing onRecord -------------------
+// 3 records of P1 undrained; at record 2 the onRecord ends P1 and builds P2 (sync transport). The offer parks (a record
+// is in flight); P2's push there is FULL (1); the drain returns 3; the adoption in drain()'s finally answers gen 2; the
+// next push is OK. With a throw at record 2: got [1,2,2,3], and the throwing drain posts no gen-2 answer (record 2 is
+// still in flight); the second drain does.
+function gPr1A5(M, mode, thr) {
+  const hp = heldPair([]), bl = tap(hp.b), got = [], tag = "A5 " + mode + (thr ? " throw" : "") + ": ";
+  let p1 = null, p2 = null, inside = null;
+  const c = M.mailbox(hp.b, CB, { role: "consumer", mode, onRecord: (v, o) => {
+    got.push(v[o]);
+    if (v[o] === 2 && p2 === null) {
+      p1.dispose();
+      p2 = M.mailbox(hp.a, CB, { role: "producer", mode });
+      inside = p2.push([9], 0);
+      if (thr) throw new Error("pr1 boom");
+    }
+  } });
+  p1 = M.mailbox(hp.a, CB, { role: "producer", mode });
+  assert.deepEqual([1, 2, 3].map((v) => p1.push([v], 0)), [0, 0, 0], tag + "P1 pushes 3");
+  const g2 = () => bl.filter((e) => isReply(e) && e.data.gen === 2).map((e) => e.data);
+  if (thr) {
+    assert.throws(() => c.drain(), /pr1 boom/, tag + "the drain throws");
+    assert.deepEqual(got, [1, 2], tag + "got after the throw");
+    assert.equal(inside, 1, tag + "P2 push inside onRecord");
+    assert.deepEqual(g2(), [], tag + "no gen-2 answer from the throwing drain");
+    assert.equal(c.drain(), 2, tag + "second drain delivers record 2 again and 3");
+    assert.deepEqual(got, [1, 2, 2, 3], tag + "got");
+  } else {
+    assert.equal(c.drain(), 3, tag + "drain 3");
+    assert.equal(inside, 1, tag + "P2 push inside onRecord");
+    assert.deepEqual(got, [1, 2, 3], tag + "got");
+  }
+  assert.deepEqual(g2(), [pr1Answer(mode, 2)], tag + "exactly one gen-2 answer");
+  assert.equal(p2.push([10], 0), 0, tag + "push after the answer");
+  assert.equal(c.drain(), 1, tag + "drain 1");
+  assert.equal(got[got.length - 1], 10, tag + "last record");
+  assert.equal(c.attached, PR1_SHARES(mode), tag + "consumer attached");
+  assert.equal(p2.attached, PR1_SHARES(mode), tag + "P2 attached");
+}
+test("PR-1 A5: P2 built inside onRecord at record 2 of 3 parks; the drain's finally answers it (all modes, with and without a throw)", TB, () => {
+  for (const mode of PR1_MODES) for (const thr of [false, true]) gPr1A5(NS, mode, thr);
+});
+test("PR-1 A5 control: noFinally (drain() does not adopt) -> P2 never answered: no gen-2 answer", TB, async () => {
+  const M = await mutantMod(["if (nx !== null) adopt();", ""]);
+  wrong(() => gPr1A5(M, "transfer", false), /A5 transfer: exactly one gen-2 answer/, []);
+});
+
+// --- A6: three producers, one drain ------------------------------------------
+// P1 pushes 3 (delivered, undrained) and ends; P2 (gen 2) is built, tries 4 pushes (its window never opens: all FULL, so
+// accepted 0) and ends; P3 (gen 3). One drain: the latest offer wins, the consumer posts exactly one answer for gen >= 2,
+// it is for gen 3, and P3's next push is OK; every record is delivered in order.
+function gPr1A6(M, mode) {
+  const r = pr1Rig(M, mode), acc1 = [], acc2 = [], acc3 = [], tag = "A6 " + mode + ": ";
+  const c = r.cons();
+  const p1 = r.prod();
+  r.all();
+  r.push(p1, acc1, 3);
+  r.to(r.b);
+  p1.dispose();
+  const p2 = r.prod();
+  assert.deepEqual(r.push(p2, acc2, 4), [1, 1, 1, 1], tag + "P2 pushes");
+  p2.dispose();
+  const p3 = r.prod();
+  r.all();
+  assert.deepEqual(r.answers(2), [], tag + "no answer while the records are undrained");
+  assert.equal(c.drain(), 3, tag + "drain 3");
+  assert.deepEqual(r.answers(2), [pr1Answer(mode, 3)], tag + "exactly one answer, gen 3");
+  r.all();
+  assert.equal(acc2.length, 0, tag + "P2 accepted");
+  assert.deepEqual(r.push(p3, acc3, 1), [0], tag + "P3 push");
+  r.all();
+  assert.equal(c.drain(), 1, tag + "drain 1");
+  assert.deepEqual(r.got, [1, 2, 3, acc3[0]], tag + "got");
+  assert.equal(p3.attached, PR1_SHARES(mode), tag + "P3 attached");
+}
+test("PR-1 A6: P1, P2, P3, one drain: the latest offer wins, exactly one answer (gen 3), P3 pushes 0 (all modes)", TB, () => {
+  for (const mode of PR1_MODES) gPr1A6(NS, mode);
+});
+test("PR-1 A6 control: firstWins (a parked offer is not replaced) -> the answer is for gen 2", TB, async () => {
+  const M = await mutantMod(["nx = { gen: g, sab: m.sab };", "if (nx === null) nx = { gen: g, sab: m.sab };"]);
+  wrong(() => gPr1A6(M, "transfer"), /A6 transfer: exactly one answer, gen 3/, [{ id: 0, gen: 2, why: 6 }]);
+});
+
+// --- A15: a record that arrives inside the consumer's own ack post() is not a gap (b1/n17.mjs) -------------------------
+// The transport delivers the consumer's waiting messages before an ack post() returns. Auto, CAP 4: P1 sends 1..4 on the
+// fallback, 1..3 arrive, 4 stays queued; P1 attaches and writes 5 to the SAB; P1 ends, P2 is built. The first drain delivers
+// 3 and posts its ack; inside that post record 4 and P2's offer arrive. Record 4 is not missing, only late: no kill, the
+// consumer stays attached; the next drain delivers 4 and 5 and adopts P2. Schedule values by hand: P1 pushes 00000, first
+// drain 3, got [1..5] then P2's accepted values 7..11 (round 1: its window is closed, FULL; rounds 2-6: OK), lost [].
+function gPr1A15(M) {
+  const a = { T: new Map(), q: [] }, b = { T: new Map(), q: [] };
+  for (const X of [a, b]) X.on = (k, f) => { (X.T.get(k) || X.T.set(k, new Set()).get(k)).add(f); return () => X.T.get(k).delete(f); };
+  const to = (X, n = 1e9) => { while (X.q.length && n-- > 0) { const [k, d] = X.q.shift(); for (const f of [...(X.T.get(k) || [])]) f(d); } };
+  let pump = false, v = 0;
+  const got = [], acc = [];
+  a.post = (k, d) => b.q.push([k, { ...d }]);
+  b.post = (k, d) => { a.q.push([k, { ...d }]); if (pump) to(b); };
+  const push = (p) => { v++; const c = p.push([v], 0); if (c === 0) acc.push(v); return c; };
+  const c = M.mailbox(b, CB, { role: "consumer", mode: "auto", onRecord: (x, i) => got.push(x[i]) });
+  let p = M.mailbox(a, CB, { role: "producer", mode: "auto" });
+  to(a);
+  const o = [push(p), push(p), push(p), push(p)];
+  to(b, 5); to(a);                         // two offers and records 1..3 arrive; record 4 stays queued
+  o.push(push(p));                         // 5 goes to the SAB
+  p.dispose();
+  p = M.mailbox(a, CB, { role: "producer", mode: "auto" });
+  pump = true;
+  const d1 = c.drain(), at = c.attached;
+  let e = "";
+  for (let i = 0; i < 6; i++) { to(b); to(a); to(b); e += push(p); to(b); c.drain(); to(a); }
+  const lost = acc.filter((x) => !got.includes(x));
+  assert.deepEqual(lost, [], "PR-1 A15: lost");
+  assert.deepEqual(got, [1, 2, 3, 4, 5, 7, 8, 9, 10, 11], "PR-1 A15: got");
+  assert.equal(o.join(""), "00000", "PR-1 A15: P1 pushes");
+  assert.equal(d1, 3, "PR-1 A15: first drain");
+  assert.equal(at, true, "PR-1 A15: attached after the first drain");
+  assert.equal(e, "100000", "PR-1 A15: P2 pushes");
+  assert.deepEqual([p.mode, p.attached, c.attached], ["shared", true, true], "PR-1 A15: both attached");
+}
+test("PR-1 A15: a record that arrives inside the consumer's ack post() is not a gap: lost [], P2 works", TB, () => gPr1A15(NS));
+test("PR-1 A15 control: gapAlways (N17 without fbTail === fbHead) -> records 4 and 5 are lost", TB, async () => {
+  const M = await mutantMod(["else if (nx !== null && fbTail === fbHead) kill();", "else if (nx !== null) kill();"]);
+  wrong(() => gPr1A15(M), /PR-1 A15: lost/, [4, 5]);
+});
+
+// --- A16: an answer lost inside the ack post() is repeated (b1/nest.mjs) ----------------------------------------------
+// The transport delivers the consumer's waiting messages inside the drain's ack post() and drops listener throws. P1 sent 3
+// fallback records (all received, its own acks stay queued) and ended; P2's offer is handled inside that ack post(); the
+// answer's post() throws once. The lost answer must stay visible (acked left behind): the next drain posts an ack of gen 2
+// and P2 opens: pushes 1 (closed window), then 0s; nothing lost. Control leg without the throw: P2 pushes all 0.
+function gPr1A16(M, mode, nested) {
+  const a = { T: new Map(), q: [] }, b = { T: new Map(), q: [] }, tag = "PR-1 A16 " + mode + (nested ? "" : " no throw") + ": ";
+  for (const X of [a, b]) X.on = (k, f) => { (X.T.get(k) || X.T.set(k, new Set()).get(k)).add(f); return () => X.T.get(k).delete(f); };
+  const to = (X) => { while (X.q.length) { const [k, d] = X.q.shift(); for (const f of [...(X.T.get(k) || [])]) { try { f(d); } catch (e) { if (e.message !== "pr1 T") throw e; } } } };
+  let st = 0, v = 0, threw = 0;
+  const got = [], acc = [];
+  a.post = (k, d) => b.q.push([k, { ...d }]);
+  b.post = (k, d) => { if (st === 2) { st = 0; threw++; throw new Error("pr1 T"); } a.q.push([k, { ...d }]); if (st === 1) { st = 2; to(b); st = 0; } };
+  const push = (p) => { v++; const c = p.push([v], 0); if (c === 0) acc.push(v); return c; };
+  const c = M.mailbox(b, CB, { role: "consumer", mode, onRecord: (x, i) => got.push(x[i]) });
+  let p = M.mailbox(a, CB, { role: "producer", mode });
+  to(a);
+  const o = [push(p), push(p), push(p)];
+  to(b); p.dispose(); p = M.mailbox(a, CB, { role: "producer", mode });
+  if (nested) st = 1;
+  c.drain(); st = 0;
+  let e = "";
+  for (let i = 0; i < 10; i++) { to(b); to(a); e += push(p); to(b); c.drain(); }
+  assert.equal(o.join(""), "000", tag + "P1 pushes");
+  assert.equal(threw, nested ? 1 : 0, tag + "nested posts that threw");
+  assert.equal(e, nested ? "1000000000" : "0000000000", tag + "P2 pushes");
+  assert.deepEqual(acc.filter((x) => !got.includes(x)), [], tag + "lost");
+}
+test("PR-1 A16: an answer whose post() throws inside the drain's ack post() is repeated by the next drain (all modes)", TB, () => {
+  for (const mode of PR1_MODES) { gPr1A16(NS, mode, true); gPr1A16(NS, mode, false); }
+});
+test("PR-1 A16 control: hiddenAnswer (N37 -> acked = fbHead) -> P2 stays FULL: pushes 1111111111", TB, async () => {
+  const M = await mutantMod(["if (cg === g) acked = fbHead;", "acked = fbHead;"]);
+  wrong(() => gPr1A16(M, "transfer", true), /PR-1 A16 transfer: P2 pushes/, "1111111111");
+});
+
+// --- limit pin: a dead consumer whose nak why 7 post() throws once (b1/limits.mjs case ii) ---------------------------
+// Accepted limit (LEDGER): the why-7 answer is lost, so P2 is never retired and stays FULL; it accepted nothing, so none of
+// its records is lost; a new consumer on the same id (P2 re-offers on its hello) opens it. Hand values: 6 pushes [1,1,1,1,1,1];
+// after the new consumer 3 pushes [0,0,0] and the drain delivers them.
+function gPr1Limit(M, mode) {
+  const r = pr1Rig(M, mode), tag = "PR-1 limit " + mode + ": ";
+  r.swallow = true;
+  const c = r.cons(), acc = [];
+  let p = r.prod();
+  r.all();
+  r.push(p, [], 2);
+  r.to(r.b);
+  r.b._t.get("lw:mb:rec").forEach((f) => f({ id: 0, gen: 1, v: null }));   // malformed: the consumer fails closed
+  assert.equal(c.drain(), 0, tag + "the consumer is dead");
+  p.dispose();
+  const bp = r.b.post; let armed = true;
+  r.b.post = (t, d) => { if (armed && t === "lw:mb:nak" && d.why === 7) { armed = false; throw new Error("pr1 T"); } return bp(t, d); };
+  const p2 = r.prod();
+  r.all();
+  assert.equal(armed, false, tag + "the why-7 post was attempted and threw");
+  const codes = [];
+  for (let i = 0; i < 6; i++) { r.all(); codes.push(...r.push(p2, acc, 1)); r.all(); c.drain(); r.all(); }
+  assert.deepEqual(codes, [1, 1, 1, 1, 1, 1], tag + "P2 stays FULL (not retired)");
+  assert.deepEqual(acc, [], tag + "P2 accepted nothing: none of its records is lost");
+  c.dispose();
+  const got2 = [];
+  const c2 = M.mailbox(r.b, CB, { role: "consumer", mode, onRecord: (x, i) => got2.push(x[i]) });
+  r.all();
+  const after = r.push(p2, acc, 3);
+  r.all();
+  assert.deepEqual(after, [0, 0, 0], tag + "a new consumer opens P2");
+  assert.equal(c2.drain(), 3, tag + "its 3 records are delivered");
+  assert.deepEqual(got2, acc, tag + "in order");
+}
+test("PR-1 limit pin: a dead consumer whose why-7 nak post() throws once leaves P2 FULL, loses none of P2's records; a new consumer opens it", TB, () => {
+  for (const mode of PR1_MODES) gPr1Limit(NS, mode);
+});
+
+// ===========================================================================
+// PR-1 A7-A14 (H2): a replacement producer on a live consumer. Written from plan-PR1.md ASSERTIONS
+// (Addendum 1 included) and LINES-PR1.md; every expected value is the spec's or hand arithmetic noted
+// beside it. Names are prefixed pr2. Return codes: OK 0, FULL 1, RETIRED 4, REJECTED 5.
+// ===========================================================================
+
+// Two FIFO queues, explicit delivery (the model is .handoff/lanes-w3/A/t0/legs.mjs). X.q = messages
+// waiting to be delivered TO X. `_t` is the listener map (sumMbListeners / tap compatible).
+function pr2Bus() {
+  const mk = () => {
+    const x = { _t: new Map(), q: [] };
+    x.on = (k, f) => { let s = x._t.get(k); if (!s) { s = new Set(); x._t.set(k, s); } s.add(f); return () => s.delete(f); };
+    return x;
+  };
+  const a = mk(), b = mk();
+  a.post = (k, d) => { b.q.push([k, { ...d }]); };
+  b.post = (k, d) => { a.q.push([k, { ...d }]); };
+  const to = (X, n = Infinity) => {
+    let c = 0;
+    while (X.q.length && c++ < n) { const [k, d] = X.q.shift(); const s = X._t.get(k); if (s) for (const f of [...s]) f(d); }
+  };
+  const all = () => { while (a.q.length || b.q.length) { to(a); to(b); } };
+  return { a, b, to, all };
+}
+// kind "sync": syncPair (live objects, delivery inside post()); kind "queued": pr2Bus.
+function pr2Net(kind) {
+  let n;
+  if (kind === "sync") { const [a, b] = syncPair(true); n = { a, b, all() {}, to() {} }; } else n = pr2Bus();
+  const p0 = n.a.post;                     // n.sabs: every SAB the producer side offered
+  n.sabs = [];
+  n.a.post = (k, d) => { if (k === "lw:mb:sab" && d.sab) n.sabs.push(d.sab); return p0.call(n.a, k, d); };
+  return n;
+}
+const pr2Term = (t) => { t.__lwMb.consumer.forEach((f) => { if (f) f(); }); };   // what terminate() does to a consumer
+const pr2Nak = (log) => log.filter((e) => e.type === "lw:mb:nak").map((e) => e.data);
+const pr2Ack = (log) => log.filter((e) => e.type === "lw:mb:ack").map((e) => e.data);
+
+// --- A7 ---------------------------------------------------------------------
+// One consumer (auto), producers in turn: P1 auto (attaches, 2 records undrained); P2 transfer: parked until
+// the drain, then nak {gen 2, why 6} (no SAB) and a lossless fallback; P3 auto: ack gen 3, the consumer is
+// "shared" again and attached; P4 shared with CAP 8: same stride, CAP word differs -> nak gen 4 why 2, push 5.
+function pr2gA7(mb) {
+  const [a, b] = syncPair(true), bl = tap(b), got = [];
+  const c = mb(b, CB, { role: "consumer", mode: "auto", onRecord: (v, o) => got.push(v[o]) });
+  const p1 = mb(a, CB, { role: "producer", mode: "auto" });
+  assert.deepEqual([p1.push([1], 0), p1.push([2], 0)], [0, 0], "PR-1 A7: P1 pushes");
+  p1.dispose();
+  const p2 = mb(a, CB, { role: "producer", mode: "transfer" });
+  assert.deepEqual(pr2Nak(bl), [], "PR-1 A7: P2's offer waits for the drain (no reply yet)");
+  assert.equal(c.drain(), 2, "PR-1 A7: drain delivers P1's records");
+  assert.deepEqual([p2.push([3], 0), p2.push([4], 0)], [0, 0], "PR-1 A7: P2 pushes after the takeover");
+  assert.deepEqual(pr2Nak(bl), [{ id: 0, gen: 2, why: 6 }], "PR-1 A7: nak for gen 2");
+  assert.equal(c.mode, "transfer", "PR-1 A7: consumer mode after P2");
+  assert.equal(c.drain(), 2, "PR-1 A7: drain delivers P2's records");
+  assert.deepEqual(got, [1, 2, 3, 4], "PR-1 A7: lossless, in order");
+  p2.dispose();
+  const p3 = mb(a, CB, { role: "producer", mode: "auto" });
+  assert.deepEqual(pr2Ack(bl).filter((m) => m.gen === 3), [{ id: 0, gen: 3, delivered: 0, attached: true }], "PR-1 A7: ack for gen 3");
+  assert.equal(c.mode, "shared", "PR-1 A7: consumer mode after P3");
+  assert.equal(c.attached, true, "PR-1 A7: consumer attached after P3");
+  assert.equal(p3.push([5], 0), 0, "PR-1 A7: P3 pushes");
+  assert.equal(c.drain(), 1, "PR-1 A7: drain delivers P3's record");
+  p3.dispose();
+  const p4 = mb(a, C8, { role: "producer", mode: "shared" });
+  assert.deepEqual(pr2Nak(bl).filter((m) => m.gen === 4), [{ id: 0, gen: 4, why: 2 }], "PR-1 A7: nak for gen 4");
+  assert.equal(p4.push([6], 0), 5, "PR-1 A7: P4 REJECTED");
+  assert.deepEqual(got, [1, 2, 3, 4, 5], "PR-1 A7: got");
+}
+test("PR-1 A7: producers replaced in turn (auto, transfer lossless, auto, shared CAP 8) on one consumer", TB, () => pr2gA7(mailbox));
+test("PR-1 A7 control: modeOnce (a nak'd consumer stays 'transfer' when the next producer attaches)", TB, async () => {
+  const M = await mutantMod(['      mode = "shared";\n    } else mode = "transfer";', '      if (mode === "auto") mode = "shared";\n    } else mode = "transfer";']);
+  wrong(() => pr2gA7(M.mailbox), /PR-1 A7: consumer mode after P3/, "transfer");
+});
+
+// --- A8 (F-02) ----------------------------------------------------------------
+// GEN is a positive Int32 and equals the SAB word. Offers by hand over a captured SAB: gen 0 / -1 (word the
+// same), undefined, 1.5, "1", 2^31: one nak why 5 each, not attached; then a valid gen-1 offer attaches (the
+// bad ones latched nothing). Gen 2 with word 2 attaches; so does a real producer that ended one before it.
+function pr2gA8(mb) {
+  const sabOf = () => {
+    const [a, b] = syncPair(true); let s = null;
+    b.on("lw:mb:sab", (m) => { s = m.sab; });
+    mb(a, CB, { role: "producer", mode: "shared" });
+    return s;
+  };
+  const cases = [[0, 0], [-1, -1], [undefined, 1], [1.5, 1], ["1", 1], [1n, 1], [2 ** 31, 1]];   // [m.gen, GEN word]
+  for (const [g, word] of cases) {
+    const name = "PR-1 A8 gen " + String(g);
+    const [a, b] = syncPair(true), naks = [], acks = [];
+    a.on("lw:mb:nak", (m) => { naks.push({ ...m }); });
+    a.on("lw:mb:ack", (m) => { acks.push({ ...m }); });
+    const c = mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });
+    const sab = sabOf(), w = new Int32Array(sab);
+    Atomics.store(w, GEN, word);
+    a.post("lw:mb:sab", { id: 0, gen: g, sab });
+    assert.equal(naks.length, 1, name + ": one nak");
+    assert.equal(naks[0].why, 5, name + ": why");
+    assert.ok(Object.is(naks[0].gen, g), name + ": the nak echoes the gen");
+    assert.deepEqual([c.attached, acks.length], [false, 0], name + ": not attached, no ack");
+    Atomics.store(w, GEN, 1);
+    a.post("lw:mb:sab", { id: 0, gen: 1, sab });
+    assert.deepEqual([c.attached, acks.length, acks[0] && acks[0].gen], [true, 1, 1], name + ": a valid gen-1 offer then attaches");
+  }
+  {
+    const [a, b] = syncPair(true), acks = [];
+    a.on("lw:mb:ack", (m) => { acks.push({ ...m }); });
+    const c = mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });
+    const sab = sabOf();
+    Atomics.store(new Int32Array(sab), GEN, 2);
+    a.post("lw:mb:sab", { id: 0, gen: 2, sab });
+    assert.deepEqual([c.attached, acks.length, acks[0] && acks[0].gen], [true, 1, 2], "PR-1 A8: gen 2 with word 2 attaches");
+  }
+  {
+    const [a, b] = syncPair(true), al = tap(a);
+    mb(a, CB, { role: "producer", mode: "shared" }).dispose();   // ends before any consumer exists: the next one is gen 2
+    const c = mb(b, CB, { role: "consumer", mode: "shared", onRecord() {} });
+    const p2 = mb(a, CB, { role: "producer", mode: "shared" });
+    const offers = al.filter((e) => e.type === "lw:mb:sab");
+    assert.equal(offers[offers.length - 1].data.gen, 2, "PR-1 A8: the second producer offers gen 2");
+    assert.deepEqual([c.attached, p2.attached], [true, true], "PR-1 A8: the real gen-2 producer's GEN word equals its meta.gen");
+  }
+}
+test("PR-1 A8: GEN must be a positive Int32 equal to the SAB word (0, -1, undefined, 1.5, '1', 2^31 -> nak 5)", TB, () => pr2gA8(mailbox));
+test("PR-1 A8 control: noPositive (gen 0 / -1 pass the validity check) -> 0 replies", TB, async () => {
+  const M = await mutantMod(["|| g < 1) {", ") {"]);
+  wrong(() => pr2gA8(M.mailbox), /PR-1 A8 gen 0: one nak/, 0);
+});
+test("PR-1 A8 control: genWord (word 64 always 1) -> the gen-2 producer is naked", TB, async () => {
+  const M = await mutantMod(["Atomics.store(i32, 64, gen);", "Atomics.store(i32, 64, 1);"]);
+  wrong(() => pr2gA8(M.mailbox), /PR-1 A8: the real gen-2 producer's GEN word/, [false, false]);
+});
+
+
+// --- A9 dead consumer ----------------------------------------------------------
+// A consumer that failed closed answers a gen >= 2 offer once with nak {gen 2, why 7}; the producer retires
+// (pushes 4) and its registry entry is gone (a nak delivered inside the constructor must not re-register it).
+// (a) killed by a malformed record, then P2; (b) killed by a corrupt TAIL while P2's offer is parked: the
+// kill itself answers it.
+function pr2gA9(mb, kind, how, p2mode) {
+  const name = "PR-1 A9 " + kind + " " + how + " " + p2mode, n = pr2Net(kind), bl = tap(n.b);
+  const c = mb(n.b, CB, { role: "consumer", mode: "auto", onRecord() {} });
+  if (how === "bad rec") {
+    const p1 = mb(n.a, CB, { role: "producer", mode: "transfer" }); n.all();
+    n.a.post("lw:mb:rec", { id: 0, gen: 1, v: "bad" }); n.all();
+    assert.equal(c.drain(), 0, name + ": the killed consumer delivers nothing");
+    p1.dispose();
+  }
+  const p1 = how === "bad rec" ? null : mb(n.a, CB, { role: "producer", mode: "auto" });
+  if (p1 !== null) {
+    n.all();
+    assert.deepEqual([p1.push([1], 0), p1.push([2], 0)], [0, 0], name + ": P1 pushes");
+    p1.dispose();
+  }
+  const p2 = mb(n.a, CB, { role: "producer", mode: p2mode }); n.all();
+  if (how === "corrupt tail") {
+    assert.equal(n.sabs.length > 0, true, name + ": P1's SAB was offered");
+    Atomics.store(new Int32Array(n.sabs[0]), TAIL, 99);       // 99 is outside [HEAD, HEAD + CAP]
+    assert.equal(c.drain(), 0, name + ": the corrupt-TAIL drain delivers nothing");
+    n.all();
+  }
+  assert.deepEqual(pr2Nak(bl).filter((m) => m.gen === 2), [{ id: 0, gen: 2, why: 7 }], name + ": one nak gen 2 why 7");
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => p2.push([i], 0)), [4, 4, 4, 4, 4], name + ": pushes");
+  assert.equal(c.attached, false, name + ": consumer dead");
+  assert.equal(n.a.__lwMb.producer.size, 0, name + ": producer registry");
+}
+function pr2A9all(mb, kinds) {
+  for (const kind of kinds) for (const how of ["bad rec", "corrupt tail"]) for (const m of ["transfer", "auto"]) pr2gA9(mb, kind, how, m);
+}
+test("PR-1 A9: a dead consumer answers a replacement producer with nak why 7 (queued and sync)", TB, () => pr2A9all(mailbox, ["queued", "sync"]));
+test("PR-1 A9 control: deadSilent (a dead lane's sab listener says nothing) -> no nak", TB, async () => {
+  const M = await mutantMod(['if (g > 1) { transport.post("lw:mb:nak", { id: id, gen: g, why: 7 }); sg = g; }', "if (g > 1) { sg = g; }"]);
+  wrong(() => pr2A9all(M.mailbox, ["queued"]), /one nak gen 2 why 7/, []);
+});
+test("PR-1 A9 control: killNoAnswer (kill() drops the parked offer silently) -> no nak", TB, async () => {
+  const M = await mutantMod(['if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });', ""]);
+  wrong(() => pr2gA9(M.mailbox, "queued", "corrupt tail", "transfer"), /one nak gen 2 why 7/, []);
+});
+test("PR-1 A9 control: nak7Ignored (the producer takes why 7 as an ordinary nak) -> window opens, [0,0,0,0,1]", TB, async () => {
+  const M = await mutantMod(["if (m.why === 7) { retire(false); return; }", ""]);
+  wrong(() => pr2gA9(M.mailbox, "queued", "bad rec", "transfer"), /A9 queued bad rec transfer: pushes/, [0, 0, 0, 0, 1]);
+});
+test("PR-1 A9 control: regUnguarded (a sync nak 7 inside the constructor, then reg.set) -> registry 1", TB, async () => {
+  const M = await mutantMod(["if (gate !== 4) reg.set(id, function () { retire(false); });", "reg.set(id, function () { retire(false); });"]);
+  wrong(() => pr2gA9(M.mailbox, "sync", "bad rec", "transfer"), /A9 sync bad rec transfer: producer registry/, 1);
+});
+
+// --- A10 gap ------------------------------------------------------------------
+// P1 auto: 3 fallback records sent (the window opened by hello, no verdict yet), the last one dropped by the
+// transport, then the verdict and 2 SAB records. P2's offer proves the missing record cannot arrive: the
+// drain delivers the 2 it has, then the gap kills the lane (attached false) and P2 is answered (push 4).
+function pr2gA10(mb) {
+  const n = pr2Bus(), got = [];
+  const c = mb(n.b, CB, { role: "consumer", mode: "auto", onRecord: (v, o) => got.push(v[o]) });
+  const p1 = mb(n.a, CB, { role: "producer", mode: "auto" });
+  n.to(n.a);                                                  // hello: P1's window opens
+  assert.deepEqual([p1.push([1], 0), p1.push([2], 0), p1.push([3], 0)], [0, 0, 0], "PR-1 A10: 3 fallback records");
+  n.to(n.b, 4);                                               // 2 offers, rec 1, rec 2 reach the consumer
+  assert.equal(n.b.q.length, 1, "PR-1 A10: record 3 is the one left in the queue");
+  n.b.q.length = 0;                                           // the transport drops it
+  n.to(n.a);                                                  // the attaching ack: P1 goes to the SAB, FBN 3
+  assert.equal(p1.attached, true, "PR-1 A10: P1 attached");
+  assert.deepEqual([p1.push([4], 0), p1.push([5], 0)], [0, 0], "PR-1 A10: 2 SAB records");
+  p1.dispose();
+  const p2 = mb(n.a, CB, { role: "producer", mode: "auto" });
+  n.all();
+  const d = c.drain();
+  assert.equal(c.attached, false, "PR-1 A10: the gap detaches the consumer");
+  assert.equal(d, 2, "PR-1 A10: drain");
+  assert.deepEqual(got, [1, 2], "PR-1 A10: got");
+  n.all();
+  assert.equal(p2.push([6], 0), 4, "PR-1 A10: P2 is answered (RETIRED)");
+}
+test("PR-1 A10: a parked replacement offer turns a fallback gap into a kill (drain 2, detached, P2 push 4)", TB, () => pr2gA10(mailbox));
+test("PR-1 A10 control: gapWaits (fbGate ignores the parked offer) -> the consumer stays attached", TB, async () => {
+  const M = await mutantMod(["else if (nx !== null && fbTail === fbHead) kill();", ""]);
+  wrong(() => pr2gA10(M.mailbox), /PR-1 A10: the gap detaches the consumer/, true);
+});
+
+// --- A11 seal / dispose with an offer parked -------------------------------------
+// terminate() with P2 parked and 3 records left: drain 3, then no lw:mb post at all; dispose() with P2 parked:
+// drain 0, no post. (Pins on b3b1, whose P2 offer is ignored.)
+function pr2gA11(mb, how) {
+  const name = "PR-1 A11 " + how, [a, b] = syncPair(true), bl = tap(b), got = [];
+  const c = mb(b, CB, { role: "consumer", mode: "auto", onRecord: (v, o) => got.push(v[o]) });
+  const p1 = mb(a, CB, { role: "producer", mode: "auto" });
+  assert.deepEqual([p1.push([1], 0), p1.push([2], 0), p1.push([3], 0)], [0, 0, 0], name + ": P1 pushes");
+  p1.dispose();
+  mb(a, CB, { role: "producer", mode: "auto" });                // P2: parked behind 3 records
+  const mark = bl.length;
+  if (how === "terminate") pr2Term(b); else c.dispose();
+  const d = c.drain();
+  assert.equal(bl.slice(mark).filter((e) => e.type.startsWith("lw:mb:")).length, 0, name + ": lw:mb posts after it");
+  assert.equal(d, how === "terminate" ? 3 : 0, name + ": drain");
+  assert.deepEqual(got, how === "terminate" ? [1, 2, 3] : [], name + ": got");
+  assert.equal(c.drain(), 0, name + ": second drain");
+  assert.equal(bl.slice(mark).filter((e) => e.type.startsWith("lw:mb:")).length, 0, name + ": lw:mb posts after the second drain");
+}
+test("PR-1 A11: terminate() with an offer parked delivers the 3 records and posts nothing (pin on b3b1)", TB, () => pr2gA11(mailbox, "terminate"));
+test("PR-1 A11: dispose() with an offer parked drains 0 and posts nothing (pin on b3b1)", TB, () => pr2gA11(mailbox, "dispose"));
+test("PR-1 A11 control: sealKeepsNx (seal() leaves the parked offer) -> 1 post", TB, async () => {
+  const M = { mailbox: (await importText(cutAfter(SRC, "sealed = true; vd = true;", "nx = null;"))).mailbox };
+  wrong(() => pr2gA11(M.mailbox, "terminate"), /PR-1 A11 terminate: lw:mb posts after it/, 1);
+});
+
+// --- A12 lost answer, remount ----------------------------------------------------------
+// P2's ack post() throws once, before sending: drain() throws; the next drain posts {gen 2, delivered 0,
+// attached true} and P2 pushes 0.
+function pr2gA12a(mb) {
+  const [a, b] = syncPair(true), bl = tap(b), got = [];
+  let boom = false;
+  const bp = b.post;                                          // the tap is the inner post: a throw sends nothing
+  b.post = (t, d) => { if (boom && t === "lw:mb:ack") { boom = false; throw new Error("pr2-boom"); } return bp(t, d); };
+  const c = mb(b, CB, { role: "consumer", mode: "auto", onRecord: (v, o) => got.push(v[o]) });
+  const p1 = mb(a, CB, { role: "producer", mode: "auto" });
+  assert.equal(p1.push([1], 0), 0, "PR-1 A12: P1 pushes");
+  p1.dispose();
+  const p2 = mb(a, CB, { role: "producer", mode: "auto" });
+  boom = true;
+  let thrown = null;
+  try { c.drain(); } catch (e) { thrown = e; }
+  c.drain();
+  assert.equal(p2.push([2], 0), 0, "PR-1 A12: P2 pushes after the repost");
+  assert.deepEqual(pr2Ack(bl).filter((m) => m.gen === 2), [{ id: 0, gen: 2, delivered: 0, attached: true }], "PR-1 A12: the repost");
+  assert.ok(thrown !== null && /pr2-boom/.test(thrown.message), "PR-1 A12: the first drain threw the post error");
+  assert.equal(c.drain(), 1, "PR-1 A12: P2's record is delivered");
+  assert.deepEqual(got, [1, 2], "PR-1 A12: got");
+}
+test("PR-1 A12: a lost answer to the replacement is reposted by the next drain", TB, () => pr2gA12a(mailbox));
+test("PR-1 A12 control: noRepost (acked is not left behind) -> P2 stays FULL", TB, async () => {
+  const M = await mutantMod(["acked = ~fbHead;", ""]);
+  wrong(() => pr2gA12a(M.mailbox), /PR-1 A12: P2 pushes after the repost/, 1);
+});
+// Pin: a consumer remounted (same id) under a gen-2 transfer producer: 8 push / drain rounds, all 0. The
+// record carries the gen (a remounted consumer learns it from the record), so its acks carry the right gen.
+function pr2gA12b(mb) {
+  const [a, b] = syncPair(true), got = [];
+  mb(a, CB, { role: "producer", mode: "transfer" }).dispose();    // gen 2 next
+  const p2 = mb(a, CB, { role: "producer", mode: "transfer" });
+  const onRecord = (v, o) => got.push(v[o]);
+  mb(b, CB, { role: "consumer", mode: "transfer", onRecord }).dispose();
+  const c = mb(b, CB, { role: "consumer", mode: "transfer", onRecord });
+  const codes = [];
+  for (let i = 0; i < 8; i++) { codes.push(p2.push([i], 0)); c.drain(); }
+  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0, 0, 0], "PR-1 A12 remount: 8 rounds");
+  assert.deepEqual(got, [0, 1, 2, 3, 4, 5, 6, 7], "PR-1 A12 remount: got");
+}
+test("PR-1 A12 pin: a consumer remounted under a gen-2 transfer producer: 8 rounds all 0", TB, () => pr2gA12b(mailbox));
+// N8 is b3b1's text again (the hello re-offer is idle: a record carries the gen, N33), so the control is noRecGen
+// ALONE: without the gen in the record a remounted consumer acks gen 1 to the gen-2 producer and its window
+// shrinks for good (FULL after 4); the A12 remount pin catches it by itself.
+test("PR-1 A12 control: noRecGen (records carry no gen) -> the remount pin gives FULL after 4", TB, async () => {
+  const M = await mutantMod(['transport.post("lw:mb:rec", { id: id, gen: gen, v: v });', 'transport.post("lw:mb:rec", { id: id, v: v });']);
+  wrong(() => pr2gA12b(M.mailbox), /PR-1 A12 remount: 8 rounds/, [0, 0, 0, 0, 1, 1, 1, 1]);
+});
+
+// --- A13 retention and GC ---------------------------------------------------------------
+// One live consumer, 64 replacements per mode, 2 records each: delivered 128 per mode; before dispose the
+// consumer holds 2 lw:mb listeners and the producer side 0, hold.gen is 1 + 64. After dispose and 2 settles:
+// nothing tracked (producers, metas, SABs, both transports, the consumer), no listener, empty Maps. The
+// control pins one SAB: the tracker must still see >= 1. Child node: plain `npm test` has no --expose-gc.
+function pr2a13(pin) {
+  const harness = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "test/torture/harness.mjs")).href;
+  const src = [
+    'import { readFileSync } from "node:fs";',
+    'const { mailbox } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
+    'const { syncPair, settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const pin = process.argv[process.argv.length - 2] === "pin";',
+    'const { tracker } = makeTracker();',
+    'const cfg = { capacity: 4, words: 1 }, out = {}, pinned = [];',
+    'const lis = (t) => { let n = 0; for (const [k, v] of t._t) if (k.startsWith("lw:mb:")) n += v.size; return n; };',
+    'function rep(a, b, c, mode, k) {',
+    '  const p = mailbox(a, cfg, { role: "producer", mode });',
+    '  p.push([k], 0); p.push([k], 0);',
+    '  c.drain(); p.dispose();',
+    '  tracker.track(p, NOOP_CLEANUP, "prod-" + mode);',
+    '}',
+    'function run(mode) {',
+    '  const [a, b] = syncPair(true); let delivered = 0;',
+    '  const post0 = a.post.bind(a);',
+    '  a.post = (k, d) => {',
+    '    if (k === "lw:mb:sab") { tracker.track(d, NOOP_CLEANUP, "meta-" + mode); if (d.sab) { tracker.track(d.sab, NOOP_CLEANUP, "sab-" + mode); if (pin && pinned.length === 0) pinned.push(d.sab); } }',
+    '    return post0(k, d);',
+    '  };',
+    '  const c = mailbox(b, cfg, { role: "consumer", mode, onRecord() { delivered++; } });',
+    '  for (let k = 0; k < 64; k++) rep(a, b, c, mode, k);',
+    '  const o = { delivered, cons: lis(b), prod: lis(a), gen: a.__lwMb.gen };',
+    '  c.dispose();',
+    '  o.left = lis(a) + lis(b);',
+    '  o.maps = a.__lwMb.producer.size + a.__lwMb.consumer.size + b.__lwMb.producer.size + b.__lwMb.consumer.size;',
+    '  out[mode] = o;',
+    '  tracker.track(a, NOOP_CLEANUP, "pair-" + mode); tracker.track(b, NOOP_CLEANUP, "pair-" + mode); tracker.track(c, NOOP_CLEANUP, "cons-" + mode);',
+    '}',
+    'for (const mode of ["transfer", "auto", "shared"]) run(mode);',
+    'await settle(); await settle();',
+    'console.log(JSON.stringify({ size: tracker.size(), out, pinned: pinned.length }));',
+  ].join("\n");
+  const r = spawnText(["--expose-gc", "--input-type=module", "-e", src, pin ? "pin" : "free", harness], SRC, 60000);
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim());
+}
+test("PR-1 A13: 64 replacements per mode on one consumer deliver 128, hold gen 65, and leave nothing tracked", TB, () => {
+  const r = pr2a13(false);
+  for (const mode of ["transfer", "auto", "shared"]) {
+    const o = r.out[mode];
+    assert.equal(o.delivered, 128, "PR-1 A13 " + mode + ": delivered");
+    assert.deepEqual([o.cons, o.prod], [2, 0], "PR-1 A13 " + mode + ": listeners before dispose (consumer, producer side)");
+    assert.equal(o.gen, 65, "PR-1 A13 " + mode + ": hold.gen");
+    assert.deepEqual([o.left, o.maps], [0, 0], "PR-1 A13 " + mode + ": listeners and Maps after dispose");
+  }
+  assert.equal(r.size, 0, "PR-1 A13: tracked state retained after 2 settles");
+});
+test("PR-1 A13 control: one pinned SAB keeps the tracker at >= 1", TB, () => {
+  const r = pr2a13(true);
+  assert.equal(r.pinned, 1, "PR-1 A13 control: a SAB was pinned");
+  assert.ok(r.size >= 1, "the tracker must see the pinned SAB");
+});
+
+// --- A14 consumer remount (AD1-3) ----------------------------------------------------------
+// FIFO bus. Shared: values are pushed 1, 2, 3 ... across producers; got must equal the accepted sequence.
+function pr2Seq() {
+  let seq = 0; const acc = [];
+  return { acc, push(p, k) { const o = []; for (let i = 0; i < k; i++) { const x = ++seq; const c = p.push([x], 0); if (c === 0) acc.push(x); o.push(c); } return o; } };
+}
+// (a) P1 (gen 1, transfer) + A, handshake done; A.dispose(), B (same id) in the same block; P1 pushes 3 and they
+// reach B undrained, but B never sees an offer (a gen-1 producer does not re-offer after its nak); P1.dispose();
+// P2. Got = P1's 3, then P2's; lost 0; the last 4 pushes of P2 are all 0.
+function pr2gA14a(mb) {
+  const n = pr2Bus(), got = [], s = pr2Seq(), onRecord = (v, o) => got.push(v[o]);
+  const A = mb(n.b, CB, { role: "consumer", mode: "transfer", onRecord });
+  const p1 = mb(n.a, CB, { role: "producer", mode: "transfer" });
+  n.all();
+  A.dispose();
+  const B = mb(n.b, CB, { role: "consumer", mode: "transfer", onRecord });
+  n.all();                                                    // B's hello reaches P1: no re-offer
+  assert.deepEqual(s.push(p1, 3), [0, 0, 0], "PR-1 A14a: P1 pushes");
+  n.all();                                                    // the 3 records reach B, undrained
+  p1.dispose();
+  const p2 = mb(n.a, CB, { role: "producer", mode: "transfer" });
+  n.all();
+  B.drain(); n.all();
+  let end = [];
+  for (let i = 0; i < 12; i++) { n.all(); end = s.push(p2, 2).concat(end).slice(0, 4); n.all(); B.drain(); n.all(); }
+  assert.deepEqual(got.slice(0, 3), [1, 2, 3], "PR-1 A14a: P1's 3 first");
+  assert.deepEqual(got, s.acc, "PR-1 A14a: got is the accepted sequence (lost 0, in order)");
+  assert.deepEqual(end, [0, 0, 0, 0], "PR-1 A14a: end");
+}
+// (b) a producer ends before any consumer exists; P2 (gen 2) + A, handshake done, 4 pushes in flight;
+// A.dispose(), B (same id) in the same block; B drains before P2's re-offer reaches it; then 8 push / drain
+// rounds: all accepted, lost 0. (A pin on b3b1.)
+function pr2gA14b(mb) {
+  const n = pr2Bus(), got = [], s = pr2Seq(), onRecord = (v, o) => got.push(v[o]);
+  mb(n.a, CB, { role: "producer", mode: "transfer" }).dispose();
+  n.a.q.length = 0; n.b.q.length = 0;                         // no consumer existed: the typed plane drops them
+  const p2 = mb(n.a, CB, { role: "producer", mode: "transfer" });
+  n.b.q.length = 0;
+  const A = mb(n.b, CB, { role: "consumer", mode: "transfer", onRecord });
+  n.all();
+  assert.deepEqual(s.push(p2, 4), [0, 0, 0, 0], "PR-1 A14b: 4 pushes in flight");
+  A.dispose();
+  const B = mb(n.b, CB, { role: "consumer", mode: "transfer", onRecord });
+  n.to(n.b);                                                  // the 4 records reach B; B's hello waits for P2
+  B.drain();                                                  // before P2's re-offer reaches B
+  n.all();
+  const codes = [];
+  for (let i = 0; i < 8; i++) { codes.push(s.push(p2, 1)[0]); n.all(); B.drain(); n.all(); }
+  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0, 0, 0], "PR-1 A14b: 8 rounds");
+  assert.deepEqual(got, s.acc, "PR-1 A14b: got is the accepted sequence (lost 0, in order)");
+  assert.equal(got.length, 12, "PR-1 A14b: 4 + 8 delivered");
+}
+test("PR-1 A14a: a consumer remounted over undrained records, then a replacement producer: lost 0", TB, () => pr2gA14a(mailbox));
+test("PR-1 A14b: a consumer remounted under a gen-2 producer with records in flight: lost 0 (pin on b3b1)", TB, () => pr2gA14b(mailbox));
+test("PR-1 A14 control: serveUnknown (an offer is served while cg is 0, records carry no learned gen) -> a lane is killed", TB, async () => {
+  const M = await mutantMod(["if (g === (cg || 1)) serve(); else adopt();", "if (cg === 0 || g === cg) serve(); else adopt();"], ["if (cg === 0) cg = m.gen | 0;", ""]);
+  let e = null;
+  try { pr2gA14a(M.mailbox); } catch (x) { e = x; }
+  assert.ok(e !== null, "serveUnknown must fail A14a");
+  assert.match(e.message, /PR-1 A14a: (got is the accepted sequence|end)/);
+});
+test("PR-1 A14 control: noRecGen (a record carries no gen) -> P2's window shrinks for good", TB, async () => {
+  const M = await mutantMod(["transport.post(\"lw:mb:rec\", { id: id, gen: gen, v: v });", "transport.post(\"lw:mb:rec\", { id: id, v: v });"]);
+  let e = null;
+  try { pr2gA14b(M.mailbox); } catch (x) { e = x; }
+  assert.ok(e !== null, "noRecGen must fail A14b");
+  assert.match(e.message, /PR-1 A14b: 8 rounds/);
+  assert.equal(e.actual.filter((x) => x === 1).length > 0, true, "FULL appears");
+});
+
+// --- A17: an answer lost inside serve()'s own post() is repeated -------------------------------------------------------
+// The consumer answers P2; inside that post() P2 is replaced, P3's offer arrives and ITS answer's post() throws once. The lost
+// answer must stay visible (acked left behind): the next drain posts an ack of gen 3 and P3 opens: pushes 1, then 0s.
+function gPr1A17(M, mode) {
+  const r = pr1Rig(M, mode), tag = "PR-1 A17 " + mode + ": ", acc = [], p0 = r.b.post;
+  let p = null, st = 0, threw = 0;
+  r.swallow = true;
+  r.b.post = (t, d) => {
+    if (st === 2) { st = 0; threw++; throw new Error("pr1 T"); }
+    p0(t, d);
+    if (st === 1 && d.gen === 2) { p.dispose(); p = r.prod(); st = 2; r.to(r.b); }
+  };
+  const c = r.cons();
+  p = r.prod(); r.all();
+  r.push(p, acc, 2); r.to(r.b);
+  p.dispose(); p = r.prod(); r.to(r.b);
+  st = 1; c.drain();
+  assert.equal(threw, 1, tag + "nested answers that threw");
+  const e = [];
+  for (let i = 0; i < 6; i++) { r.all(); e.push(...r.push(p, acc, 1)); r.to(r.b); c.drain(); }
+  assert.deepEqual(e, [1, 0, 0, 0, 0, 0], tag + "P3 pushes");
+  assert.deepEqual(r.got, acc, tag + "got");
+}
+test("PR-1 A17: an answer whose post() throws inside serve()'s own post() is repeated by the next drain (all modes)", TB, () => { for (const mode of PR1_MODES) gPr1A17(NS, mode); });
+test("PR-1 A17 control: serveHides (N25 unconditional) -> P3 stays FULL", TB, async () => {
+  const M = await mutantMod(["if (cg === g) acked = a;", "acked = a;"]);
+  wrong(() => gPr1A17(M, "transfer"), /PR-1 A17 transfer: P3 pushes/, [1, 1, 1, 1, 1, 1]);
+});
+
+// --- A18: a why 7 replayed inside on("lw:mb:nak") leaves no listener --------------------------------------------------
+function gPr1A18(M) {
+  const mk = () => { const _t = new Map(), buf = []; return { _t,
+    on(k, f) { (_t.get(k) || _t.set(k, new Set()).get(k)).add(f); for (let i = 0; i < buf.length;) { if (buf[i][0] === k) f(buf.splice(i, 1)[0][1]); else i++; } return () => _t.get(k).delete(f); },
+    in(k, d) { const s = _t.get(k); if (s && s.size) for (const f of [...s]) f(d); else buf.push([k, d]); } }; };
+  const a = mk(), b = mk();
+  a.post = (k, d) => b.in(k, { ...d }); b.post = (k, d) => a.in(k, { ...d });
+  M.mailbox(a, CB, { role: "producer", mode: "transfer" }).dispose();
+  M.mailbox(b, CB, { role: "consumer", mode: "transfer", onRecord() {} });   // its hello waits on side a
+  b.in("lw:mb:rec", { id: 0, gen: 1, v: null });                             // it fails closed
+  const p = M.mailbox(a, CB, { role: "producer", mode: "transfer" });
+  assert.equal(p.push([1], 0), 4, "PR-1 A18: push");
+  assert.equal(sumMbListeners(a), 0, "PR-1 A18: producer listeners left");
+  assert.equal(a.__lwMb.producer.size, 0, "PR-1 A18: registry");
+}
+test("PR-1 A18: a why 7 replayed inside on('lw:mb:nak') leaves no listener and no registry entry", TB, () => gPr1A18(NS));
+
+// --- A19: missing teeth found by review 1 (each kills one PR-1 line mutant) --------------------------------------------
+test("PR-1 A19a: a producer whose constructor threw after its offer was sent uses up its generation", TB, () => {
+  for (const mode of PR1_MODES) {
+    const [a, b] = syncPair(true), got = [], p0 = a.post; let boom = true;
+    const c = mailbox(b, CB, { role: "consumer", mode, onRecord: (v, o) => got.push(v[o]) });
+    a.post = (t, d) => { p0.call(a, t, d); if (boom && t === "lw:mb:sab") { boom = false; throw new Error("pr1 T"); } };
+    assert.throws(() => mailbox(a, CB, { role: "producer", mode }), /pr1 T/);
+    const p = mailbox(a, CB, { role: "producer", mode });
+    assert.deepEqual([p.push([1], 0), c.drain(), p.push([2], 0), c.drain()], [0, 1, 0, 1], "PR-1 A19a " + mode);
+    assert.deepEqual(got, [1, 2], "PR-1 A19a got " + mode);
+  }
+});
+test("PR-1 A19b: a kill whose why-7 post() throws has already torn the lane down", TB, () => {
+  const r = pr1Rig(NS, "auto"), c = r.cons(), p = r.prod(), p0 = r.b.post;
+  r.all(); r.push(p, [], 2); p.dispose(); r.prod(); r.all();
+  Atomics.store(new Int32Array(r.log.find((e) => e.type === "lw:mb:sab").data.sab), TAIL, 99);
+  r.b.post = (t, d) => { if (t === "lw:mb:nak") throw new Error("pr1 T"); p0(t, d); };
+  assert.throws(() => c.drain(), /pr1 T/);
+  assert.equal(c.attached, false, "PR-1 A19b: detached");
+  assert.equal(c.drain(), 0, "PR-1 A19b: dead");
+});
+test("PR-1 A19c pin: an idle drain() posts nothing, before and after a replacement", TB, () => {
+  for (const mode of PR1_MODES) {
+    const r = pr1Rig(NS, mode), c = r.cons(); let p = r.prod();
+    r.all(); r.push(p, [], 3); r.all(); c.drain(); r.all();
+    let n = r.log.length; c.drain(); c.drain();
+    assert.equal(r.log.length, n, "PR-1 A19c " + mode + ": idle drains");
+    p.dispose(); p = r.prod(); r.all(); n = r.log.length; c.drain(); c.drain();
+    assert.equal(r.log.length, n, "PR-1 A19c " + mode + ": idle drains after the replacement");
+  }
+});
+test("PR-1 A19d: attached goes false when a transfer producer replaces an attached one", TB, () => {
+  const [a, b] = syncPair(true), c = mailbox(b, CB, { role: "consumer", mode: "auto", onRecord() {} });
+  mailbox(a, CB, { role: "producer", mode: "auto" }).dispose();
+  mailbox(a, CB, { role: "producer", mode: "transfer" });
+  assert.deepEqual([c.mode, c.attached], ["transfer", false]);
+});
+test("PR-1 A19e pin: dispose() inside onRecord at the last record with an offer parked posts nothing", TB, () => {
+  for (const mode of PR1_MODES) {
+    const r = pr1Rig(NS, mode), posts = () => r.log.filter((e) => e.from === "b").length;
+    const c = mailbox(r.b, CB, { role: "consumer", mode, onRecord() { c.dispose(); } }), p = r.prod();
+    r.all(); r.push(p, [], 1); p.dispose(); r.prod(); r.all();
+    const n = posts();
+    assert.equal(c.drain(), 1, "PR-1 A19e " + mode + ": drain");
+    assert.deepEqual([posts() - n, c.attached], [0, false], "PR-1 A19e " + mode + ": posts, attached");
+  }
+});
+test("PR-1 A19f pin: a parked offer whose producer ended is not answered (sync transport, live meta)", TB, () => {
+  const [a, b] = syncPair(true), bl = tap(b), c = mailbox(b, CB, { role: "consumer", mode: "auto", onRecord() {} });
+  const p1 = mailbox(a, CB, { role: "producer", mode: "auto" });
+  p1.push([1], 0); p1.dispose();
+  mailbox(a, CB, { role: "producer", mode: "auto" }).dispose();
+  assert.equal(c.drain(), 1);
+  assert.deepEqual([bl.filter((e) => isReply(e) && e.data.gen === 2).length, c.mode], [0, "shared"]);
+});
+test("PR-1 A19g pin: a refusal does not hide an unacked count", TB, () => {
+  const hp = heldPair(["lw:mb:sab"]), p0 = hp.b.post; let boom = false;
+  hp.b.post = (t, d) => { if (boom && t === "lw:mb:ack") { boom = false; throw new Error("pr1 T"); } return p0.call(hp.b, t, d); };
+  const p = mailbox(hp.a, CB, { role: "producer", mode: "transfer" });
+  const c = mailbox(hp.b, CB, { role: "consumer", mode: "transfer", onRecord() {} });
+  assert.deepEqual([1, 2, 3, 4].map((v) => p.push([v], 0)), [0, 0, 0, 0]);
+  boom = true; assert.throws(() => c.drain(), /pr1 T/);
+  hp.release("lw:mb:sab");
+  c.drain();
+  assert.equal(p.push([5], 0), 0, "PR-1 A19g: the window is back");
+});
+test("PR-1 A19h: a dead consumer ignores an invalid gen and answers one gen once", TB, () => {
+  const [a, b] = syncPair(true), bl = tap(b);
+  mailbox(b, CB, { role: "consumer", mode: "auto", onRecord() {} });
+  a.post("lw:mb:rec", { id: 0, gen: 1, v: "bad" });
+  a.post("lw:mb:sab", { id: 0, gen: 0, sab: null });
+  a.post("lw:mb:sab", { id: 0, gen: 2, sab: null }); a.post("lw:mb:sab", { id: 0, gen: 2, sab: null });
+  assert.deepEqual(pr2Nak(bl), [{ id: 0, gen: 2, why: 7 }]);
+});
+test("PR-1 A19i: a throwing off() inside a why-7 refusal does not reach the transport", TB, () => {
+  const [a, b] = syncPair(true), on0 = a.on;
+  mailbox(a, CB, { role: "producer", mode: "auto" }).dispose();
+  mailbox(b, CB, { role: "consumer", mode: "auto", onRecord() {} });
+  a.post("lw:mb:rec", { id: 0, gen: 1, v: "bad" });
+  a.on = (t, f) => { const o = on0.call(a, t, f); return () => { o(); throw new Error("off-boom"); }; };
+  assert.equal(mailbox(a, CB, { role: "producer", mode: "auto" }).push([1], 0), 4);
+});
+
+// =====================================================================================================================
+// PR-1b: the producer repeats an offer whose post() threw (owed), and a hello after the consumer ended re-offers
+// without the SAB. Hand values: plan-PR1b.md A20-A25. CAP 4, W 1, gen 2 unless said. "pin" = passes on the parked build.
+// =====================================================================================================================
+const PR1B_ZEROS = (n) => new Array(n).fill(0), PR1B_FILL = (n, v) => new Array(n).fill(v);
+// mutant by regexp (whitespace-proof): exactly one match or the source drifted
+const mutantRe = (re, to) => {
+  const n = (SRC.match(new RegExp(re.source, "g")) || []).length;
+  if (n !== 1) throw new Error("MP: source drifted -- /" + re.source + "/ matches " + n + " times, expected 1");
+  return importText(SRC.replace(re, to));
+};
+const PR1B_NULL = "if (gen !== 1 && i32 !== null && Atomics.load(i32, 65) !== 0) meta.sab = null;";
+const PR1B_SLOW = "if (credit === 0) { if (owed && !open) offer(); return 1; }";
+
+// A20 (probe D2): P2 (gen 2) exists before the consumer; the re-offer its hello triggers throws once.
+function gPr1bA20(M, mode) {
+  const r = pr1Rig(M, mode), tag = "PR-1b A20 " + mode + ": ", acc = [], p0 = r.a.post;
+  let boom = false, threw = 0;
+  r.swallow = true;
+  r.a.post = (t, d) => { if (boom && t === "lw:mb:sab") { boom = false; threw++; throw new Error("pr1 T"); } p0(t, d); };
+  M.mailbox(r.a, CB, { role: "producer", mode }).dispose();   // the next producer is gen 2
+  const p = r.prod(); r.to(r.b);                              // its offer reaches nobody
+  const c = r.cons(); boom = true; r.to(r.a);
+  assert.equal(threw, 1, tag + "re-offer posts that threw");
+  const e = [];
+  for (let i = 0; i < 12; i++) { r.all(); e.push(...r.push(p, acc, 1)); r.to(r.b); c.drain(); }
+  assert.deepEqual(e, [1, ...PR1B_ZEROS(11)], tag + "P2 pushes");
+  assert.deepEqual(r.got, acc, tag + "got (lost 0)");
+}
+test("PR-1b A20: a hello re-offer whose post() throws is repeated by the next push (all modes): 1, then 0 x11, lost 0", TB, () => { for (const mode of PR1_MODES) gPr1bA20(NS, mode); });
+test("PR-1b A20 control: noOwed (slow() never repeats the offer) -> P2 pushes 1 x12", TB, async () => {
+  const M = await mutantMod([PR1B_SLOW, "if (credit === 0) return 1;"]);
+  wrong(() => gPr1bA20(M, "auto"), /PR-1b A20 auto: P2 pushes/, PR1B_FILL(12, 1));
+});
+
+// A21 (probe3 D6): the consumer attaches P's SAB, its answer's post() throws once, it is disposed, a new consumer takes the id.
+function gPr1bA21(M, mode, gen, want) {
+  const r = pr1Rig(M, mode), tag = "PR-1b A21 gen " + gen + " " + mode + ": ", acc = [], bp = r.b.post;
+  let boom = false, threw = 0;
+  r.swallow = true;
+  r.b.post = (t, d) => { if (boom && t !== "lw:mb:hello") { boom = false; threw++; throw new Error("pr1 T"); } bp(t, d); };
+  if (gen === 2) M.mailbox(r.a, CB, { role: "producer", mode }).dispose();
+  r.to(r.b);
+  let c = r.cons(); const p = r.prod();
+  boom = true; r.to(r.b);
+  assert.equal(threw, 1, tag + "answers that threw");
+  c.dispose(); c = r.cons();
+  const e = [];
+  for (let i = 0; i < 12; i++) { r.all(); e.push(...r.push(p, acc, 1)); r.to(r.b); c.drain(); }
+  assert.deepEqual(e, PR1B_FILL(12, want), tag + "P pushes");
+  assert.deepEqual(r.got, acc, tag + "got (lost 0)");
+}
+const PR1B_A21 = { transfer: 0, auto: 0, shared: 5 };
+test("PR-1b A21: a hello after the consumer ended re-offers without the SAB (gen 2): transfer 0 x12, auto 0 x12, shared 5 x12, lost 0", TB, () => {
+  for (const mode of PR1_MODES) gPr1bA21(NS, mode, 2, PR1B_A21[mode]);
+});
+test("PR-1b A21 pin: gen 1 stays 0 x12 in all modes", TB, () => { for (const mode of PR1_MODES) gPr1bA21(NS, mode, 1, 0); });
+test("PR-1b A21 control: noNull (the offer keeps the SAB of an ended consumer) -> auto and shared push 1 x12", TB, async () => {
+  const M = await mutantMod([PR1B_NULL, ""]);
+  wrong(() => gPr1bA21(M, "auto", 2, 0), /PR-1b A21 gen 2 auto: P pushes/, PR1B_FILL(12, 1));
+  wrong(() => gPr1bA21(M, "shared", 2, 5), /PR-1b A21 gen 2 shared: P pushes/, PR1B_FILL(12, 1));
+});
+
+// A22: an ack in flight. C1 attaches, queues its ack behind hello1 and is disposed; P handles both. The SAB stays: P attaches
+// on the ack and ends RETIRED once the ring is full (a dropped SAB would send CAP records to nobody).
+function pr1bA22run(M, mode) {
+  const r = pr1Rig(M, mode), acc = [];
+  M.mailbox(r.a, CB, { role: "producer", mode }).dispose();   // gen 2 next
+  r.to(r.b);
+  const c1 = r.cons(), p = r.prod();
+  r.to(r.b);                                                  // C1 attaches, its ack waits behind hello1
+  c1.dispose();
+  r.to(r.a);                                                  // hello1, then ack1
+  const e = r.push(p, acc, 6);
+  r.cons(); r.all();                                          // a C2 appears
+  return { e, late: p.push([99], 0) };
+}
+function gPr1bA22(M, mode) {
+  const o = pr1bA22run(M, mode), tag = "PR-1b A22 " + mode + ": ";
+  assert.deepEqual(o.e, [0, 0, 0, 0, 4, 4], tag + "6 pushes with no consumer");
+  assert.equal(o.late, 4, tag + "RETIRED stays after a C2 exists");
+}
+test("PR-1b A22 pin: a hello that finds the consumer ended nulls only the offer; the ack in flight still attaches: 0,0,0,0,4,4 (auto, shared)", TB, () => {
+  gPr1bA22(NS, "auto"); gPr1bA22(NS, "shared");
+});
+test("PR-1b A22 control: dropNow (the hello listener drops the SAB) -> 0,0,0,0,1,1 and still 1 (auto) after a C2 exists", TB, async () => {
+  const M = await mutantMod([PR1B_NULL, PR1B_NULL.replace("meta.sab = null;", "drop();")]);
+  for (const mode of ["auto", "shared"]) {
+    const o = pr1bA22run(M, mode);
+    assert.deepEqual(o.e, [0, 0, 0, 0, 1, 1], "PR-1b A22 control " + mode + ": pushes");
+    assert.equal(o.late, mode === "auto" ? 1 : 5, "PR-1b A22 control " + mode + ": after a C2 exists (auto still FULL, shared REJECTED by C2's nak)");
+  }
+});
+
+// A23 (nested): A -> B is immediate (an offer is answered inside post()), B -> A is queued except a hello, which is delivered
+// at once (its listener errors do not reach the sender, as on a real transport). Inside the outer re-offer (hello1's, answered
+// by C1) C1's answer is lost, C1 is disposed and C2 is created; C2's hello reaches P inside the outer post() and ITS re-offer
+// throws. The outer post() then returns normally. The offer is still owed. (The plan's schedule threw in the outer post() too;
+// both throwing leaves the mutant owedAfter alive, so the outer one succeeds here.)
+function pr1bNest(M, mode) {
+  const mkT = () => ({ _t: new Map(), q: [], on(k, f) { let s = this._t.get(k); if (!s) this._t.set(k, s = new Set()); s.add(f); return () => s.delete(f); } });
+  const a = mkT(), b = mkT(), got = [];
+  const give = (X, k, d, swallow) => {
+    const s = X._t.get(k);
+    if (s) for (const f of [...s]) { if (swallow) { try { f(d); } catch (e) { if (e.message !== "pr1 T") throw e; } } else f(d); }
+  };
+  const S = { a, b, got, hold: false, hook: null, boom: false, sabPosts: 0, c: null, n: 0 };
+  a.post = (k, d) => {
+    if (k === "lw:mb:sab") { if (S.boom) { S.boom = false; throw new Error("pr1 T"); } S.sabPosts++; }
+    give(b, k, { ...d }, false);
+  };
+  b.post = (k, d) => {
+    if (k === "lw:mb:hello") { if (S.hold) a.q.push([k, { ...d }]); else give(a, k, { ...d }, true); return; }
+    if (S.hook !== null) { const h = S.hook; S.hook = null; h(); return; }   // the first answer is lost
+    a.q.push([k, { ...d }]);
+  };
+  S.pump = () => { while (a.q.length) { const [k, d] = a.q.shift(); give(a, k, d, true); } };
+  S.cons = () => (S.c = M.mailbox(b, CB, { role: "consumer", mode, onRecord: (v, o) => got.push(v[o]) }));
+  return S;
+}
+function gPr1bA23(M, mode, want) {
+  const S = pr1bNest(M, mode), tag = "PR-1b A23 " + mode + ": ", acc = [];
+  M.mailbox(S.a, CB, { role: "producer", mode }).dispose();
+  const p = M.mailbox(S.a, CB, { role: "producer", mode });   // gen 2, its offer reaches nobody
+  S.hold = true; let c = S.cons(); S.hold = false;            // hello1 waits in a.q
+  S.hook = () => { c.dispose(); S.boom = true; c = S.cons(); };
+  S.pump();
+  assert.equal(S.boom, false, tag + "the nested re-offer threw");
+  const e = [];
+  for (let i = 0; i < 12; i++) { if (i > 0) { S.pump(); } const r = p.push([++S.n], 0); if (r === 0) acc.push(S.n); e.push(r); c.drain(); }
+  assert.deepEqual(e, [1, ...PR1B_FILL(11, want)], tag + "pushes");
+  assert.deepEqual(S.got, acc, tag + "got (lost 0)");
+}
+test("PR-1b A23: a re-offer that threw inside an outer re-offer that returned stays owed: auto / transfer 1,0,0..; shared 1,5,5..", TB, () => {
+  gPr1bA23(NS, "auto", 0); gPr1bA23(NS, "transfer", 0); gPr1bA23(NS, "shared", 5);
+});
+test("PR-1b A23 control: owedAfter (owed set before the post, cleared after) -> the outer success wipes the nested debt: 1 x12", TB, async () => {
+  const M = await mutantMod(['try { transport.post("lw:mb:sab", meta); } catch (e) { owed = true; throw e; }', 'owed = true; transport.post("lw:mb:sab", meta); owed = false;']);
+  wrong(() => gPr1bA23(M, "auto", 0), /PR-1b A23 auto: pushes/, PR1B_FILL(12, 1));
+});
+
+// A24 (gen 1, auto): P before C1; hello1's re-offer throws; 4 pushes reach C1 undrained; C1 is remounted; hello2's re-offer throws.
+// The window is open (hello opened gen 1): no offer is repeated, so the remounted consumer cannot attach with FBN = 4 against 0
+// delivered. 4 records accepted in all, no further lw:mb:sab post.
+function gPr1bA24(M) {
+  const r = pr1Rig(M, "auto"), tag = "PR-1b A24: ", acc = [], p0 = r.a.post;
+  let boom = false, threw = 0;
+  r.swallow = true;
+  r.a.post = (t, d) => { if (boom && t === "lw:mb:sab") { boom = false; threw++; throw new Error("pr1 T"); } p0(t, d); };
+  const p = r.prod(); r.to(r.b);                              // gen 1, the offer reaches nobody
+  const sabs = () => r.log.filter((e) => e.from === "a" && e.type === "lw:mb:sab").length;
+  let c = r.cons(); boom = true; r.to(r.a);
+  const e = r.push(p, acc, 4);
+  r.to(r.b);                                                  // 4 records reach C1 undrained
+  c.dispose(); c = r.cons(); boom = true; r.to(r.a);
+  assert.equal(threw, 2, tag + "re-offers that threw");
+  e.push(...r.push(p, acc, 6)); r.all(); c.drain(); r.all();
+  e.push(...r.push(p, acc, 2));
+  assert.deepEqual(e, [0, 0, 0, 0, ...PR1B_FILL(8, 1)], tag + "pushes");
+  assert.equal(acc.length, 4, tag + "accepted in all");
+  assert.equal(sabs(), 1, tag + "no lw:mb:sab post after the constructor's");
+}
+test("PR-1b A24 pin: a gen-1 lane with its window open repeats no offer (4 accepted, no further lw:mb:sab post)", TB, () => gPr1bA24(NS));
+test("PR-1b A24 control: owedVd (the repeat tests !vd, not !open) -> a remounted consumer attaches with FBN 4 against 0 delivered: 8 accepted", TB, async () => {
+  const M = await mutantMod([PR1B_SLOW, PR1B_SLOW.replace("!open", "!vd")]);
+  let e = null;
+  try { gPr1bA24(M); } catch (x) { e = x; }
+  assert.ok(e !== null, "control must make the gate fail");
+  assert.match(e.message, /PR-1b A24: (pushes|accepted in all|no lw:mb:sab post)/);
+});
+
+// A25: the re-offer throws and the first repeat throws too: push 1 throws and accepts nothing; push 2 returns 1 and posts once;
+// 1000 more pushes post nothing; after a pump the lane is open.
+function gPr1bA25(M, mode) {
+  const r = pr1Rig(M, mode), tag = "PR-1b A25 " + mode + ": ", acc = [], p0 = r.a.post;
+  let boom = false, threw = 0;
+  r.swallow = true;
+  r.a.post = (t, d) => { if (boom && t === "lw:mb:sab") { threw++; if (threw <= 2) throw new Error("pr1 T"); boom = false; } p0(t, d); };
+  const sabs = () => r.log.filter((e) => e.from === "a" && e.type === "lw:mb:sab").length;
+  M.mailbox(r.a, CB, { role: "producer", mode }).dispose();
+  const p = r.prod(); r.to(r.b);
+  const c = r.cons(), n0 = sabs();
+  boom = true; r.to(r.a);                                     // throw 1: the hello's re-offer
+  assert.throws(() => p.push([1], 0), /pr1 T/, tag + "the first repeat throws out of push");
+  assert.equal(threw, 2, tag + "posts that threw");
+  assert.equal(sabs(), n0, tag + "nothing posted yet");
+  assert.equal(p.push([2], 0), 1, tag + "push 2");
+  assert.equal(sabs() - n0, 1, tag + "push 2 posts once");
+  for (let i = 0; i < 1000; i++) if (p.push([3], 0) !== 1) assert.fail(tag + "push " + i + " is not FULL");
+  assert.equal(sabs() - n0, 1, tag + "1000 more pushes post nothing");
+  r.all(); c.drain(); r.all();
+  assert.equal(p.push([4], 0), 0, tag + "after a pump");
+}
+test("PR-1b A25: a repeat that throws accepts nothing and stays owed; the next one posts once, 1000 more post nothing (all modes)", TB, () => { for (const mode of PR1_MODES) gPr1bA25(NS, mode); });
+test("PR-1b A25 control: owedStays (a repeat never clears the debt) -> 1001 posts", TB, async () => {
+  const M = await mutantRe(/(var offer = function \(\) \{\s*)owed = false;/, "$1");
+  wrong(() => gPr1bA25(M, "auto"), /PR-1b A25 auto: 1000 more pushes post nothing/, 1001);
+});
+
+// Retention: 64 cycles of A21 per mode; after dispose and 2 settles nothing is tracked. Child node: plain `npm test` has no --expose-gc.
+function pr1bRet(pin) {
+  const harness = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "test/torture/harness.mjs")).href;
+  const src = [
+    'import { readFileSync } from "node:fs";',
+    'const { mailbox } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
+    'const { settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const pin = process.argv[process.argv.length - 2] === "pin";',
+    'const { tracker } = makeTracker();',
+    'const cfg = { capacity: 4, words: 1 }, pinned = [];',
+    'const mk = () => { const T = new Map(); return { T, q: [], on(k, f) { (T.get(k) || T.set(k, new Set()).get(k)).add(f); return () => T.get(k).delete(f); } }; };',
+    'const to = (X) => { while (X.q.length) { const [k, d] = X.q.shift(); for (const f of [...(X.T.get(k) || [])]) { try { f(d); } catch (e) { if (e.message !== "T") throw e; } } } };',
+    'function cycle(mode, k) {',
+    '  const a = mk(), b = mk(); let st = 0; const onRecord = () => {};',
+    '  a.post = (t, d) => {',
+    '    if (t === "lw:mb:sab") { tracker.track(d, NOOP_CLEANUP, "meta-" + mode); if (d.sab) { tracker.track(d.sab, NOOP_CLEANUP, "sab-" + mode); if (pin && pinned.length === 0) pinned.push(d.sab); } }',
+    '    b.q.push([t, { ...d }]);',
+    '  };',
+    '  b.post = (t, d) => { if (st && t !== "lw:mb:hello") { st = 0; throw new Error("T"); } a.q.push([t, { ...d }]); };',
+    '  mailbox(a, cfg, { role: "producer", mode }).dispose();',
+    '  to(b);',
+    '  let c = mailbox(b, cfg, { role: "consumer", mode, onRecord }); const p = mailbox(a, cfg, { role: "producer", mode });',
+    '  st = 1; to(b); st = 0; c.dispose(); c = mailbox(b, cfg, { role: "consumer", mode, onRecord });',
+    '  for (let i = 0; i < 3; i++) { to(b); to(a); to(b); to(a); p.push([k], 0); to(b); c.drain(); }',
+    '  p.dispose(); c.dispose();',
+    '  tracker.track(p, NOOP_CLEANUP, "prod-" + mode); tracker.track(c, NOOP_CLEANUP, "cons-" + mode);',
+    '  tracker.track(a, NOOP_CLEANUP, "a-" + mode); tracker.track(b, NOOP_CLEANUP, "b-" + mode);',
+    '}',
+    'for (const mode of ["transfer", "auto", "shared"]) for (let k = 0; k < 64; k++) cycle(mode, k);',
+    'await settle(); await settle();',
+    'console.log(JSON.stringify({ size: tracker.size(), pinned: pinned.length }));',
+  ].join("\n");
+  const r = spawnText(["--expose-gc", "--input-type=module", "-e", src, pin ? "pin" : "free", harness], SRC, 60000);
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim());
+}
+test("PR-1b retention pin: 64 cycles of A21 per mode leave nothing tracked after dispose and 2 settles", TB, () => {
+  assert.equal(pr1bRet(false).size, 0, "PR-1b retention: tracked state after 2 settles");
+});
+test("PR-1b retention control: one pinned SAB keeps the tracker at >= 1", TB, () => {
+  const r = pr1bRet(true);
+  assert.equal(r.pinned, 1, "PR-1b retention control: a SAB was pinned");
+  assert.ok(r.size >= 1, "the tracker must see the pinned SAB");
+});
+
+// --- Gaps older than this unit (lanes-w3/C/DRAFTS.md part 9; FIX-UNIT item 7) --------------------------------------
+// E13: the fallback push() copies src[off .. off + W), also from a non-zero offset.
+function gPr1bOff(mb) {
+  const [a, b] = syncPair(true), got = [], cfg = { capacity: 4, words: 2 };
+  const p = mb(a, cfg, { role: "producer", mode: "transfer" });
+  const c = mb(b, cfg, { role: "consumer", mode: "transfer", onRecord: (v, o) => got.push([v[o], v[o + 1]]) });
+  const src = new Int32Array([10, 11, 12, 13, 14, 15]);
+  assert.deepEqual([p.push(src, 2), p.push(src, 4)], [0, 0], "PR-1b off: pushes");
+  assert.equal(c.drain(), 2, "PR-1b off: drained");
+  assert.deepEqual(got, [[12, 13], [14, 15]], "PR-1b off: records");
+}
+test("PR-1b off: a fallback push() from a non-zero offset copies src[off .. off + W)", TB, () => gPr1bOff(mailbox));
+test("PR-1b off control: noOff (the fallback copy ignores off) -> [[10, 11], [10, 11]]", TB, async () => {
+  const mb = await mutant(["v[k] = src[off + k];", "v[k] = src[k];"]);
+  wrong(() => gPr1bOff(mb), /PR-1b off: records/, [[10, 11], [10, 11]]);
+});
+// E27: an offer whose SAB is stride - 128 bytes is refused with why 1 (not only stride + 128).
+function gPr1bShort(mb) {
+  const cfg = { capacity: 4, words: 2 }, size = 384 + r128(4 * 2 * 4) + 128;
+  const [a, b] = syncPair(true), log = tap(b);
+  const cons = mb(b, cfg, { role: "consumer", mode: "shared", onRecord() {} });
+  const s = new SharedArrayBuffer(size - 128), v = new Int32Array(s);
+  v[GEN] = 1; v[CAPW] = 4; v[WW] = 2; v[TYPEW] = 0;
+  a.post("lw:mb:sab", { id: 0, gen: 1, sab: s });
+  assert.deepEqual(log.filter(isReply).map((e) => [e.type, e.data]), [["lw:mb:nak", { id: 0, gen: 1, why: 1 }]], "PR-1b short SAB: nak why 1");
+  assert.equal(cons.attached, false, "PR-1b short SAB: not attached");
+}
+test("PR-1b short SAB: an offer of stride - 128 bytes is refused with why 1", TB, () => gPr1bShort(mailbox));
+test("PR-1b short SAB control: lenGreater (len > stride) -> the short SAB is accepted", TB, async () => {
+  const mb = await mutant(["if (len !== stride || ", "if (len > stride || "]);
+  wrong(() => gPr1bShort(mb), /PR-1b short SAB: nak why 1/);
+});
+
+// --- A26: lines whose mutants survived A20-A25 -------------------------------------------------------------------------
+// The repeat is answered inside its own post() (sync): push() still returns FULL and posts no record. Falling through to the
+// fallback send would put a record behind an attach that stored FBN 0.
+function gPr1bA26(M, mode) {
+  const hp = heldPair(["lw:mb:hello"]), got = [], p0 = hp.a.post, tag = "PR-1b A26 " + mode + ": ";
+  let boom = false;
+  hp.a.post = (t, d) => { if (boom && t === "lw:mb:sab") { boom = false; throw new Error("pr1 T"); } return p0.call(hp.a, t, d); };
+  M.mailbox(hp.a, CB, { role: "producer", mode }).dispose();
+  const p = M.mailbox(hp.a, CB, { role: "producer", mode });
+  const c = M.mailbox(hp.b, CB, { role: "consumer", mode, onRecord: (v, o) => got.push(v[o]) });
+  boom = true;
+  assert.throws(() => hp.release("lw:mb:hello"), /pr1 T/, tag + "the re-offer threw");
+  assert.deepEqual([p.push([1], 0), p.push([2], 0)], [1, 0], tag + "pushes");
+  assert.equal(c.drain(), 1, tag + "drain");
+  assert.deepEqual(got, [2], tag + "got");
+  assert.equal(p.attached, PR1_SHARES(mode), tag + "attached");
+}
+test("PR-1b A26: a repeat answered inside its own post() accepts nothing: pushes 1, 0 (sync, all modes)", TB, () => { for (const mode of PR1_MODES) gPr1bA26(NS, mode); });
+test("PR-1b A26 control: repeatFalls (the push goes on after the repeat) -> the push is accepted on the fallback", TB, async () => {
+  const M = await mutantMod([PR1B_SLOW, "if (credit === 0) { if (owed && !open) offer(); if (credit === 0) return 1; }"]);
+  wrong(() => gPr1bA26(M, "auto"), /PR-1b A26 auto: pushes/);
+});
+// A27: A21 with hello1 handled BEFORE the consumer ended: hello2 is the only hello that finds STATE 1, so its own offer must already be without the SAB.
+function gPr1bA27(M, mode, want) {
+  const r = pr1Rig(M, mode), tag = "PR-1b A27 " + mode + ": ", acc = [], bp = r.b.post;
+  let boom = false;
+  r.swallow = true;
+  r.b.post = (t, d) => { if (boom && t !== "lw:mb:hello") { boom = false; throw new Error("pr1 T"); } bp(t, d); };
+  M.mailbox(r.a, CB, { role: "producer", mode }).dispose();
+  r.to(r.b);
+  let c = r.cons(); const p = r.prod();
+  r.to(r.a);                                                  // hello1: the offer goes out again, STATE 0
+  boom = true; r.to(r.b);
+  assert.equal(boom, false, tag + "the answer threw");
+  c.dispose(); c = r.cons();
+  const e = [];
+  for (let i = 0; i < 12; i++) { r.all(); e.push(...r.push(p, acc, 1)); r.to(r.b); c.drain(); }
+  assert.deepEqual(e, PR1B_FILL(12, want), tag + "P pushes");
+  assert.deepEqual(r.got, acc, tag + "got (lost 0)");
+}
+test("PR-1b A27: the first hello after the consumer ended already offers without the SAB (all modes)", TB, () => { for (const mode of PR1_MODES) gPr1bA27(NS, mode, PR1B_A21[mode]); });
+test("PR-1b A27 control: nullLate (STATE is read after the offer) -> 1 x12", TB, async () => {
+  const M = await mutantRe(/(if \(gen !== 1 && i32 !== null && Atomics\.load\(i32, 65\) !== 0\) meta\.sab = null;)\s*(if \(!vd\) offer\(\);)/, "$2 $1");
+  wrong(() => gPr1bA27(M, "auto", 0), /PR-1b A27 auto: P pushes/, PR1B_FILL(12, 1));
+});
+// A28: a why 7 replayed inside on("lw:mb:nak") on a transport whose off() throws: the constructor does not throw.
+function gPr1bA28(M) {
+  const [a, b] = syncPair(true), on0 = a.on;
+  M.mailbox(a, CB, { role: "producer", mode: "auto" }).dispose();
+  a.on = (t, f) => {
+    const o = on0.call(a, t, f);
+    if (t === "lw:mb:nak") f({ id: 0, gen: 2, why: 7 });
+    return () => { o(); throw new Error("off-boom"); };
+  };
+  let p = null;
+  assert.doesNotThrow(() => { p = M.mailbox(a, CB, { role: "producer", mode: "auto" }); }, "PR-1b A28: the constructor");
+  assert.equal(p.push([1], 0), 4, "PR-1b A28: RETIRED");
+}
+test("PR-1b A28 pin: a throwing off() after a replayed why 7 does not reach the caller of mailbox()", TB, () => gPr1bA28(NS));
+test("PR-1b A28 control: offRethrow (the late off() rethrows) -> mailbox() throws", TB, async () => {
+  const M = await mutantMod(["offAll(ol, null, null, false);", "offAll(ol, null, null, true);"]);
+  assert.throws(() => gPr1bA28(M), /PR-1b A28: the constructor/);
+});
+// A29: two copies of one offer reach a dead consumer; the why-7 answer to the first throws, the second is answered.
+function gPr1bA29(M) {
+  const [a, b] = syncPair(true), p0 = b.post, log = [];
+  let boom = true;
+  b.post = (t, d) => { if (t === "lw:mb:nak") { if (boom) { boom = false; throw new Error("pr1 T"); } log.push({ ...d }); } return p0.call(b, t, d); };
+  M.mailbox(b, CB, { role: "consumer", mode: "auto", onRecord() {} });
+  a.post("lw:mb:rec", { id: 0, gen: 1, v: "bad" });
+  assert.throws(() => a.post("lw:mb:sab", { id: 0, gen: 2, sab: null }), /pr1 T/);
+  a.post("lw:mb:sab", { id: 0, gen: 2, sab: null });
+  assert.deepEqual(log, [{ id: 0, gen: 2, why: 7 }], "PR-1b A29: the second copy is answered");
+}
+test("PR-1b A29 pin: a why-7 answer whose post() threw is given to the next copy of the offer", TB, () => gPr1bA29(NS));
+test("PR-1b A29 control: sgEarly (the generation counts as answered before the post) -> no answer", TB, async () => {
+  const M = await mutantMod(['transport.post("lw:mb:nak", { id: id, gen: g, why: 7 }); sg = g;', 'sg = g; transport.post("lw:mb:nak", { id: id, gen: g, why: 7 });']);
+  wrong(() => gPr1bA29(M), /PR-1b A29: the second copy is answered/, []);
 });

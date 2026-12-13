@@ -100,10 +100,13 @@ names that package as the home of a SAB SPSC ring).
   retirement, and STATE never goes back to 0): on the producer, its teardown
   (`dispose()`, a nak, a constructor failure, a corrupt distance found at
   FULL, and `terminate()` on main); on the consumer, its fail-closed kill,
-  `dispose()`, `terminate()` on main, and a constructor failure after it
-  attached. GEN is written at construction only. The B3-L build ships
-  no ARMED writer yet (the waiter is B5); the wake-up cost was measured with
-  a synthetic waiter.
+  `dispose()`, `terminate()` on main, a constructor failure after it
+  attached, and (PR-1, 2026-12-13) letting go of the SAB to serve a newer
+  producer. GEN is written at construction only. (PR-1, 2026-12-13: GEN is
+  the producer's generation, a positive Int32. It counts the producers that
+  have ended on the transport, plus one; see Amendment PR-1.) The B3-L build
+  ships no ARMED writer yet (the waiter is B5); the wake-up cost was measured
+  with a synthetic waiter.
 - **Payload** starts at byte 384 (128- and 8-aligned). Lanes that share one
   SAB use a stride rounded up to 128 B.
 - **Why 128 B.** Hot words 128 B apart sit in different 128 B lines and in
@@ -148,6 +151,9 @@ Before the ring is full `push` still returns OK.
 RETIRED also comes from `terminate()` on the handle (M-09). A lane still on
 the fallback has no STATE to read: if its consumer is gone, `push` stays at
 FULL once the credit window is used up; no message tells the producer yet.
+PR-1, 2026-12-13: a consumer that has failed closed does answer a LATER
+producer with `lw:mb:nak` why 7, and that producer's `push` returns RETIRED at
+once. It still says nothing to the producer it was serving.
 
 Sizing: `CAP >= peak rate / drain rate x safety`. `RESEARCH.md` 4.2's ~61 k
 msgs/s ceiling (CAP 1024 drained once per frame at 60 Hz) is nominal
@@ -243,7 +249,10 @@ empty -> non-empty edge, not one per message.
 - **Upgrade.** The consumer starts on the fallback and upgrades only on a
   real `SharedArrayBuffer` whose byteLength, CAP, W, TYPE and GEN all match:
   the same fail-closed guard as `lw:fc:sab` (`Worker.js:327-328`,
-  decisions/0001 W-10).
+  decisions/0001 W-10). PR-1, 2026-12-13: GEN matches only if `msg.gen` is a
+  positive Int32 and equals the SAB word. The verdict is given once per
+  generation, not once per consumer; a newer producer on the same id is
+  served again (Amendment PR-1).
 - **Namespace.** `lw:mb:*` is reserved and documented exactly like `lw:fc:*`
   and `lw:canvas*`: callers must not post those types.
 - **Same delivery contract** on both paths: lossless, FIFO per producer, the
@@ -267,6 +276,10 @@ reused.
 - A producer also retires its own lane when the FULL re-read finds HEAD or
   TAIL corrupt (B3-L, 2026-12-13): STATE goes to 1, the id and the three
   listeners are freed, and `push` returns RETIRED (4); the SAB is not reused.
+  PR-1, 2026-12-13: every producer that ends (its `dispose()`, a nak why 7,
+  a corrupt distance or a retired consumer found at FULL, `terminate()`, a
+  constructor that threw) also moves the transport's generation counter on
+  by one. A nak why 1 to 6 does not end the producer: it drops the SAB only.
 - Late old-generation writes land in memory nobody reads; old-gen-tagged
   messages are ignored (the pool's gen guards, `WorkerPool.js:634`, `:649`).
 - Publish (the TAIL store) is the commit point; an unpublished partial write
@@ -274,7 +287,8 @@ reused.
 - Hook (B3b-1, 2026-12-13; it was "M3 adds a cold hook"). `terminate()` on a
   `WorkerHandle`, also when `destroy()` calls it, retires every mailbox lane
   built on that handle, every time it runs. The hidden registry
-  `transport.__lwMb` is `{ producer: Map, consumer: Map }`, id -> the lane's
+  `transport.__lwMb` is `{ producer: Map, consumer: Map, gen }` (PR-1,
+  2026-12-13: `gen` is new, see Amendment PR-1), id -> the lane's
   retire function (null while the lane is still being constructed; such an
   entry is skipped). `terminate()` calls the producers' functions first, then
   the consumers'. No `onRecord` and no other user callback runs; the lanes'
@@ -403,9 +417,13 @@ Lanes:
   of dropping silently ("B3b A9"), the one stated loss (M-09). Still needs
   the torture tier, which this unit does not change: real worker generations
   with the tapped old SAB written after the retire, and the 4096-cycle
-  retention run. Not covered by either tier: an old-generation `lw:mb:*`
-  message told apart by GEN (GEN is 1 in every generation; a later unit),
-  and the worker-side lanes after a worker exit without `terminate()`.
+  retention run. Not covered by either tier: the worker-side lanes after a
+  worker exit without `terminate()`. PR-1, 2026-12-13: an old-generation
+  offer, ack or nak is now told apart by GEN, which is no longer 1 in every
+  generation; an `lw:mb:rec` is not (its gen is not compared). A consumer
+  ignores an offer at or below the generation it has answered, and a producer
+  takes an ack or nak only with its own gen. Unit
+  tests "PR-1 A1" to "PR-1 A19" hold this; the torture tier still does not.
 - **L8** transfer fallback under the same oracle, including FULL via the
   credit window, plus the spoof control (C8). DETERMINISTIC.
 - **L9** (G6) allocation: the T6 retention gate (`maxBytesPerOp: 8`,
@@ -573,3 +591,141 @@ above is edited only where it became false (M-03, M-04, M-08, M-09) or where L7
 was checked; each edit is marked B3b-1. The decision text for the hook, the
 seal and the prefix rule is in M-09; the tests that gate it and the read-order
 and swap notes are in decisions/0003 (B3b-1 note).
+
+## Amendment PR-1 (2026-12-13)
+
+PR-1 lets a new producer take over a live consumer, and repairs two lost
+messages. It changes only the handshake, the registry and the teardown. The
+body of `push()` and the loops of `drain()` are unchanged. The accepted text
+above is edited only where it became false (M-03, M-04, M-08, M-09, L7); each
+edit is marked PR-1. The tests that gate it are in decisions/0003 (PR-1 note).
+
+### Messages
+
+Every message is one of these. The fields are exactly these.
+
+| Type | From | Fields |
+|---|---|---|
+| `lw:mb:sab` | producer | `{ id, gen, sab }` the offer; `sab` is null on a producer without one |
+| `lw:mb:hello` | consumer | `{ id }` at construction |
+| `lw:mb:ack` | consumer | `{ id, gen, delivered, attached }` |
+| `lw:mb:nak` | consumer | `{ id, gen, why }` |
+| `lw:mb:rec` | producer | `{ id, gen, v }` one fallback record; `gen` is new |
+
+- `gen` in `ack` and `nak` is the generation being answered. A producer takes
+  an ack or nak only with its own `gen`. Any other is ignored.
+- `gen` in `rec` lets a consumer that was made late learn the generation of
+  the records it already holds. A `rec` whose `gen` differs from the one the
+  consumer knows is not checked: a FIFO transport cannot produce one.
+- `why`: 1 byteLength, SLOTS or SLOT_BYTES; 2 CAP; 3 W; 4 TYPE; 5 GEN, or an
+  offer that carries no valid generation; 6 not a SharedArrayBuffer here;
+  7 the consumer has failed closed.
+
+### GEN
+
+- GEN is the generation of a producer: 1 plus the number of producers that
+  have ENDED on this transport. It is kept in the hidden registry
+  (`transport.__lwMb.gen`). Every lane has generation 1 until one ends. Each
+  new producer takes the current number, so on one id a later producer always
+  carries a higher one. A producer that ends moves it on, and so does a
+  constructor whose on() or post() threw.
+- A GEN is valid when `msg.gen` is a positive Int32 AND equals the SAB word
+  (word 64). An offer with `msg.gen` of 0, -1, 1.5, "1", undefined or 2^31 is
+  refused with why 5, and nothing else changes in the consumer. A word that
+  differs from `msg.gen` is refused with why 5 too. Generation 2 with word 2
+  is valid.
+- After 2^31 - 1 producers have ended on one transport, the counter leaves
+  the positive Int32 range. The next offer then fails the test above and is
+  refused with why 5. Run with the counter set by hand (2026-12-13, CAP 4):
+  2^31 - 1 still works; at 2^31 a "shared" producer ends REJECTED, and an
+  "auto" or "transfer" one has 4 records accepted and delivered, then stays
+  at FULL for good.
+- Limit, accepted by the maintainer: a second transport object over the same
+  channel starts again at 1 and is not told apart from the first, as the id
+  registry already is not. Use one transport object per channel, or other ids.
+  The run is in decisions/0003 (PR-1 note).
+
+### Verdict per generation
+
+- The consumer answers each generation once. It keeps `cg`, the generation it
+  serves, and `sg`, the highest generation it has answered or parked. An offer
+  at or below `sg` is ignored (a re-offer, or an older producer). `vd` on a
+  consumer now means "closed to offers" only: `dispose()`, `terminate()` on
+  the handle and a failed construction set it. A verdict and a kill do not.
+- An offer for the generation it already serves is answered at once. A NEWER
+  generation is adopted: the consumer waits until every record of the producer
+  before it is delivered (a record in flight counts), then restarts its
+  counts from 0, retires the old SAB (STATE 1) and answers the new offer. If
+  another offer arrives meanwhile, the latest one wins. A drain() that ends
+  re-checks the parked offer, so an offer that came inside `onRecord` is
+  answered by the drain that delivers the last record.
+- An adopted producer gets `delivered` 0. The old producer's records are not
+  counted for the new one.
+- `mode` and `attached` on the consumer follow the last answer, so a lane can
+  go from "transfer" to "shared".
+- A consumer that failed closed ignores an invalid generation and answers
+  generation 1 with nothing. It answers every later generation once with nak
+  why 7, also an offer that was parked when it died. The producer retires on
+  why 7 at once: `push` returns RETIRED (4). This holds whatever the mode,
+  and also after that producer had its verdict.
+
+### Credit
+
+- `hello` opens the window for generation 1 only. A later producer may share
+  its consumer with an earlier one, whose records can still fill the
+  fallback ring. A producer of generation 2 or more waits for the ack or nak
+  with its own gen. Opened, the window is CAP, as before.
+- A consumer that is made after the producer had its answer gets no offer.
+  It learns the generation from the first `rec` and acks with it.
+- A lost answer is repeated (see "Two lost messages" for the offer side).
+  The consumer marks the answer unsent before it posts it. If that post()
+  throws, the next drain() posts an ack for this generation, also with an
+  empty ring. After a lost attaching ack a generation-1 lane now attaches
+  through the next idle drain(); before, it stayed on the fallback.
+
+### Producer replacement (maintainer rulings, 2026-12-13)
+
+The maintainer ruled three points. Each one names what it lost to.
+
+1. A replacement takes over losslessly. `push` returns FULL until the consumer
+   has drained the old producer's records; nothing is lost. Lost: refusing
+   the new producer with RETIRED until the consumer is made again. That saved
+   about 70 tokens (an estimate), but it still needed the generation number
+   and the permanent offer listener.
+2. The consumer tells producers apart by a counter in GEN, not a random
+   number. Lost: a random number per producer. It would also cover two
+   transport objects over one channel, but it gives up the order of old and
+   new, and it breaks the literal GEN values the unit tests and the torture
+   tier rely on.
+3. A consumer that is dead answers a replacement with RETIRED at once
+   (nak why 7). Lost: leaving the replacement at FULL until the `bye` of
+   B3b-2, which would then need a wider bye: the bye is posted once, when
+   the consumer dies, before the new producer exists.
+
+### Two lost messages (PR-1, repaired in the same unit)
+
+- A re-offer whose post() threw. A hello makes the producer offer again. If
+  that post() throws, no answer will ever come, and the window never opens.
+  The producer now records the debt (cleared before the post, so a hello
+  delivered inside that post whose own repeat throws sets it again). While the
+  window has NEVER been opened, `push` repeats the offer first. That repeat
+  can throw the transport's error. It accepts nothing, and returns FULL when
+  it goes out. The test is "never opened", not "no verdict": at generation 1
+  the window is open from the hello, and a repeat after records went over
+  the fallback would let a remounted consumer attach with FBN = CAP against 0
+  delivered, and the next CAP records would be accepted and never delivered.
+  "Never opened" keeps generation 1 out by itself. The window opens on a
+  message, so no record has been sent when the test holds.
+- A replacement whose first consumer already ended. A producer of generation
+  2 or more reads STATE when it handles a hello. If it is 1, its SAB was
+  retired by an ended consumer, and a new consumer would ignore the offer for
+  ever. The producer then offers WITHOUT a SAB. The consumer refuses it with
+  why 6, so "auto" settles on the fallback and "shared" ends REJECTED (5).
+  "auto" stays on the fallback for that producer's life; "shared" needs a
+  new producer. The offer alone loses the SAB. The producer keeps its views:
+  an attaching ack may still be in flight, and the lane must then attach and
+  end RETIRED at FULL. Dropping the views in the hello listener stranded
+  such a lane (the window opened with no SAB, and the records went to
+  nobody). Generation 1 keeps its SAB offer: its window opened on the hello,
+  so it recovers on the fallback already, and a refusal would turn a working
+  "shared" lane into REJECTED.

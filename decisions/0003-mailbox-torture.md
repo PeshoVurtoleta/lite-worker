@@ -77,7 +77,12 @@ needs it is blocked and M3 must say so.
   against a live lane (T8 precedent, `torture.mjs:935`), so a layout change
   fails one place.
 - `test/torture/mb-entry.mjs`: the worker entry, modes `run`, `inject`,
-  `probe`. `thread-entry.mjs` is untouched.
+  `probe`. `thread-entry.mjs` is untouched. (B4, 2026-12-13: built modes are
+  `run` (L1, L3, L8, L8R) and `inject` (L5); mode `probe` is still to come.)
+- `test/torture/mailbox-death.mjs` (B4, 2026-12-13): tiers M5 (L5 forward) and
+  M8 (L8, C8, C11), with `handshakeWhy`, `c8Why` and `l5Why`. It imports
+  `oracleOk` and `floorOk` from mailbox.mjs and every header word from
+  mb-layout.mjs. `npm run torture` now has 17 tiers (it was 15).
 - `test/torture/mb-firing.mjs`: the G4 runner (T-06). NOT part of
   `npm run torture`.
 - `test/torture/parity-trace.mjs` and
@@ -97,10 +102,10 @@ the verdict.
 | L2 | mailbox.mjs, mb-entry.mjs | main + 4 workers | `oracleOk` per producer |
 | L3 | mailbox.mjs, mb-layout.mjs | main + 1 worker | `oracleOk` + TAIL < 0 |
 | L4 | mailbox.mjs | main only | `fullAcctOk`, 0 exhaustion |
-| L5 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | K (K+1) delivered |
+| L5 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | K (d3: K + 1) delivered (B4, 2026-12-13) |
 | L6 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker (M5: 4+4) | stamp, `slabRestOk` |
 | L7 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 3 generations x 1 worker | `oracleOk`, 0 stale |
-| L8 | mailbox.mjs, mb-entry.mjs | main + 1 worker | `oracleOk`, `handshakeOk` |
+| L8 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | `oracleOk`, `windowBad`, `handshakeWhy` (B4, 2026-12-13) |
 | L9 | mailbox.mjs, mb-entry.mjs | main + 1..4 workers | per-isolate T6 gate |
 | L10 | mailbox.mjs | main + 1 worker (Q5: decided) | `oracleOk`, `wakeOk`, arms |
 | MP | parity-trace.mjs, golden | main + 1 worker | deep-equal trace |
@@ -176,6 +181,16 @@ the verdict.
   STATE, so without that call `push` stays at FULL.)
 - MPMC (M5): CAS TAIL then exit; a consumer that CASes HEAD then exits. The
   layout is D5.
+- Built (B4, 2026-12-13) as tier M5, forward direction only. The worker keeps
+  the SAB of its own outgoing `lw:mb:sab` in a local variable (it wraps its
+  transport's `post`); there is no `self.__mbTap`. The raw record holds the
+  words 0x5a5a0000 + i, and the test fails closed if that equals the
+  generator's record K. Main checks the slot's words before its first drain,
+  so an injector that writes nothing fails. Control for d1 and d2: main makes
+  the TAIL store the worker never made; the record then arrives and the
+  predicate must fail with "delivered K+1 != K". What M5 cannot see: a push()
+  that publishes early (unit test "push order: copy before TAIL store"). Still
+  open: d4 (slab, B5) and the reverse direction.
 
 Deterministic: the publish (TAIL store) is the commit point (decisions/0002
 M-09), so an unpublished partial write is invisible for every interleaving.
@@ -234,6 +249,17 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C10-r | SPLICE | producer loads ARMED before the TAIL store and reuses it (B3-L, 2026-12-13: ARMED is no longer in the line the FULL read loads, so the splice moves the ARMED load above A_PUBLISH; it was "reuses the ARMED value from its FULL read"); bursts of 1000, gated by an ack counter in the SAB | rescued wake: delivered < M at the 2 s deadline, === M after a rescue notify | after G4 |
 | C11 | MODEL | the trace M-08 used to allow (CAP accepted, then FULL forever, no nak) | `handshakeOk` | DETERMINISTIC |
 
+- C8 (B4, 2026-12-13): cases 32 and 33 swap the offer for a plain
+  ArrayBuffer with the same header: refused with why 6, mode "transfer".
+  Control 34: the same swap with a real SharedArrayBuffer copy attaches, so
+  `c8Why` fails on it.
+- C11 (B4, 2026-12-13): control 35 is a test-side producer that writes to the
+  SAB at once and ignores replies (8 OK, 16 FULL, 0 delivered). Sub-controls
+  36 to 40 each break one leg: the nak is lost, all acks are lost, a forged
+  credit, a lost record, two records swapped.
+- A broken window is fatal at the end of the burst that shows it, not only
+  counted (B4, 2026-12-13).
+
 C1..C11 plus C3c give 17 rows (16 before B3-L, 2026-12-13); C1, C2, C5, C6
 and C10 each have -s and -r twins. C3, C3c, C4, C7, C8, C9, C11 have no
 real-thread twin.
@@ -287,7 +313,10 @@ and M-08 (Amendment A4).
   push after the nak returns REJECTED, distinct from FULL and RETIRED. In
   "auto" mode delivery stays lossless on the fallback (mode "transfer", never
   REJECTED). `lw:mb:nak` and `lw:mb:ack` join the reserved `lw:mb:*`
-  namespace. REJECTED lasts until the producer's `dispose()` or `terminate()`
+  namespace. (PR-1, 2026-12-13: the nak and the ack carry the generation they
+  answer, and a producer takes only its own. A nak why 7, "the consumer has
+  failed closed", retires the producer at once: `push` returns RETIRED in
+  every mode.) REJECTED lasts until the producer's `dispose()` or `terminate()`
   on the handle (B3b-1, 2026-12-13): either retires the lane, and `push` then
   returns RETIRED (4), also from gate 5 (test "B3b A1").
 - Pre-verdict pushes: the producer STARTS ON THE FALLBACK (transfer path) and
@@ -295,13 +324,20 @@ and M-08 (Amendment A4).
   lossless by construction. Rejected: an optimistic SAB write with a re-send
   on nak.
 - L8 carries one case per field: byteLength, CAP, W, TYPE, GEN.
-  `handshakeOk` = no FULL after the nak, and accepted === delivered.
+  `handshakeOk` = a nak reached the producer and a push followed it; after it
+  a "shared" lane answers only REJECTED; an "auto" lane never does, and is
+  FULL only while CAP records are un-acked; and accepted === delivered. (B4,
+  2026-12-13, ruled by the maintainer. The old wording "no FULL after the
+  nak" was false: a lossless "auto" lane must return FULL whenever its credit
+  window is full, also after a nak. The tier checks the new rule in
+  `handshakeWhy`.)
 - C11 is the control: the trace the old M-08 allowed (CAP accepted, then FULL
   forever, no nak) must fail `handshakeOk`.
 
 Decided (see Q6 in "M3 decisions" and the B3a note): REJECTED is push
 code 5; `lw:mb:nak {id, gen, why}` and `lw:mb:ack {id, gen, delivered,
-attached}` (B3a-3; was credit) are the payloads. (Was: open, M3's pick as M-04 says for the
+attached}` (B3a-3; was credit) are the payloads. (PR-1, 2026-12-13: a fallback
+record is `lw:mb:rec {id, gen, v}`.) (Was: open, M3's pick as M-04 says for the
 other four outcomes.)
 
 ## T-08 -- M3 B0 parity
@@ -366,7 +402,9 @@ proposed; none is code yet.
   SLOT_TOO_SMALL 3, RETIRED 4, REJECTED 5. The codes are statics on
   `mailbox`, not new exports. Zero-box: `push(src, off)` takes a typed
   array and a Smi offset. `lw:mb:nak {id, gen, why}`: why 1 byteLength,
-  2 CAP, 3 W, 4 TYPE, 5 GEN, 6 not a SAB. One `lw:mb:ack {id, gen, delivered,
+  2 CAP, 3 W, 4 TYPE, 5 GEN, 6 not a SAB (PR-1, 2026-12-13: 5 is also an offer
+  with no valid generation, and 7 is new: the consumer has failed closed).
+  One `lw:mb:ack {id, gen, delivered,
   attached}` (B3a-3; was credit) carries both the M-08 credit and the A4
   verdict. FIFO across
   the fallback -> SAB switch: the producer stores its fallback count in FBN
@@ -447,7 +485,12 @@ proposed; none is code yet.
   and a second dispose() is a no-op. The hidden-class nit is closed for
   WorkerHandle (the constructor declares the `__lwMb` slot); the worker's
   `__ctx` keeps the late defineProperty, since declaring it there changes
-  the MP trace (ctxKeys).
+  the MP trace (ctxKeys). (PR-1, 2026-12-13: a nak why 7 can arrive inside the
+  producer's constructor, from a transport that replays or answers at once.
+  `retire()` then runs before the nak listener's `off()` has been returned, so
+  it cannot call it. The constructor calls it after its own teardown, with
+  the throw dropped, and registers the id only if the lane is still live.
+  Tests "PR-1 A18" and "PR-1b A28".)
 
   D2's stride, fixed: roundUp128(x) = (x + 127) & ~127, elt 4 (i32) or
   8 (f64). With SLOTS = 0, stride = 384 + roundUp128(CAP * W * elt) + 128.
@@ -462,10 +505,13 @@ proposed; none is code yet.
 
   **B3a note (2026-10-21).** Checked against Worker.js at 082daed (B3a-1):
   - Before the verdict the producer posts each accepted push as
-    `lw:mb:rec {id, v}` (v a fresh typed array of W elements). The credit
+    `lw:mb:rec {id, v}` (v a fresh typed array of W elements; PR-1,
+    2026-12-13: `{id, gen, v}`). The credit
     window is CAP; it opens on the consumer's first message for the id
     (hello, ack or nak), and is decremented only after `post()` returned, so
-    a throwing post() accepts nothing.
+    a throwing post() accepts nothing. (PR-1, 2026-12-13: a hello opens the
+    window of generation 1 only; a later producer opens on the ack or nak
+    that carries its own gen.)
   - The verdict is `lw:mb:ack {id, gen, delivered, attached}` (B3a-3; was
     credit; see the B3a-3 bullet below) or
     `lw:mb:nak {id, gen, why}`. On an attached ack the producer stores its
@@ -497,7 +543,11 @@ proposed; none is code yet.
     still sends `{credit}` has no `delivered` and is ignored (FULL, fail
     closed). A sealed consumer (`terminate()` on main, B3b-1, 2026-12-13) posts
     no ack at all, so the rename has no sealed case. The attaching
-    ack carries `delivered: fbHead` and does not write `acked`. Gated by G1
+    ack carries `delivered: fbHead` and does not write `acked` (PR-1,
+    2026-12-13: `serve()` sets `acked` to a value that differs from `fbHead`
+    before it posts the answer, and puts the old value back when the post()
+    returns. A throwing post() therefore leaves it behind, and the next
+    drain() posts an ack for the generation, also with an empty ring). Gated by G1
     and G2 (queued pair, re-post), G4a (out-of-range attaching ack does not
     attach), G4b (an ignored ack still opens the window), G5 (accept range),
     G6 (the 2^31 wrap, counters seeded by source splice). Mutant controls in
@@ -568,6 +618,133 @@ proposed; none is code yet.
       alone (a seeded fuzz run in review showed it too, and is not in the
       suite).
       The torture tier is unchanged. No timing claim is made.
+  - **PR-1 note (2026-12-13).** Checked against the approved build (code
+    tokens equal to the Worker.js that lands). `npm test` goes 172 -> 255
+    (83 new), 255 of 255 pass; 74 of the 215 tests in `test/mailbox.test.js`
+    fail on the b3b1 build (626e4413). The new tests are the "PR-1 ..." and
+    "PR-1b ..." titles, each with the control named after it. Run on node
+    v26.8.2, one host, one run, host PRELIMINARY (correctness only, nothing
+    timed). Decisions: decisions/0002 Amendment PR-1.
+    - Gated, by title. "PR-1 A1": a replacement on a live consumer, all three
+      modes, lost 0, order kept, its window opens on its own answer; controls
+      genConst, adoptNow, noReset. "PR-1 A2": a stale gen-1 ack opens nothing;
+      control ackAnyGen.
+      "PR-1 A3": a producer that ended before its offer was read, with 2
+      fallback records left; control adoptNow. "PR-1 A4": a late hello does
+      not open generation 2; control helloOpens. "PR-1 A5": an offer inside
+      `onRecord` parks and the end of drain() answers it; control noFinally.
+      "PR-1 A6": the latest parked offer wins; control firstWins. "PR-1 A7":
+      producers replaced in turn, `mode` follows; control modeOnce. "PR-1 A8":
+      GEN is a positive Int32 equal to the SAB word (0, -1, undefined, 1.5,
+      "1", 2^31 -> nak 5); controls noPositive, genWord. "PR-1 A9": a dead
+      consumer answers with why 7; controls deadSilent, killNoAnswer,
+      nak7Ignored, regUnguarded. "PR-1 A10": a gap; control gapWaits.
+      "PR-1 A11": `terminate()` and `dispose()` with an offer parked post
+      nothing; control sealKeepsNx. "PR-1 A12": a lost answer is reposted, and
+      a consumer remounted under a generation-2 producer keeps its window;
+      controls noRepost, noRecGen. "PR-1 A13": 64 replacements per mode leave
+      nothing tracked, `hold.gen` 65; a pinned SAB keeps the tracker at 1 or
+      more. "PR-1 A14a", "A14b": a consumer remounted over undrained records
+      and under a generation-2 producer; controls serveUnknown, noRecGen.
+      "PR-1 A15", "A16", "A17": records that arrive inside the consumer's own
+      ack post() are not a gap, and an answer lost inside a nested post() is
+      repeated; controls gapAlways, hiddenAnswer, serveHides. "PR-1 A18",
+      "A19a" to "A19i": the constructor and teardown edges (a replayed why 7,
+      a constructor that threw after its offer, a why-7 post() that throws,
+      an idle drain() that posts nothing, a throwing off()). "PR-1 limit pin":
+      see the limits below.
+    - PR-1b, the two lost-message repairs. "PR-1b A20": a hello re-offer whose
+      post() threw is repeated by the next push, pushes 1 then 0 x11, lost 0;
+      control noOwed. "PR-1b A21" and "A27": a hello after the consumer ended
+      offers without the SAB at generation 2 or more: transfer 0 x12, auto 0
+      x12, shared 5 x12; generation 1 stays 0 x12 (pin); controls noNull,
+      nullLate. "PR-1b A22": the hello nulls only the offer, so an attaching
+      ack in flight still attaches (0,0,0,0,4,4); control dropNow (0,0,0,0,1,1).
+      "PR-1b A23": a re-offer that threw inside a re-offer that returned stays
+      owed; control owedAfter. "PR-1b A24": a generation-1 lane with its
+      window open repeats no offer; control owedVd (8 accepted, 0 delivered).
+      "PR-1b A25": a repeat that throws accepts nothing, the next posts once,
+      1000 more post nothing; control owedStays (1001 posts). "PR-1b A26": a
+      repeat answered inside its own post() accepts nothing; control
+      repeatFalls. "PR-1b A28", "A29": a throwing off() after a replayed why 7,
+      and a why-7 answer whose post() threw is given to the next copy of the
+      offer; controls offRethrow, sgEarly. "PR-1b retention": 64 cycles of A21
+      per mode leave nothing tracked; a pinned SAB keeps it at 1 or more.
+      Two gaps older than this unit are closed here too: "PR-1b off" (a
+      fallback push from a non-zero offset; control noOff) and "PR-1b short
+      SAB" (an offer of stride - 128 bytes gets why 1; control lenGreater).
+    - The fuzz does not kill three repair mutants: owedAfter, owedVd and
+      owedStays. Only the directed tests A23, A24 and A25 kill them.
+      dropNow is killed by the fuzz only crudely; A22 is its real killer.
+    - Why the old records go first. The new producer's counts start from 0
+      and the old SAB is retired. An offer served while a record of the old
+      producer is still in the ring, or in flight (a HEAD that differs from
+      TAIL, or `fbHead` from `fbTail`), would give the new producer a window
+      over those records. They would overflow the ring and kill the lane, or
+      be counted as the new producer's own. So the offer waits, and the last
+      record's drain() answers it (A1, A3; control adoptNow).
+    - Why a park re-checks at the end of drain(). An offer that arrives inside
+      `onRecord` cannot be served there: the record in flight is not
+      delivered yet, and a throwing `onRecord` leaves it to be delivered
+      again. The `finally` of drain() is the first point where the ring is
+      known to be empty or not (A5; control noFinally). It costs one compare
+      per drain() call and nothing per record.
+    - Why a lost answer is repeated. A replacement's window opens only on its
+      own answer, so an answer whose post() threw would leave it at FULL for
+      ever. `acked` is set behind `fbHead` before the post and put back after
+      it, so a throw leaves the mark and the next drain() posts an ack, also
+      with an empty ring. This also holds for an answer lost inside a nested
+      post() (A16, A17; controls hiddenAnswer, serveHides). After a lost
+      attaching ack a generation-1 lane now attaches through the next idle
+      drain(); on b3b1 it stayed on the fallback.
+    - What a gap does. If the SAB shows more fallback records delivered than
+      FBN, or the lane is sealed with fewer received, the lane fails closed
+      (B3b-1). New: with a newer producer's offer parked and the ring empty,
+      the missing records were lost on the way, because messages arrive in
+      order. The lane fails closed too, and the parked offer gets why 7 (A10;
+      control gapWaits). Records that came inside the consumer's own ack
+      post() are not a gap: the ring is not empty (A15; control gapAlways).
+    - Limits, each with the run that shows it (2026-12-13, node v26.8.2, one
+      host, one run per cell). They are accepted by the maintainer or left to
+      the next unit; none is called fixed.
+      - A consumer remounted a task later under a producer that already sent
+        (schedule E1: generation 1, no replacement, no throw; one consumer
+        ends, a new one is made a task later). CAP 4, "auto" and "shared":
+        pushes 0,0,0 with no consumer, then 0,0,0,0,0,1,1,1,1,1,1,1 once it
+        exists: 8 accepted, 1 delivered, then FULL with both ends attached.
+        Same output on b3b1. "transfer": 15 accepted, 12 delivered. A lane on
+        the fallback ("transfer", or "auto" after a nak) stops as well when
+        the first consumer had delivered CAP records or more: the new one
+        counts from 0, so its acks give no credit back. CAP 4: 4 more accepted
+        and delivered, then FULL for good; same on b3b1. All of this stays
+        until the next unit (B3b-2, the bye); LEDGER E2 (c) is the same family.
+        A seeded fuzz in review (not in the repo) shows it too: 3 of 20000
+        seeds are bad on the approved build, all three of this class and bad
+        on b3b1 too; 61 were bad before the two lost-message repairs.
+      - Two transport objects over one channel with the same id (ruled by the
+        maintainer: one transport object per channel, or other ids). The
+        second producer is generation 1 again; it can take an answer that was
+        meant for the first. CAP 4, "auto" and "shared", verdict in flight: 4
+        accepted, 0 delivered. Both producers live at once: 8 accepted, 0
+        delivered, for each of them; 2 x CAP is also the most one producer
+        lost in a seeded random search (review script, not in the repo). With
+        different ids: 0 lost. b3b1 has the same hole. A fuzz on two transports (20000 seeds, no throws): 3597 bad
+        seeds on b3b1, 1528 on the approved build.
+      - A dead consumer whose why-7 nak post() throws once: the replacement
+        stays FULL (pushes 111111) and none of its accepted records is lost.
+        Pinned by the test "PR-1 limit pin". B3b-2 must re-check it.
+      - Generation 2, the answer to the offer does not throw but the consumer
+        is gone: pushes 0,0,0,0 then 4 x8, 4 records accepted and never
+        delivered behind a visible RETIRED (LEDGER E2; run with a review
+        script that is not in the repo). The generation-1 rows are identical to b3b1.
+      - After the lost-offer repair "auto" stays on the fallback for that
+        producer's life, and "shared" ends REJECTED until a new producer.
+      - F5, still open (LEDGER): when the producer's own `rec` post() delivers
+        messages and the consumer drains inside it, the ack for the record in
+        flight can arrive before `slow()` has spent its credit. With such a
+        transport in the fuzz 96 of 20000 seeds are bad on the approved build;
+        with the credit counted before the post and undone on a throw, 3 (the
+        remount limit above). `slow()` is not changed here.
 
 Deltas to decisions/0002 M-03 (explicit, not silent):
 
@@ -591,7 +768,10 @@ Maintainer rulings (2026-10-18):
   carries the fallback count so far (fbHead: the fallback records
   delivered before the offer was handled -- e.g. 2 in A7m, 1 after an
   onRecord throw); later acks carry the cumulative count, which the producer takes as a credit
-  delta (M-08). Amends decisions/0002:209-211 (M-08, one
+  delta (M-08). (PR-1, 2026-12-13: there is one verdict per generation. A
+  replacement producer is adopted only after the records of the one before it
+  are delivered; the counts then restart from 0, so its first ack carries
+  `delivered` 0.) Amends decisions/0002:209-211 (M-08, one
   credit ack per drain) and decisions/0002:392-395 (A4, ack as verdict).
 - **FBN FIFO rule: DECIDED (accepted).** The producer stores its
   fallback-record count in FBN (word 33) before its first SAB TAIL store.
