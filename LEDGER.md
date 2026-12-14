@@ -12,7 +12,8 @@ A18, B7, B8, C10, D11, E6, E7 and F9 come from wave 3c, three commits of 2026-12
 subject: W3C-1 "fix: frameChannel readInto() could return a torn frame on ARM", W3C-2 "fix: mailbox
 fallback -- no record lost when post() delivers inside", W3C-3 "test: track M -- torture tier MO, the
 thread-order checker".
-The `bye` half of B3b, B5 (slab, waitAsync) and M5 (MPMC) are designs, not code.
+A19, A20, B9, D12, E8 and F10 to F15 come from wave 3d (B3b-2, 9ce3052) and the first hosted CI runs.
+B5 (slab, waitAsync) and M5 (MPMC) are designs, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -272,6 +273,9 @@ main 77.3 / 43.2 ms and 178 / 221 timer runs, against 1.4 / 1.1 ms and 999 timer
 the current TAIL that notifies itself.
 **Verdict.** REFUSED: it blocks the thread the library exists to keep free.
 **Source.** `.handoff/research/b5/raw/w1-run2.txt`, `raw/w1.txt`.
+**Update, wave 3d.** Where a self-notify wakes in the same task (Firefox, by its design comment; not run)
+the refused loop would come back. Ruled Q-W11: such a wake gets a task of its own (A20 is how not to).
+Safari 27.2 wakes in a later task, 20 of 20 on the page and 20 of 20 in a worker (2026-12-14, `page.html`).
 **Reopen only if:** the loop has a bound per turn and the same probe shows every timer run.
 
 ### A15. Wait: stop watching as soon as STATE reads 1
@@ -300,11 +304,12 @@ nobody, then FULL for ever (0,0,0,0,1,1), also after a second consumer exists. W
 SAB nulled the lane ends RETIRED (0,0,0,0,4,4). (2) Repeating the offer while there is no verdict
 yet, instead of while the window has never opened: a remounted consumer attaches with FBN 4 against
 0 delivered, 8 accepted, 0 delivered.
-**Verdict.** REFUSED. Null the offer's SAB only, and repeat only while the window has never opened.
+**Verdict.** REFUSED. Null the offer's SAB only, and repeat only while the window is closed: never opened,
+or closed again by a bye with nothing sent (B3b-2: CAP 4, 3 modes, gen 1 and 2, 0 lost).
 **Source.** `decisions/0002` Amendment PR-1; tests "PR-1b A22", "PR-1b A24" (mutants dropNow,
-owedVd); `.handoff/lanes-w3b/A/b1/sched-new.log`.
+owedVd); `.handoff/lanes-w3b/A/b1/sched-new.log`; `.handoff/lanes-w3d/D/rvw2/run.log`.
 **Reopen only if:** a mechanism strands no lane with an ack in flight and repeats nothing on a
-generation whose window has opened.
+generation that has tried to send a record.
 
 ### A17. Slab: the slot size in the header rounded up to 8 bytes
 
@@ -326,6 +331,27 @@ FULL, 34 lose records silently. With gen 0 = "not known": 0 and 0.
 **Verdict.** REFUSED. The bye says 0 when it does not know (plan.md C-50).
 **Source.** `.handoff/b3/bye/RESULT.md` 1, S8.
 **Reopen only if:** a consumer can learn the generation before its first offer or record.
+
+### A19. Failed start: "any error event", or an "up" message from the runtime
+
+**Tried.** Two tests for "this worker never started", so that a later call() can reject at once.
+**Evidence.** 2026-12-13, Chromium 156. An uncaught error in a live worker fires an error event too: the
+first rule condemned 26 live cells. The "up" message condemned none (0 reorderings in 17,640 starts),
+but no source guarantees that order, and it moves the MP golden.
+**Verdict.** REFUSED, both. Use the kind of the event: a plain Event named "error" with no `message`;
+0 of 210 live cells condemned. It misses a classic worker that does not parse: that one hangs as before.
+**Source.** `.handoff/lanes-w3d/E/r2/RESULT.md`.
+**Reopen only if:** an engine fires a plain Event at a live worker (Firefox and Safari not run).
+
+### A20. Wait: one kept MessageChannel, or setTimeout(0), for a deferred pass
+
+**Tried.** Two ways to give watch()'s next pass a task of its own (Q-W11).
+**Evidence.** 2026-12-13, host PRELIMINARY, the at-once wake emulated in Node, CAP 1024. The kept channel
+left 76 to 88 timer runs of 600 and kept the process alive; setTimeout held to 4 ms gave 0.22 M
+records/s against 43.
+**Verdict.** REFUSED. A new channel per deferral, closed on arrival.
+**Source.** `.handoff/b5/wake3d/RESULT.md`.
+**Reopen only if:** a source without both faults exists in every context.
 
 ---
 
@@ -460,6 +486,19 @@ one too high and the consumer waits for ever), and re-checking the credit withou
 `.handoff/lanes-w3c/A/plan-P2.md`, `p2/proof.log`, `evidence/t0-b.log` to `t0-e.log`.
 **Reopen only if:** a schedule without a throw after a send loses an accepted record.
 
+### B9. A consumer made a task later left the producer at FULL for good (was E3)
+
+**Found.** 2026-12-13. A consumer ended, its producer sent to nobody, and a new consumer with the id came
+a task later: it attached and waited for ever for records that were gone. 8 accepted, 1 delivered, FULL.
+**Evidence.** Tier MO on the fixed engine: e1T1 86,735 orders, fbT 386, 0 bad; on the engine
+before it 32 of 41,568 and all 90 were bad. 67 of the 71 new tests fail on 9f99d99d.
+**Verdict.** FIXED in 9ce3052 (B3b-2): a consumer that ends posts `lw:mb:bye {id, gen}`. A producer that
+attached or sent a record retires; one that did neither closes its window until the next hello. What
+the bye cannot do: E2, E8, F9.
+**Source.** `decisions/0002` Amendment B3b-2; tests "B3b-2 BY1" to "BY18"; `.handoff/b3/plan.md` AD18 to AD21;
+`.handoff/lanes-w3d/D/`.
+**Reopen only if:** either row ends at FULL with a microtask between dispose() and the new consumer.
+
 ---
 
 ## C. Gates given teeth
@@ -592,6 +631,8 @@ controls of that version, each row still printing "exhausted".
 walk's own word. FIXED before landing: MO first walks a small fixed text and compares with counts from
 a second enumerator (100, 736, 3,034 and 12,244 orders); all five faults fail there. Still a limit: a
 fault that shows only deep in an order or past 12,244 orders passes.
+**Again, 2026-12-13.** Three broken watch() walks of the B5b prototype passed every row and every control
+(`.handoff/b5/review3/out/b4.log`, `.handoff/b5/review4/out/b3.log`).
 **Source.** `.handoff/lanes-w3c/C/rvw-mo/`, `evidence/mo-checker-mutants.log`, `mo-fix-mutants.log`.
 **Reopen only if:** the fixed text or its constants are dropped, or taken from walk() itself.
 
@@ -684,7 +725,11 @@ fit the 15 clean failures. True cause unknown.
 **Update 2026-12-13.** Fixed by count in the B4 torture unit: three settles, in the lane and in its
 pinned control. 20 processes in parallel, builds interleaved: two settles failed 24 of 200, three
 0 of 200, which only says the rate is below about 1.5 percent.
-**Source.** `AV/VERDICTS.md` F-08; `AV/findings/batch2.out`, `flake2-*.txt`;
+**Again, 2026-12-13.** The count was fixed in one place only. Six tests in test/mailbox.test.js still settle
+twice, and "B3-L A4 retention" went red once on a hosted macOS runner (3 cores), 1 object left. Same script
+here, one at a time beside 12 busy processes: 6 of 200 kept 1 object after two settles, 0 of 200 after
+three; idle 0 of 200 after one. The object goes by itself: late collection, not a leak.
+**Source.** `AV/VERDICTS.md` F-08; `AV/findings/batch2.out`, `flake2-*.txt`; `.handoff/research/ci-red-2026-12-13/`;
 `.handoff/HISTORY.md` "M3 B2 burst" (the older, narrower claim: cycles 502-503, clean order 0 of
 25); `.handoff/lanes-w2/LANES.md` lane C.
 **Reopen only if:** a producer or consumer is ever among the survivors: that is a leak, not this.
@@ -751,6 +796,19 @@ controls shown failing; "inconclusive" is never counted as a pass.
 **Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`.
 **Reopen only if:** a lockfile is committed, or the gates get a stated rule for "inconclusive".
 
+### D12. A control the engine stops in time reads as a broken run
+
+**Trap.** C1-r puts two writers on one lane. The first hosted nightly runs went red on macOS: 9, then 6 of 100
+INVALID (exit 2); Linux 0. The correct build never fired: 0 of 100 in each of the 4 sets.
+**Evidence.** 2026-12-13, 9ce3052, M4 Pro, node v26.8.2, N = 100 per cell. Idle: 0 INVALID. Beside 12 busy
+processes: 2, beside 30: 1. All three are the mutant, both writers stopped with code 4 (RETIRED) after 359 to
+4,688 records, 0 missing, 0 dup. The hosted rows themselves were not read: the log gives no reason.
+**Verdict.** Not an engine fault: push() saw a TAIL it cannot trust and retired the lane before a record was
+lost. decisions/0003 had it "possible by reading, not seen so far". The mutant needs an outcome of its own for
+it, and an INVALID row must print its reason; on the correct build it stays red.
+**Source.** `.handoff/research/ci-red-2026-12-13/c1r-*.jsonl`, `run.log`.
+**Reopen only if:** the correct build retires, or an INVALID row has another reason.
+
 ---
 
 ## E. Known limits
@@ -768,7 +826,7 @@ covers only distances outside [0, CAP] at the moment of the re-read.
 **Source.** `decisions/0002` B3-L-Q3; `RA/rvw2/probe.log`, `probe2.log`, `probe3.log`.
 **Reopen only if:** a check sees it with no read of HEAD's line on the push OK path (A6).
 
-### E2. What a consumer's end can lose (ruled for B3b, not shipped)
+### E2. What a consumer's end can lose
 
 **Limit.** (a) Behind a fallback gap the SAB records are dropped; what was delivered is always a
 prefix. (b) Up to CAP records per path, so 2 x CAP around the switch, can be accepted and never
@@ -776,30 +834,20 @@ delivered. (c) A remount one microtask later, against a producer that already se
 lane. (d) A transport closed in the block that called dispose() loses the delayed bye.
 **The run.** Prototype builds, 2026-12-13, host QUIET. (a) 200 of 200 rounds now show `attached`
 false. (b) CAP 4: 8 records accepted around the end, then 4. (c) pushes [0,4], got [1]. (d) pushes
-[0,0,0,0,1,1]: the producer runs to FULL and stays there.
+[0,0,0,0,1,1]: the producer runs to FULL and stays there. The landed engine gives the same (9ce3052).
 **Verdict.** ACCEPTED by the maintainer (AD15 Q1, Q2, Q4) and to be documented. A real worker
 that calls dispose() and then self.close() loses no bye: 20 of 20 in each of 12 cells (Chromium 156,
 2026-12-13, prototype). Firefox and Safari not run.
 **Source.** plan.md C-42, C-54, C-55, AD15; `DP/RESULT.md`; `DP/rv.out`, `r2.out`, `final.out`.
-**Reopen only if:** the landed B3b code shows another loss, or the self.close() check loses more.
+(c) was first accepted on a wrong reason ("it ran to FULL before"): after one record the old engine carried
+on. Asked again with the right facts, the ruling stands (plan.md AD21).
+**Reopen only if:** the landed code shows another loss, or the self.close() check loses more.
 
 ### E3. A consumer made a task later under a producer that already sent
 
-**Limit.** A consumer ends and a new one with its id is made a task later. Records the producer sent
-to nobody in between are gone (E2), but FBN still counts them: the new consumer attaches, waits for
-them for ever and never reads the SAB. Both ends read `attached: true` and push() ends at FULL.
-**The run.** 2026-12-13, deterministic transport, CAP 4, no throw, "auto" and "shared": 8 accepted,
-1 delivered, then FULL, on 626e4413 and 81ce2778 alike. On the fallback, when the first consumer had
-delivered CAP records or more: CAP more arrive, then FULL for good with a live consumer. Not run over
-a real postMessage.
-**Verdict.** OPEN until B3b-2: the `bye` retires the producer when its consumer ends. Both schedules
-are its red gates (tier MO, rows e1T1 and fbT, fails when they start to pass).
-**Ruled, 2026-12-13.** The sched.mjs script has no microtask between dispose() and the new consumer, so
-"a task later" does not describe it. On the B3b-2 prototype it passes with one and stays at FULL
-without. Without one needs a transport that delivers inside one synchronous block: accepted as a limit,
-up to 2 x CAP records. The gate runs one microtask.
-**Source.** `.handoff/b3/bye/RESULT.md`; `.handoff/lanes-w3b/A/b1/sched.mjs` E1; `.handoff/lanes-w3b/A/rvw2/claims.mjs` C.
-**Reopen only if:** B3b-2 lands and either schedule, with its microtask, still ends at FULL.
+Moved to B9 (9ce3052, 2026-12-13). What stays, ruled 2026-12-13: with no microtask between dispose() and
+the new consumer the lane still ends at FULL. That needs a transport that delivers inside one
+synchronous block: accepted, up to 2 x CAP records.
 
 ### E4. A source that pushes while it is being copied (SAB)
 
@@ -851,9 +899,20 @@ receiver cannot deserialize it and gets `messageerror`, the sender is not told.
 `.handoff/research/loss-2026-12-13/RESULT.md`.
 **Reopen only if:** a shipped transport drops a message, or `messageerror` is seen for a record.
 
+### E8. Where the bye does not help: foreign code in post(), before the send
+
+**Limit.** (a) A malformed record delivered inside the consumer's own hello, nak or ack post() kills the
+lane before that message is sent. (b) The next consumer is made inside the delayed bye's own post().
+(c) A bye whose post() throws is not repeated. (d) Anyone who knows the id and gen can send a bye.
+**The run.** 2026-12-13, deterministic transport, CAP 4. (a) pushes 000011, then 1 for good, 4 lost.
+(b) FULL for good, 0 lost; the engine before 9ce3052 does not do this one. (c), (d): tests BY7, BY9.
+**Verdict.** ACCEPTED by the maintainer (AD18 Q3, AD19 Q2, AD20). A real postMessage runs no foreign code.
+**Source.** `decisions/0002` Amendment B3b-2; tests BY7, BY9, BY16, BY17; `.handoff/lanes-w3d/D/b1/out/`.
+**Reopen only if:** a shipped transport runs its listeners inside post().
+
 ---
 
-## F. Open findings (not fixed after wave 3c)
+## F. Open findings (not fixed after wave 3d)
 
 ### F1. The consumer accepts any GEN that matches its own message (F-02)
 
@@ -866,6 +925,7 @@ payload and the timer: pending 1, event loop held 2001 ms (2026-12-12; real Data
 Worker). post() and send() pin their payload the same way. The worker side was only read.
 **State.** OPEN: at ba40d8d `_pending.set` still runs before `postMessage` with no catch. Fix by
 cleaning up in catch / finally, NOT by posting first (A8). Show it on a real worker thread.
+Planned and run as a prototype in wave 3d (`.handoff/lanes-w3d/E/plan-P3.md`), not landed.
 **Source.** `AV/VERDICTS.md` F-03; `AV/findings/batch.out`, `batch2.out`.
 **Reopen only if:** fixed without a synchronous-reply test.
 
@@ -927,5 +987,53 @@ RETIRED. "transfer": 0 lost, FULL for good. If that post() throws instead of sen
 after the send: 0 lost.
 **State.** OPEN. The cure is on the consumer's side: compare a record's gen with the one it serves. It
 needs a transport whose post() runs foreign code before it sends; a real postMessage does not.
+**After 9ce3052.** Not cured by the bye. "transfer" still ends at FULL, 0 lost; "auto" loses 1 record, not 4.
 **Source.** `.handoff/lanes-w3c/A/evidence/t0-b.log` "itemE", `p2/proof.log`.
 **Reopen only if:** fixed without a gate for this schedule in both modes.
+
+### F10. A reply that cannot be cloned hangs its call()
+
+**Found.** 2026-12-13, real thread, 9f99d99d: a returned, replied or resolved function, and a bad transfer
+list on a reply. All four leave the caller waiting.
+**State.** OPEN, ruled into part 3 of the fix unit (P3-2).
+**Source.** `.handoff/lanes-w3d/E/rvp3/REPORT.md`.
+**Reopen only if:** fixed without a real-thread test.
+
+### F11. _onErr rejects the new worker's calls
+
+**Found.** 2026-12-13. An onError that does terminate(), spawn() and call() sees that new call rejected with
+the old worker's error; an onError that throws leaves the old calls pending.
+**State.** OPEN, ruled into part 3 of the fix unit (P3-6).
+**Source.** `.handoff/lanes-w3d/E/rvp3/REPORT.md`.
+**Reopen only if:** fixed without both cases gated.
+
+### F12. A transfer list whose iterator calls post()
+
+**Found.** 2026-12-13. The iterator runs before the clone and swaps the shared envelope: the outer payload is
+lost, and a call() hangs.
+**State.** OPEN, not planned: it takes a transfer list with user code in its iterator.
+**Source.** `.handoff/lanes-w3d/E/rvp3/REPORT.md`.
+**Reopen only if:** fixed with an envelope per post(): that allocates on a hot path.
+
+### F13. `w.onmessageerror =` on a Worker does nothing in Chromium
+
+**Found.** 2026-12-13, Chromium 156: a dispatched messageerror reaches addEventListener only. So the sender
+of a message that cannot be read back is told by nobody (E7).
+**State.** OPEN. A real messageerror could not be made.
+**Source.** `.handoff/lanes-w3d/E/r2/RESULT.md`, Adjacent 2.
+**Reopen only if:** closed without a real messageerror.
+
+### F14. frameChannel dispose() calls off() before it clears its fields
+
+**Found.** By reading, 2026-12-13, both ends (law 8).
+**State.** OPEN. The consumer's is in part 3 of the fix unit (P3-7); the producer's is not planned.
+**Source.** `.handoff/lanes-w3d/E/plan-P3.md` P3-7.
+**Reopen only if:** fixed without a throwing off().
+
+### F15. A constructor that fails after it answered an offer sends no bye
+
+**Found.** 2026-12-13, review R1a of B3b-2. on("lw:mb:sab") replays the offer, then on("lw:mb:rec") throws: no
+bye. CAP 4, "transfer": 4 lost, then FULL; the same on the engine before it.
+**State.** OPEN, recorded and not ruled (AD20). It needs a transport that replays old messages.
+**Source.** `.handoff/lanes-w3d/D/rvw1/a/legs.log` O1.
+**Reopen only if:** fixed without that leg as a gate.
