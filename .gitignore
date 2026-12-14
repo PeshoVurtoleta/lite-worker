@@ -2,3 +2,4 @@
 /package-lock.json
 /.handoff/
 /bench/lite-baseline/
+/audit/
