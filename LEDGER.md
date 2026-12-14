@@ -13,6 +13,8 @@ subject: W3C-1 "fix: frameChannel readInto() could return a torn frame on ARM", 
 fallback -- no record lost when post() delivers inside", W3C-3 "test: track M -- torture tier MO, the
 thread-order checker".
 A19, A20, B9, D12, E8 and F10 to F15 come from wave 3d (B3b-2, 9ce3052) and the first hosted CI runs.
+A21, B10 to B12, D13 to D15, E9 and F16 come from wave 3e, two commits of 2026-12-14: 41ea17a (the handle
+and the runtime) and W3E-G "test: the two hosted reds, and lite-gc-profiler 1.16.0".
 B5 (slab, waitAsync) and M5 (MPMC) are designs, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -275,7 +277,8 @@ the current TAIL that notifies itself.
 **Source.** `.handoff/research/b5/raw/w1-run2.txt`, `raw/w1.txt`.
 **Update, wave 3d.** Where a self-notify wakes in the same task (Firefox, by its design comment; not run)
 the refused loop would come back. Ruled Q-W11: such a wake gets a task of its own (A20 is how not to).
-Safari 27.2 wakes in a later task, 20 of 20 on the page and 20 of 20 in a worker (2026-12-14, `page.html`).
+Safari 27.2 and Chrome 158 wake in a later task, 20 of 20 on the page and 20 of 20 in a worker (2026-12-14,
+`.handoff/research/browsers-2026-12-14/`).
 **Reopen only if:** the loop has a bound per turn and the same probe shows every timer run.
 
 ### A15. Wait: stop watching as soon as STATE reads 1
@@ -352,6 +355,18 @@ records/s against 43.
 **Verdict.** REFUSED. A new channel per deferral, closed on arrival.
 **Source.** `.handoff/b5/wake3d/RESULT.md`.
 **Reopen only if:** a source without both faults exists in every context.
+
+### A21. Wait: watch() inside a running pass that schedules nothing, or that restores the free retry
+
+**Tried.** Two plan texts for a consumer whose onRecord or post() calls watch() while a pass runs.
+**Evidence.** 2026-12-14, prototypes, Node v26.8.2; no engine code existed. (1) "schedules nothing": unwatch(),
+then a record inside the ack's post(), then watch(): 1 of 3 delivered, watching true, ARMED 0, until a drain()
+by hand. (2) "restores the free retry": a post() that calls watch() and throws every time used 1,000 of 1,000
+attempts in one turn.
+**Verdict.** REFUSED, both. An event's own schedule tests `watching || inPass`, and watch() inside a pass gives
+no new retry (ruled Q-W13): 2 attempts. Review 4's fuzz missed (1): it ran no operation inside the ack's post().
+**Source.** `.handoff/b5/port3e/rb/RESULT.md`; `.handoff/b5/RULINGS-w3e.md`.
+**Reopen only if:** watch() changes outside a pass.
 
 ---
 
@@ -498,6 +513,42 @@ the bye cannot do: E2, E8, F9.
 **Source.** `decisions/0002` Amendment B3b-2; tests "B3b-2 BY1" to "BY18"; `.handoff/b3/plan.md` AD18 to AD21;
 `.handoff/lanes-w3d/D/`.
 **Reopen only if:** either row ends at FULL with a microtask between dispose() and the new consumer.
+
+### B10. call() left its entry, its timer and its payload when postMessage threw (was F2)
+
+**Found.** 2026-12-12 (F2). A payload that cannot be cloned rejected the call and kept all three.
+**Evidence.** 2026-12-14, 4,096 failing calls with a 60 s timeout, 3 runs. Before: 4,096 pending, 4,096 live
+payloads, 4,096 timers; after: 0, 0, 0. Deleting the entry without the timer still leaves 4,096 payloads.
+On a real thread the process now ends by itself. 22 of the 33 new tests fail on the old engine.
+**Verdict.** FIXED in 41ea17a: try / catch / finally in call(), try / finally in post(), send() and the worker's
+post, send, reply and error reply. The entry is still registered before the post (A8). post(), send() and
+ctx.send() stay at 0 scavenges over 4,000,000 calls each; the time cost of the finally was not measured.
+**Source.** `.handoff/lanes-w3d/E/plan-P3.md` P3-1; tests A1 to A5, A12, A13; `.handoff/lanes-w3e/F/b3/logs/`.
+**Reopen only if:** a synchronous reply (test A3) stops resolving.
+
+### B11. A reply that could not be cloned hung its call() (was F10)
+
+**Found.** 2026-12-13 (F10).
+**Evidence.** 2026-12-14, real thread. Returned, replied and resolved functions and a bad transfer list: each call
+rejects with DataCloneError and the thread lives. Before: three timed out, the resolved one ended the thread.
+**Verdict.** FIXED in 41ea17a: reply() sends an error reply and no longer throws into the handler. A post() handler
+that rejects sends one "error" message to main, and the rejection is thrown again: an unhandledrejection in
+the worker, also for a promise the handler had already caught. That ends a Node worker thread with default
+flags. Ruled: keep it, and document it. Left over: a rejection whose name or message cannot be cloned
+still hangs its call.
+**Source.** tests A9, A9b, A9c; `.handoff/lanes-w3e/F/rvw1/logs/real.log`, `attack1.log`;
+`.handoff/lanes-w3e/F/RULINGS-F.md`.
+**Reopen only if:** another reply path leaves its call waiting.
+
+### B12. _onErr rejected the new worker's calls (was F11)
+
+**Found.** 2026-12-13 (F11).
+**Evidence.** 2026-12-14. onError with terminate(), spawn(), call(): the new call was rejected with the old error,
+now it is answered. A listener or an onError that throws left the old calls pending, now 0.
+**Verdict.** FIXED in 41ea17a: the rejection loop is in a finally and runs only while the failed worker is the
+current one (law 8).
+**Source.** tests A10a to A10d; `.handoff/lanes-w3e/F/rvw1/logs/attack1.log`.
+**Reopen only if:** a handler that swaps the worker leaves old calls pending.
 
 ---
 
@@ -729,7 +780,12 @@ pinned control. 20 processes in parallel, builds interleaved: two settles failed
 twice, and "B3-L A4 retention" went red once on a hosted macOS runner (3 cores), 1 object left. Same script
 here, one at a time beside 12 busy processes: 6 of 200 kept 1 object after two settles, 0 of 200 after
 three; idle 0 of 200 after one. The object goes by itself: late collection, not a leak.
+**Closed again, 2026-12-14 (W3E-G).** One shared count of three, `settleAll()` in test/torture/harness.mjs, for the
+six tests, M4, MP part (e) and frame-tear A4. Old and new text interleaved beside 12 busy processes: 39 of 200
+runs failed with two settles, 0 of 200 with three. The survivors looked at (PR-1b, 4 runs) were the
+test's transports and messages. T7 keeps two settles: it untracks by hand.
 **Source.** `AV/VERDICTS.md` F-08; `AV/findings/batch2.out`, `flake2-*.txt`; `.handoff/research/ci-red-2026-12-13/`;
+`.handoff/lanes-w3e/G/evidence/1a/`;
 `.handoff/HISTORY.md` "M3 B2 burst" (the older, narrower claim: cycles 502-503, clean order 0 of
 25); `.handoff/lanes-w2/LANES.md` lane C.
 **Reopen only if:** a producer or consumer is ever among the survivors: that is a leak, not this.
@@ -769,6 +825,7 @@ allocates only when it grows. One reading of 100,000 ops caught it 20 of 20, wit
 150 loaded runs.
 **Verdict.** Make the window longer; do not vote over short ones. The control must grow the way real
 leaks do: a Set, not only a linked list. A leak under 8 B/op on average still passes.
+**Update, 2026-12-14.** The second reading of D11's rule is not a vote: it follows only a window that gave no number.
 **Source.** `.handoff/lanes-w3b/C/evidence/m9-residue.log`, `m9-min-of-3-rejected.log`,
 `m9-fix1-mutants.log`; `.handoff/lanes-w3b/C/rvw-m9/b1.log` to `b3.log`.
 **Reopen only if:** a Set entry per op passes, or a clean run reads over 8 B/op.
@@ -793,8 +850,16 @@ and with 100,000-op windows 1 of 5 (M9, bytesPerOp null). 1.16.0 gives no number
 the heap shrank.
 **Verdict.** Dev tools are pinned exactly in package.json. Moving to 1.16.0 is its own unit, with the
 controls shown failing; "inconclusive" is never counted as a pass.
-**Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`.
-**Reopen only if:** a lockfile is committed, or the gates get a stated rule for "inconclusive".
+**Moved to 1.16.0, 2026-12-14 (W3E-G),** with one rule, `retention()` in test/torture/harness.mjs: read again only after
+a window that ended below its start, at most 2 more times, never after a pass or a fail; still no number is a
+fail. One host, PRELIMINARY: 20 of 20 full torture runs green, 7 readings repeated, none twice; the old gates
+on 1.16.0 were red in 2 of 5.
+**What it cannot see.** A shrink that leaves the reading at 0 or more is subtracted. With 295 KB freed inside the
+window (the largest seen) a planted leak of 10 B/op passed 5 of 5, one of 11.5 failed 5 of 5.
+**A false red** can come from three shrunk windows in a row: never in 75 natural repeats, but 2 of 5 clean T6
+cases did it after a forced first shrink. A red with n=3 in T6 or M9: look here first.
+**Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`; `.handoff/lanes-w3e/G/evidence/2/`, `evidence/rvw2/`.
+**Reopen only if:** a lockfile is committed, or the rule needs a fourth reading.
 
 ### D12. A control the engine stops in time reads as a broken run
 
@@ -806,8 +871,39 @@ processes: 2, beside 30: 1. All three are the mutant, both writers stopped with 
 **Verdict.** Not an engine fault: push() saw a TAIL it cannot trust and retired the lane before a record was
 lost. decisions/0003 had it "possible by reading, not seen so far". The mutant needs an outcome of its own for
 it, and an INVALID row must print its reason; on the correct build it stays red.
+**Fixed, 2026-12-14 (W3E-G).** The outcome "retired": C1-r mutant only, a writer stopped by code 4, nothing lost, doubled
+or torn. Exit 0, not a fire, blocks DETERMINISTIC. Shown with a forced retirement (N = 100: fired 99, retired
+1, exit 0; on the correct build exit 2). Not shown: one that came by itself, and a hosted run.
 **Source.** `.handoff/research/ci-red-2026-12-13/c1r-*.jsonl`, `run.log`.
 **Reopen only if:** the correct build retires, or an INVALID row has another reason.
+
+### D13. A suspended async frame keeps the last loop variable alive on Node 22
+
+**Trap.** A retention gate that awaits in a loop read 1 object alive: the last payload.
+**Evidence.** 2026-12-14, 4 of 4 runs on Node v22.23.5, Linux arm64; Node 24 and 26 read 0. A loop that never
+calls the engine gives the same 1.
+**Verdict.** A harness trap, not a leak. Build the payload in a function of its own and await that. Never raise the
+limit to 1: that hides a real one.
+**Source.** `.handoff/lanes-w3e/F/rvw1/` probe13, `probe22*`; test A13.
+**Reopen only if:** the payload has its own function and one still stays alive.
+
+### D14. A WeakRef probe that keeps its own target alive
+
+**Trap.** To name the survivors, a probe read deref() after each settle. Every object was alive in every run.
+**Evidence.** 2026-12-14, 300 of 300 runs: 1,792 of 1,792 alive after six settles, where the test itself reads 0.
+`new WeakRef(o)` and `deref()` keep the target until the current job ends, and settle() calls gc() inside that job.
+**Verdict.** The runs are void. Count with a FinalizationRegistry, or leave a macrotask before the next gc().
+**Source.** `.handoff/lanes-w3e/G/evidence/1a/tags/`.
+**Reopen only if:** never; it is language semantics (KeepDuringJob).
+
+### D15. Tracking an object the engine does not hold
+
+**Trap.** tracker.size() on the consumer object read 0 with 256 lanes asleep.
+**Evidence.** 2026-12-14, B5b prototype: tracking each lane's onRecord function read 256 for the control that keeps
+them, and 0 for the four clean ends.
+**Verdict.** Track what the engine holds. A control that keeps the lanes must read their number.
+**Source.** `.handoff/b5/port3e/rb/out/a12b.txt`, `ret.txt`, `ret2.txt`.
+**Reopen only if:** a new retention gate has no such control.
 
 ---
 
@@ -855,8 +951,12 @@ synchronous block: accepted, up to 2 x CAP records.
 0 and only the outer record arrives. A typed array cannot do this. The fallback case is F8.
 **The run.** 2026-12-13, one run, shared mode, CAP 4, push() with the tokens of the PR-1 base:
 inner 0, outer 0, the inner record never arrives.
-**Verdict.** ACCEPTED by the maintainer (Q-R7). The docs say the source must be a typed array.
-**Source.** `.handoff/b5/review1/out-c.txt`; `.handoff/b5/RULINGS-w3b.md`.
+**Update, 2026-12-14, 1aa1f9f3, words 3.** Larger than that run showed. A push inside the read of word 1 or 2: the one
+record that arrives is a mix of both. If the consumer drains during the copy, the outer record is lost with
+every code 0. With two nested pushes and that drain HEAD passes TAIL and the lane fails closed (code 4).
+**Verdict.** ACCEPTED by the maintainer (Q-R7, Q-R7a). The docs say the source must be a typed array.
+**Source.** `.handoff/b5/review1/out-c.txt`; `.handoff/b5/port3e/ra/out-torn.txt`, `out-torn2.txt`;
+`.handoff/b5/RULINGS-w3b.md`, `RULINGS-w3e.md`.
 **Reopen only if:** a repair adds no work to push()'s hot body.
 
 ### E5. Two transport objects over one channel, with one lane id
@@ -910,9 +1010,19 @@ lane before that message is sent. (b) The next consumer is made inside the delay
 **Source.** `decisions/0002` Amendment B3b-2; tests BY7, BY9, BY16, BY17; `.handoff/lanes-w3d/D/b1/out/`.
 **Reopen only if:** a shipped transport runs its listeners inside post().
 
+### E9. A failed start is recognised only by a plain error event
+
+**Limit.** A classic worker (the default) that does not parse sends an ErrorEvent in Chromium: later calls wait for
+their timeout. The same after self.close().
+**The run.** 2026-12-13, Chromium 156: a plain Event with no message condemned 0 of 210 live cells, "any error"
+would have condemned 26 (A19). Firefox and Safari not run.
+**Verdict.** ACCEPTED, landed in 41ea17a. The docs tell the caller to give the first call() a timeout.
+**Source.** `.handoff/lanes-w3d/E/r2/RESULT.md`.
+**Reopen only if:** an engine sends a plain Event for a live worker.
+
 ---
 
-## F. Open findings (not fixed after wave 3d)
+## F. Open findings (not fixed after wave 3e)
 
 ### F1. The consumer accepts any GEN that matches its own message (F-02)
 
@@ -920,14 +1030,7 @@ Moved to B6 (ae59ab5, 2026-12-13).
 
 ### F2. call() leaks its entry when postMessage throws (F-03)
 
-**Found.** A payload that cannot be cloned rejects the call but leaves the pending entry, the pinned
-payload and the timer: pending 1, event loop held 2001 ms (2026-12-12; real DataCloneError, mocked
-Worker). post() and send() pin their payload the same way. The worker side was only read.
-**State.** OPEN: at ba40d8d `_pending.set` still runs before `postMessage` with no catch. Fix by
-cleaning up in catch / finally, NOT by posting first (A8). Show it on a real worker thread.
-Planned and run as a prototype in wave 3d (`.handoff/lanes-w3d/E/plan-P3.md`), not landed.
-**Source.** `AV/VERDICTS.md` F-03; `AV/findings/batch.out`, `batch2.out`.
-**Reopen only if:** fixed without a synchronous-reply test.
+Moved to B10 (41ea17a, 2026-12-14).
 
 ### F3. The rest of the audit list
 
@@ -993,19 +1096,11 @@ needs a transport whose post() runs foreign code before it sends; a real postMes
 
 ### F10. A reply that cannot be cloned hangs its call()
 
-**Found.** 2026-12-13, real thread, 9f99d99d: a returned, replied or resolved function, and a bad transfer
-list on a reply. All four leave the caller waiting.
-**State.** OPEN, ruled into part 3 of the fix unit (P3-2).
-**Source.** `.handoff/lanes-w3d/E/rvp3/REPORT.md`.
-**Reopen only if:** fixed without a real-thread test.
+Moved to B11 (41ea17a, 2026-12-14).
 
 ### F11. _onErr rejects the new worker's calls
 
-**Found.** 2026-12-13. An onError that does terminate(), spawn() and call() sees that new call rejected with
-the old worker's error; an onError that throws leaves the old calls pending.
-**State.** OPEN, ruled into part 3 of the fix unit (P3-6).
-**Source.** `.handoff/lanes-w3d/E/rvp3/REPORT.md`.
-**Reopen only if:** fixed without both cases gated.
+Moved to B12 (41ea17a, 2026-12-14).
 
 ### F12. A transfer list whose iterator calls post()
 
@@ -1026,7 +1121,7 @@ of a message that cannot be read back is told by nobody (E7).
 ### F14. frameChannel dispose() calls off() before it clears its fields
 
 **Found.** By reading, 2026-12-13, both ends (law 8).
-**State.** OPEN. The consumer's is in part 3 of the fix unit (P3-7); the producer's is not planned.
+**State.** The consumer's half is FIXED in 41ea17a (P3-7, tests A11a to A11d). The producer's is OPEN, not planned.
 **Source.** `.handoff/lanes-w3d/E/plan-P3.md` P3-7.
 **Reopen only if:** fixed without a throwing off().
 
@@ -1037,3 +1132,12 @@ bye. CAP 4, "transfer": 4 lost, then FULL; the same on the engine before it.
 **State.** OPEN, recorded and not ruled (AD20). It needs a transport that replays old messages.
 **Source.** `.handoff/lanes-w3d/D/rvw1/a/legs.log` O1.
 **Reopen only if:** fixed without that leg as a gate.
+
+### F16. A Promise subclass that ignores or counts its executor
+
+**Found.** Review of 41ea17a, 2026-12-14. For a returned subclass the native then() builds a second instance: its
+executor runs twice, and a constructor that ignores its executor makes a resolved promise report an error.
+**State.** OPEN, not planned. `r.constructor === Promise` should stop it (not run), but then a plain subclass that
+rejects is not reported.
+**Source.** `.handoff/lanes-w3e/F/rvw1/logs/attack1.log`, "countingSubclassOk" and "naiveDeferredOk".
+**Reopen only if:** fixed without both cases gated.
