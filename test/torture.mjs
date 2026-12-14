@@ -32,7 +32,7 @@
 
 import { Worker as NodeWorker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
-import { measureOps, checkOps } from "@zakkster/lite-gc-profiler";
+import { measureOps, VERSION as PROFILER } from "@zakkster/lite-gc-profiler";
 import { defineWorker, frameChannel } from "../Worker.js";
 import {
   mockRegistry,
@@ -40,6 +40,7 @@ import {
   pair,
   xorshift32,
   settle,
+  retention,
   makeTracker,
   NOOP_CLEANUP,
   nodeThreadTransport,
@@ -67,12 +68,13 @@ const LEAK_CYCLES = 4096;
 // the two GCs reads as 26 B/op with nothing retained; over 100,000 it is 2.6.
 const T6_WINDOW = { ops: 100000, warmup: 2000, stabilize: true };
 const T6_LIMITS = { maxBytesPerOp: 8, maxMajorsPerKOp: 0 };
+const perOp = (b) => (b === null ? "n/a" : b.toFixed(2));   // null: no reading, which is not 0
 
 // Gate metrics collected by T6/T7 for the summary line.
 const metrics = {
   leakSize: 0, findings: 0, warnings: 0,
   gcMajor: 0, gcMinor: 0, gcMaxMs: 0,
-  bytesPerOp: 0,
+  bytesPerOp: null,                            // until T6 has passed
 };
 
 // Shared gate predicates -- used by the real tiers AND by the T9 controls, so
@@ -88,6 +90,8 @@ const poolConservedOk = (free, held, count) => free + held === count;
 // hop, none lost, duplicated, or miscounted. Used by the T4 tier AND the T9
 // stubbed-telemetry control.
 const receivedOk = (received, delivered, sent) => received === delivered && delivered === sent;
+// A leak that T6's gate must catch: only "fail" is caught. "inconclusive" is not a failing control.
+const caught = (rep) => rep.verdict === "fail";
 
 function fail(msg, op) {
   const e = new Error(msg);
@@ -462,12 +466,11 @@ async function t3() {
     if (!cons.shared) { await worker.terminate(); throw fail("T3 T6-real shared: consumer never negotiated shared mode over the real thread"); }
     const dst = new Float32Array(lanes);
     const roundTrip = () => { cons.read(); cons.readInto(dst); };
-    const res = measureOps(roundTrip, T6_WINDOW);
-    const rep = checkOps(res, T6_LIMITS);
+    const { m, rep, n } = retention(roundTrip, T6_WINDOW, T6_LIMITS);
     cons.dispose();
     await worker.terminate();
-    log("    T3 T6-real(shared): " + (res.bytesPerOp === null ? "n/a" : res.bytesPerOp.toFixed(2)) + " B/op over a real thread, verdict=" + rep.verdict);
-    if (rep.verdict !== "pass") throw fail("T3 T6-real shared: retention gate " + rep.verdict + " over a real thread");
+    log("    T3 T6-real(shared): " + perOp(m.bytesPerOp) + " B/op over a real thread, verdict=" + rep.verdict + " n=" + n);
+    if (rep.verdict !== "pass") throw fail("T3 T6-real shared: retention gate " + rep.verdict + " over a real thread (n=" + n + ")");
   }
 
   // T6 over the real thread (transfer mode): a real ArrayBuffer transfer per
@@ -595,11 +598,10 @@ async function t6() {
     let v = 0;
     const fill = (f) => { f[0] = v; };
     const roundTrip = () => { v++; prod.produce(fill); cons.read(); };
-    const r = measureOps(roundTrip, T6_WINDOW);
-    const rep = checkOps(r, T6_LIMITS);
+    const { m: r, rep, n } = retention(roundTrip, T6_WINDOW, T6_LIMITS);
+    log("    T6 " + mode + ": " + perOp(r.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
     if (rep.verdict !== "pass") {
-      throw fail("T6 " + mode + ": retention gate " + rep.verdict +
-        " (bytesPerOp=" + (r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)) + ")");
+      throw fail("T6 " + mode + ": retention gate " + rep.verdict + " (bytesPerOp=" + perOp(r.bytesPerOp) + ", n=" + n + ")");
     }
     // Structural invariants no heap gate can see.
     if (prod.byteLength !== bytesBefore) throw fail("T6 " + mode + ": pool byteLength grew (" + prod.byteLength + " != " + bytesBefore + ")");
@@ -609,7 +611,7 @@ async function t6() {
   };
 
   const rt = run(false, "transfer");
-  metrics.bytesPerOp = rt.bytesPerOp === null ? 0 : rt.bytesPerOp;
+  metrics.bytesPerOp = rt.bytesPerOp;
   metrics.gcMajor = rt.summary.gc.major;
   metrics.gcMinor = rt.summary.gc.minor;
   metrics.gcMaxMs = rt.summary.gc.maxMs;
@@ -673,6 +675,42 @@ async function t7() {
 // control is not detected, the gate is decorative and the suite fails.
 // ---------------------------------------------------------------------------
 async function t9() {
+  // The read-again rule of retention(), on canned readings that the real checkOps judges: the verdict, the number of
+  // readings, the reading returned, and one reset before each. 1.15.0 has no "bracket_inverted": it cannot run the
+  // rows that start with a shrunk window, and says so.
+  {
+    const base = measureOps(() => {}, { ops: 1000 });
+    const R = {
+      pass: { ...base, bytesPerOp: 0, bracketInverted: false },
+      fail: { ...base, bytesPerOp: 12, bracketInverted: false },
+      shrunk: { ...base, bytesPerOp: null, bracketInverted: true },
+      none: { ...base, bytesPerOp: null, bracketInverted: false },   // no number, for another reason
+    };
+    const rows = [
+      [["shrunk", "pass"], "pass", 2],
+      [["shrunk", "fail"], "fail", 2],
+      [["fail", "pass"], "fail", 1],
+      [["pass", "fail"], "pass", 1],
+      [["shrunk", "shrunk", "shrunk", "pass"], "inconclusive", 3],
+      [["none", "pass"], "inconclusive", 1],
+    ];
+    const bad = [];
+    let ran = 0;
+    for (const [seq, verdict, count] of rows) {
+      if (PROFILER === "1.15.0" && seq[0] === "shrunk") continue;
+      let reads = 0, trace = "";
+      const { m, rep, n } = retention(null, null, T6_LIMITS, () => { trace += "r"; },
+        () => { trace += "m"; return R[seq[Math.min(reads++, seq.length - 1)]]; });
+      ran++;
+      const got = rep.verdict + " n=" + n + " " + trace + (m === R[seq[n - 1]] ? "" : " (not the judged reading)") +
+        (caught(rep) ? " caught" : "");
+      const want = verdict + " n=" + count + " " + "rm".repeat(count) + (verdict === "fail" ? " caught" : "");
+      if (got !== want) bad.push("[" + seq.join() + "] gave '" + got + "', not '" + want + "'");
+    }
+    log("    T9 read-again rule: " + ran + " of " + rows.length + " rows ran on lite-gc-profiler " + PROFILER + ", bad=" + bad.length);
+    if (bad.length !== 0) throw fail("T9: the read-again rule: " + bad.join("; "));
+  }
+
   // T6 control: a read path that RETAINS a fresh allocation each op must fail
   // the same maxBytesPerOp:8 gate under stabilize (retained, not transient).
   {
@@ -683,11 +721,11 @@ async function t9() {
     let v = 0;
     const fill = (f) => { f[0] = v; };
     const badRoundTrip = () => { v++; prod.produce(fill); cons.read(); sink.push(new Float32Array(16)); };
-    const r = measureOps(badRoundTrip, { ops: 2000, warmup: 500, stabilize: true });
-    const rep = checkOps(r, T6_LIMITS);
+    const { m, rep, n } = retention(badRoundTrip, { ops: 2000, warmup: 500, stabilize: true }, T6_LIMITS);
     sink.length = 0;
     prod.dispose(); cons.dispose();
-    if (rep.verdict === "pass") throw fail("T9: allocating-read control passed the T6 gate (decorative)");
+    log("    T9 T6 read control: " + perOp(m.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
+    if (!caught(rep)) throw fail("T9: the allocating-read control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
   }
 
   // T6 control, the small leak: one Set entry kept per op, on T6's own window. A
@@ -699,14 +737,37 @@ async function t9() {
     const kept = new Set();
     let v = 0;
     const fill = (f) => { f[0] = v; };
-    const r = measureOps(() => { v++; prod.produce(fill); cons.read(); kept.add(v); }, T6_WINDOW);
-    const rep = checkOps(r, T6_LIMITS);
-    const n = kept.size;
+    const { m, rep, n } = retention(() => { v++; prod.produce(fill); cons.read(); kept.add(v); }, T6_WINDOW, T6_LIMITS);
+    const entries = kept.size;
     kept.clear();
     prod.dispose(); cons.dispose();
-    log("    T9 T6 Set control: " + (r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)) + " B/op, " + n + " entries kept");
-    if (n < T6_WINDOW.ops) throw fail("T9: the Set control kept " + n + " entries, fewer than its ops");
-    if (rep.verdict !== "fail") throw fail("T9: the Set control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
+    log("    T9 T6 Set control: " + perOp(m.bytesPerOp) + " B/op, " + entries + " entries kept, verdict=" + rep.verdict + " n=" + n);
+    if (entries < n * T6_WINDOW.ops) throw fail("T9: the Set control kept " + entries + " entries, fewer than its ops");
+    if (!caught(rep)) throw fail("T9: the Set control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
+  }
+
+  // T6 control, near the limit: 3 boxed doubles kept per 4 ops, 12 B/op on Node, on T6's own window. The array is full
+  // size before the first reading and generic, so that only the doubles count.
+  {
+    const [pt, ct] = syncPair(false);
+    const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
+    const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
+    const perReading = (T6_WINDOW.warmup + T6_WINDOW.ops) * 3 / 4;
+    const held = new Array(3 * perReading).fill(null);   // 3 readings at most
+    let v = 0, boxes = 0;
+    const fill = (f) => { f[0] = v; };
+    const op = (i) => { v++; prod.produce(fill); cons.read(); if ((i & 3) !== 3) held[boxes++] = v + 0.5; };
+    const { m, rep, n } = retention(op, T6_WINDOW, T6_LIMITS);
+    const full = held.length;
+    held.length = 0;
+    prod.dispose(); cons.dispose();
+    log("    T9 T6 12 B/op control: " + perOp(m.bytesPerOp) + " B/op, " + boxes + " doubles kept, verdict=" + rep.verdict +
+      " n=" + n);
+    if (boxes !== n * perReading || full !== 3 * perReading) {
+      throw fail("T9: the 12 B/op control kept " + boxes + " doubles in " + full + " slots, not " + n * perReading +
+        " in " + 3 * perReading);
+    }
+    if (!caught(rep)) throw fail("T9: the 12 B/op control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
   }
 
   // T0 control: a channel that QUEUES instead of dropping breaks the bounded
@@ -1097,7 +1158,7 @@ log(
   " warnings=" + metrics.warnings +
   " | gc major=" + metrics.gcMajor + " minor=" + metrics.gcMinor +
   " maxMs=" + metrics.gcMaxMs.toFixed(2) +
-  " | alloc=" + metrics.bytesPerOp.toFixed(2) + " B/op"
+  " | alloc=" + perOp(metrics.bytesPerOp) + " B/op"
 );
 
 // Exit via the write callback so the "ok" byte is flushed to a pipe before the

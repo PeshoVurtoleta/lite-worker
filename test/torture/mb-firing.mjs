@@ -10,8 +10,14 @@
 // (through mailbox.mjs), so an edit there during the set reaches it.
 //
 // Each run is a fresh process, mutant i then correct i. stdout is JSON lines: `prov`,
-// one row per run, `summary`. Exit 0 = measured, 0 INVALID, whatever fired; 1 = self-check,
-// drift or runner error; 2 = at least one INVALID; 64 = usage or a refused id.
+// one row per run, `summary`. stderr: the self-check, one line per INVALID row with its reason,
+// and last the summary line nightly.yml reads. Exit 0 = measured, 0 INVALID, whatever fired or
+// retired; 1 = self-check, drift or runner error; 2 = at least one INVALID; 64 = usage or a
+// refused id.
+//
+// "retired" is a C1-r mutant run in which push() saw a TAIL it cannot trust and ended the lane
+// (code 4) before a record was lost. Not a fault and not a fire: the set is then REPORTED. The
+// same report on the correct build is INVALID.
 //
 // "0 fired" speaks only of this window on this host: how much the writers overlap is not
 // measured. selfCheck() runs first and proves that the fault and the detector both work.
@@ -220,8 +226,12 @@ function judge(id, got, want) {
     const sum = (a) => a.reduce((s, x) => s + x, 0);
     fired = !acc.every((a, w) => oracleOk(a, r.unique[w], r.dup[w]));
     signal = "missing " + (ops - sum(r.unique)) + " dup " + sum(r.dup) + " torn " + r.torn + " stop " + stop;
-    const full = r.far.every((x) => (x.code === 0 ? x.accepted === want.ops / 2 : x.code === 4 && x.accepted < want.ops / 2 && fired));
-    if (!full) return bad("op count " + acc.join("+") + ", " + signal);
+    const ended = r.far.every((x) => (x.code === 0 ? x.accepted === want.ops / 2 : x.code === 4 && x.accepted < want.ops / 2));
+    const early = r.far.some((x) => x.code === 4);
+    if (want.fault === true && ended && early && !fired && r.delivered === ops) {
+      return { state: "retired", fired: false, signal: "accepted " + acc.join("+") + ", " + signal, ops, ms: r.ms, kept: r.kept };
+    }
+    if (!ended || (early && !fired)) return bad("op count " + acc.join("+") + ", " + signal);
     if (!fired && r.delivered !== ops) return bad("delivered " + r.delivered + " of " + ops + ", " + signal);
   } else {
     fired = r.stale + r.torn > 0;
@@ -232,6 +242,13 @@ function judge(id, got, want) {
 }
 
 const count = (rows, build, state) => rows.filter((r) => r.build === build && r.state === state).length;
+const per = (rows, b) => ({ fired: count(rows, b, "fired"), retired: count(rows, b, "retired"), clean: count(rows, b, "clean"),
+  invalid: count(rows, b, "INVALID") });
+const invalidLine = (x) => "  INVALID " + x.build + " run " + x.run + " seed " + x.seed + ": " + x.signal;
+/** The last stderr line. nightly.yml greps ", correct fired 0/100, INVALID 0 -- ": keep those words together. */
+const lastLine = (id, m, c, N, text) => "mb-firing " + id + ": mutant fired " + m.fired + "/" + N + ", retired " + m.retired +
+  ", correct fired " + c.fired + "/" + N + ", INVALID " + (m.invalid + c.invalid) + " -- " + text;
+/** A retired row is not a fire: it blocks DETERMINISTIC. */
 function verdict(rows, N, ops) {
   if (N !== G4_RUNS || ops !== G4_OPS) return "TRIAL, no classification";
   return count(rows, "mutant", "fired") === N && count(rows, "correct", "clean") === N && rows.length === 2 * N
@@ -294,7 +311,7 @@ async function forced(id, v, seed) {
   const far = ws.map((x, w) => ({ tid: w + 1, sha, lane: x.lane.id, accepted: x.accepted, code: x.code, held: x.close() }));
   const held = lanes.reduce((s, l) => s + l.close(), 0);
   const line = JSON.stringify({ cap: false, ms: 0, kept: 0, held, drained, main: { tid: 0, sha }, far, ...S.tally() });
-  return judge(id, { code: 0, signal: null, lines: [line] }, { sha: v.sha, lanes: v.lanes, ops });
+  return judge(id, { code: 0, signal: null, lines: [line] }, { sha: v.sha, lanes: v.lanes, fault: v.fault, ops });
 }
 
 async function selfCheck(id, B, ops, seed) {
@@ -302,6 +319,8 @@ async function selfCheck(id, B, ops, seed) {
     if (j.state !== state || (signal !== undefined && j.signal !== signal)) {
       throw new Error("self-check " + what + ": " + j.state + " '" + j.signal + "', not " + state + (signal === undefined ? "" : " '" + signal + "'"));
     }
+    const f = state === "INVALID" ? null : state === "fired";
+    if (j.fired !== f) throw new Error("self-check " + what + ": " + state + " with fired " + j.fired + ", not " + f);
     log("  self-check " + what + ": " + j.state + " (" + j.signal + ")");
   };
   const c1 = id === "C1-r", { correct, mutant } = B;
@@ -314,12 +333,13 @@ async function selfCheck(id, B, ops, seed) {
   if (got1 !== want1) throw new Error("self-check C1-r sink: " + got1 + ", not " + want1);
   // Canned reports for the judge, whatever the control.
   const w = (tid, o) => ({ tid, sha: "s", lane: 0, accepted: 500, code: 0, held: 0, ...o });
-  const canned = (what, want, signal, { ctl = "C1-r", a, b, code = 0, n = 1, ...o }) => {
+  const canned = (what, want, signal, { ctl = "C1-r", fault = false, a, b, code = 0, n = 1, ...o }) => {
     const line = JSON.stringify({ cap: false, ms: 0, kept: 0, held: 0, drained: 1000, delivered: 1000, foreign: 0, torn: 0,
       unique: [500, 500], dup: [0, 0], main: { tid: 0, sha: "s" }, far: [w(1, a), w(2, b)], ...o });
-    must("canned " + what, judge(ctl, { code, signal: null, lines: Array(n).fill(line) }, { sha: "s", lanes: [0, 0], ops: 1000 }), want, signal);
+    const j = judge(ctl, { code, signal: null, lines: Array(n).fill(line) }, { sha: "s", lanes: [0, 0], fault, ops: 1000 });
+    must("canned " + what, j, want, signal);
   };
-  const four = { accepted: 400, code: 4 };
+  const four = { accepted: 400, code: 4 }, left = (n) => ({ drained: n, delivered: n });
   canned("clean", "clean", "missing 0 dup 0 torn 0 stop 0/0", {});
   canned("dup", "fired", "missing 0 dup 1 torn 0 stop 0/0", { dup: [1, 0], drained: 1001, delivered: 1001 });
   canned("torn, nothing lost", "INVALID", "delivered 1001 of 1000, missing 0 dup 0 torn 1 stop 0/0", { torn: 1, drained: 1001, delivered: 1001 });
@@ -329,12 +349,44 @@ async function selfCheck(id, B, ops, seed) {
   canned("wrong sha", "INVALID", "wrong sha", { b: { sha: "x" } });
   canned("short", "INVALID", "op count 400+500, missing 1 dup 0 torn 0 stop 0/0", { a: { accepted: 400 }, unique: [399, 500] });
   canned("short, stop 4", "fired", "missing 1 dup 0 torn 0 stop 4/0", { a: four, unique: [399, 500] });
-  canned("short, stop 4, nothing lost", "INVALID", "op count 400+500, missing 0 dup 0 torn 0 stop 4/0", { a: four, unique: [400, 500] });
+  // Nothing lost: "retired" on the fault variant only, and only when every count agrees.
+  const kept = { a: four, unique: [400, 500], ...left(900) };
+  const both = { a: four, b: { accepted: 0, code: 4 }, unique: [400, 0], ...left(400) };
+  canned("short, stop 4, nothing lost, fault variant", "retired", "accepted 400+500, missing 0 dup 0 torn 0 stop 4/0",
+    { fault: true, ...kept });
+  canned("both stop 4, nothing lost, fault variant", "retired", "accepted 400+0, missing 0 dup 0 torn 0 stop 4/4",
+    { fault: true, ...both });
+  canned("short, stop 4, nothing lost, correct variant", "INVALID", "op count 400+500, missing 0 dup 0 torn 0 stop 4/0", kept);
+  canned("both stop 4, nothing lost, correct variant", "INVALID", "op count 400+0, missing 0 dup 0 torn 0 stop 4/4", both);
+  canned("clean, fault variant", "clean", "missing 0 dup 0 torn 0 stop 0/0", { fault: true });
+  canned("short, stop 0, nothing lost, fault variant", "INVALID", "op count 400+500, missing 0 dup 0 torn 0 stop 0/0",
+    { fault: true, ...kept, a: { accepted: 400 } });
+  canned("stop 4 beside a short stop 0, fault variant", "INVALID", "op count 400+300, missing 0 dup 0 torn 0 stop 4/0",
+    { fault: true, a: four, b: { accepted: 300 }, unique: [400, 300], ...left(700) });
+  canned("stop 4, delivered one more, fault variant", "INVALID", "op count 400+500, missing 0 dup 0 torn 1 stop 4/0",
+    { fault: true, ...kept, torn: 1, ...left(901) });
+  canned("short, stop 3, nothing lost, fault variant", "INVALID", "op count 400+500, missing 0 dup 0 torn 0 stop 3/0",
+    { fault: true, ...kept, a: { accepted: 400, code: 3 } });
+  canned("stop 4 beside stop 3, fault variant", "INVALID", "op count 400+300, missing 0 dup 0 torn 0 stop 4/3",
+    { fault: true, a: four, b: { accepted: 300, code: 3 }, unique: [400, 300], ...left(700) });
+  canned("stop 4, one lost and one twice, fault variant", "fired", "missing 1 dup 1 torn 0 stop 4/0",
+    { fault: true, ...kept, unique: [399, 500], dup: [1, 0] });
   canned("C2-r short", "INVALID", "op count 900, delivered 1000, stop 4/0", { ctl: "C2-r", a: four, stale: 1, first: 0 });
   const set = (n, odd, twin = "clean") => Array.from({ length: 2 * n }, (_, i) => (i % 2 ? { build: "correct", state: i === 1 ? twin : "clean" } : { build: "mutant", state: i === 0 ? odd : "fired" }));
-  for (const [n, odd, want, twin, at = G4_OPS] of [[2, "fired", "TRIAL"], [G4_RUNS, "fired", "TRIAL", "clean", G4_OPS - 2], [G4_RUNS, "fired", "REPORTED", "fired"], [G4_RUNS, "fired", "REPORTED", "INVALID"], [G4_RUNS, "fired", "DETERMINISTIC"], [G4_RUNS, "clean", "REPORTED"], [G4_RUNS, "INVALID", "REPORTED"]]) {
+  for (const [n, odd, want, twin, at = G4_OPS] of [[2, "fired", "TRIAL"],
+    [G4_RUNS, "fired", "TRIAL", "clean", G4_OPS - 2], [G4_RUNS, "fired", "REPORTED", "fired"], [G4_RUNS, "fired", "REPORTED", "INVALID"],
+    [G4_RUNS, "fired", "DETERMINISTIC"], [G4_RUNS, "clean", "REPORTED"], [G4_RUNS, "INVALID", "REPORTED"],
+    [G4_RUNS, "retired", "REPORTED"]]) {
     const got = verdict(set(n, odd, twin), n, at);
     if (!got.startsWith(want)) throw new Error("self-check canned verdict N=" + n + " ops=" + at + " mutant " + odd + ", correct " + (twin ?? "clean") + ": '" + got + "', not " + want);
+  }
+  for (const [odd, twin, want] of [["retired", "clean", "mutant fired 99/100, retired 1, correct fired 0/100, INVALID 0"],
+    ["retired", "fired", "mutant fired 99/100, retired 1, correct fired 1/100, INVALID 0"],
+    ["INVALID", "INVALID", "mutant fired 99/100, retired 0, correct fired 0/100, INVALID 2"]]) {
+    const some = set(G4_RUNS, odd, twin);
+    const line = lastLine(id, per(some, "mutant"), per(some, "correct"), G4_RUNS, verdict(some, G4_RUNS, G4_OPS));
+    const wantLine = "mb-firing " + id + ": " + want + " -- REPORTED, the -s twin gates";
+    if (line !== wantLine) throw new Error("self-check canned summary: '" + line + "', not '" + wantLine + "'");
   }
 
   for (const [self, limit, why] of [["silent", KILL_MS, "0 report lines"], ["crash", KILL_MS, "exit 1"], ["hang", HANG_MS, "signal SIGKILL"]]) {
@@ -390,17 +442,18 @@ async function cli(argv) {
         const { state, fired, signal, ops: done, ms, kept } = await oneRun(id, B[build], ops, seed);
         rows.push({ run, build, state, fired, signal, ops: done, ms, seed, kept });
         emit(rows.at(-1));
+        if (state === "INVALID") log(invalidLine(rows.at(-1)));
       }
     }
   } finally {
     clean();
   }
-  const per = (b) => ({ fired: count(rows, b, "fired"), clean: count(rows, b, "clean"), invalid: count(rows, b, "INVALID") });
-  const mutant = per("mutant"), correct = per("correct"), text = verdict(rows, N, ops), invalid = mutant.invalid + correct.invalid;
+  const mutant = per(rows, "mutant"), correct = per(rows, "correct"), text = verdict(rows, N, ops);
+  const invalid = mutant.invalid + correct.invalid + correct.retired;   // judge() never retires the correct build
   const left = { dirs: existsSync(dir) ? 1 : 0 };
   emit({ type: "summary", control: id, N, ops, mutant, correct, verdict: text, left, end: hostNow() });
   if (fd !== null) closeSync(fd);
-  log("mb-firing " + id + ": mutant fired " + mutant.fired + "/" + N + ", correct fired " + correct.fired + "/" + N + ", INVALID " + invalid + " -- " + text);
+  log(lastLine(id, mutant, correct, N, text));
   return left.dirs !== 0 ? 1 : invalid > 0 ? 2 : 0;
 }
 

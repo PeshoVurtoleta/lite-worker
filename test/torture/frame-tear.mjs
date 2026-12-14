@@ -40,7 +40,7 @@ import { Worker as NodeWorker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { arch } from "node:process";
-import { nodeThreadTransport, syncPair, settle, makeTracker, NOOP_CLEANUP } from "./harness.mjs";
+import { nodeThreadTransport, syncPair, settleAll, makeTracker, NOOP_CLEANUP } from "./harness.mjs";
 import { splice, importText } from "./parity-trace.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -177,7 +177,7 @@ async function a4(liveText) {
   } finally {
     globalThis.SharedArrayBuffer = Real;
   }
-  await settle(); await settle(); await settle();
+  await settleAll();
   const seen = sizes.get(FENCE_BYTES) || 0;
   const alive = fences.filter((w) => w.deref() !== undefined).length;
   const size = tracker.size();

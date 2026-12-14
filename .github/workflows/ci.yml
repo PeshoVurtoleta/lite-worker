@@ -15,8 +15,9 @@
 # fetch-depth 0 and the shallow check: no test reads git history today (parity uses the committed
 # test/torture/frozen/Worker-1.4.0.js); kept so that a later history pin cannot meet a shallow clone.
 # No lockfile is committed (package-lock.json is gitignored): `npm install`, no npm cache; the resolved versions are
-# printed after install. package.json pins the three devDependencies: lite-gc-profiler 1.16.0 answers "inconclusive"
-# when the heap shrinks inside a measurement, and torture then fails (2026-12-13, 5 of 5 runs).
+# printed after install. package.json pins the three devDependencies exactly: a version range changes the gate (LEDGER
+# D11). lite-gc-profiler 1.16.0 gives no number when the heap ended a window below its start; torture then reads again, by the
+# rule in test/torture/harness.mjs (retention()), and fails if no reading gives one.
 
 name: ci
 

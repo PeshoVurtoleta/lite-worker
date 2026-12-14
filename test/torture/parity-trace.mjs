@@ -41,7 +41,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve as resolvePath } from "node:path";
-import { mockRegistry, syncPair, settle, makeTracker, NOOP_CLEANUP } from "./harness.mjs";
+import { mockRegistry, syncPair, settleAll, makeTracker, NOOP_CLEANUP } from "./harness.mjs";
 
 // harness.mjs shadows the global URL with a Blob-URL mock, so paths are built
 // with node:path and node:url only -- never `new URL(...)`.
@@ -601,8 +601,7 @@ export async function mpTier() {
     d = firstDiff(allowNew(await trace(live, tracker, stats), golden.trace), golden.trace, "trace");
     if (d) throw new Error("MP (e): retention cycle " + i + " != golden at " + showDiff(d));
   }
-  await settle();
-  await settle();
+  await settleAll();
   const alive = stats.refs.filter((r) => r.deref() !== undefined).length;
   const size = tracker.size();
   const findings = tracker.audit();

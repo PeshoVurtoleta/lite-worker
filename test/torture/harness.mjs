@@ -14,6 +14,7 @@ import {
   createOwnerCascadeOrphanKernel,
   createAsyncRetentionKernel,
 } from "@zakkster/lite-leak";
+import { measureOps, checkOps } from "@zakkster/lite-gc-profiler";
 
 // ---------------------------------------------------------------------------
 // Loopback Blob/URL/Worker mocks. Same shape as test/Worker.test.js so the
@@ -126,6 +127,30 @@ export function xorshift32(seed) {
 export function settle(ms) {
   globalThis.gc?.();
   return new Promise((r) => setTimeout(r, ms || 50));
+}
+// Three settles before any retention read: on a loaded host an object can need a third (LEDGER D6). A tracked object that
+// outlives them is a finding, never a reason to raise this count.
+export const SETTLES = 3;
+export async function settleAll() { for (let i = 0; i < SETTLES; i++) await settle(); }
+
+/**
+ * One retention verdict: `op` under measureOps(win), judged by checkOps(limits). `reset` runs before each reading;
+ * `read` is there for the controls of this rule (torture T9). Returns the judged reading, its report and the count n.
+ *
+ * The rule: read again only when the heap ended the window below its start ("inconclusive", reason "bracket_inverted":
+ * there is no number to judge), at most 2 more times. It is not a vote (LEDGER D9): it never follows a pass or a fail. Still
+ * inconclusive is not a pass, and the caller must fail it. At most 2, because a kept Set grows in steps: its 4th reading
+ * was -0.19 to 0.29 B/op, so a 4th reading could pass a real leak.
+ */
+export function retention(op, win, limits, reset, read = measureOps) {
+  let m, rep, n = 0;
+  do {
+    if (reset) reset();
+    m = read(op, win);
+    rep = checkOps(m, limits);
+    n++;
+  } while (rep.verdict === "inconclusive" && rep.reason === "bracket_inverted" && n <= 2);
+  return { m, rep, n };
 }
 
 // ---------------------------------------------------------------------------

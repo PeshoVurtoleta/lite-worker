@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { splice, importText } from "./torture/parity-trace.mjs";
-import { syncPair, settle, makeTracker, NOOP_CLEANUP } from "./torture/harness.mjs";
+import { syncPair, settleAll, makeTracker, NOOP_CLEANUP } from "./torture/harness.mjs";
 
 const NS = await import("../Worker.js");
 const { mailbox, defineWorker } = NS;
@@ -971,7 +971,7 @@ test("B3a A6: transfer / auto-attached / auto-naked pairs leave no listener or r
     assert.equal(c.drain(), 0);
   }
   if (typeof globalThis.gc === "function") {
-    await settle(); await settle();
+    await settleAll();
     assert.equal(tracker.size(), 0, "tracked pairs / lanes / rings retained");
   } else {
     t.diagnostic("B3a A6: GC leg SKIPPED (needs node --expose-gc); the B3a A7n child-process test covers ring retention");
@@ -1856,14 +1856,14 @@ test("B3-L A4 control: refuseOnly (full returns 1, no retire) -> A4 FAILS on bot
 });
 
 // A4 retention: 64 corrupted lanes (ids 0-63) on one kept-alive transport pair, never disposed.
-// Each lane's sab offer object (the producer's `meta`) is tracked; after 2 settles none remains
+// Each lane's sab offer object (the producer's `meta`) is tracked; after 3 settles none remains
 // only if the retire freed the listeners. Child node: plain `npm test` has no --expose-gc.
 function a4ret(text) {
   const harness = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "test/torture/harness.mjs")).href;
   const src = [
     'import { readFileSync } from "node:fs";',
     'const { mailbox } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
-    'const { syncPair, settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const { syncPair, settleAll, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
     'const { tracker } = makeTracker();',
     'const [a, b] = syncPair(true), sabs = [], seen = [], codes = [], cfg = { capacity: 4, words: 1 };',
     'b.on("lw:mb:sab", (m) => { if (!seen[m.id]) { seen[m.id] = 1; sabs[m.id] = m.sab; tracker.track(m, NOOP_CLEANUP, "meta-" + m.id); } });',
@@ -1875,7 +1875,7 @@ function a4ret(text) {
     '  codes.push(p.push([9], 0));',
     '}',
     'for (let i = 0; i < 64; i++) lane(i);',
-    'await settle(); await settle();',
+    'await settleAll();',
     'console.log(JSON.stringify({ size: tracker.size(), codes, lanes: sabs.length, alive: a.__lwMb.producer.size }));',
   ].join("\n");
   const r = spawnText(["--expose-gc", "--input-type=module", "-e", src, harness], text, 60000);
@@ -1889,7 +1889,7 @@ function gA4ret(text) {
   assert.deepEqual(r.codes, new Array(64).fill(4), "A4 retention: every lane retired");
   assert.equal(r.alive, 0, "A4 retention: producer registry empty");
 }
-test("B3-L A4 retention: 64 corrupted lanes on a kept-alive transport leave nothing tracked after 2 settles", T, () => gA4ret(SRC));
+test("B3-L A4 retention: 64 corrupted lanes on a kept-alive transport leave nothing tracked after 3 settles", T, () => gA4ret(SRC));
 test("B3-L A4 retention control: refuseOnly keeps the lanes' listeners, so tracked state stays > 0", T, () => {
   const r = a4ret(splice(SRC, L_FULLFN, "var full = function (ok) { return 1; };"));
   assert.ok(r.size > 0, "tracked state must stay while the lanes are not retired");
@@ -2155,7 +2155,7 @@ function a4b(text, pin) {
   const src = [
     'import { readFileSync } from "node:fs";',
     'const { mailbox, defineWorker } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
-    'const { settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const { settleAll, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
     'const { tracker } = makeTracker();',
     'const hA = defineWorker(() => {}), hB = defineWorker(() => {}), cfg = { capacity: 4, words: 1 }, keep = [], seen = [];',
     'let tracked = 0, delivered = 0, bad = 0;',
@@ -2177,7 +2177,7 @@ function a4b(text, pin) {
     '  for (const c of ids) delivered += c.drain();',
     '}',
     'for (let i = 0; i < 64; i++) cycle(i);',
-    'await settle(); await settle();',
+    'await settleAll();',
     'const lis = (h) => { let n = 0; for (const [k, v] of h._h) if (k.startsWith("lw:mb:")) n += v.size; return n; };',
     'const maps = (h) => h.__lwMb.producer.size + h.__lwMb.consumer.size;',
     'console.log(JSON.stringify({ size: tracker.size(), tracked, delivered, bad, listeners: lis(hA) + lis(hB), maps: maps(hA) + maps(hB), pinned: keep.length }));',
@@ -2195,7 +2195,7 @@ function gA4b(text) {
   assert.equal(r.listeners, 0, "A4: lw:mb listeners left");
   assert.equal(r.maps, 0, "A4: registry entries left");
 }
-test("B3b A4: 64 SAB + 64 transfer pairs, terminate(), drain, no dispose(): nothing retained after 2 settles", TB, () => gA4b(SRC));
+test("B3b A4: 64 SAB + 64 transfer pairs, terminate(), drain, no dispose(): nothing retained after 3 settles", TB, () => gA4b(SRC));
 test("B3b A4 control: pinned (one consumer lane kept) -> its onRecord function and SAB stay (size >= 1)", TB, () => {
   const r = a4b(SRC, true);
   assert.equal(r.pinned, 1);
@@ -3102,7 +3102,7 @@ test("PR-1 A12 control: noRecGen (records carry no gen) -> the remount pin gives
 
 // --- A13 retention and GC ---------------------------------------------------------------
 // One live consumer, 64 replacements per mode, 2 records each: delivered 128 per mode; before dispose the
-// consumer holds 2 lw:mb listeners and the producer side 0, hold.gen is 1 + 64. After dispose and 2 settles:
+// consumer holds 2 lw:mb listeners and the producer side 0, hold.gen is 1 + 64. After dispose and 3 settles:
 // nothing tracked (producers, metas, SABs, both transports, the consumer), no listener, empty Maps. The
 // control pins one SAB: the tracker must still see >= 1. Child node: plain `npm test` has no --expose-gc.
 function pr2a13(pin) {
@@ -3110,7 +3110,7 @@ function pr2a13(pin) {
   const src = [
     'import { readFileSync } from "node:fs";',
     'const { mailbox } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
-    'const { syncPair, settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const { syncPair, settleAll, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
     'const pin = process.argv[process.argv.length - 2] === "pin";',
     'const { tracker } = makeTracker();',
     'const cfg = { capacity: 4, words: 1 }, out = {}, pinned = [];',
@@ -3138,7 +3138,7 @@ function pr2a13(pin) {
     '  tracker.track(a, NOOP_CLEANUP, "pair-" + mode); tracker.track(b, NOOP_CLEANUP, "pair-" + mode); tracker.track(c, NOOP_CLEANUP, "cons-" + mode);',
     '}',
     'for (const mode of ["transfer", "auto", "shared"]) run(mode);',
-    'await settle(); await settle();',
+    'await settleAll();',
     'console.log(JSON.stringify({ size: tracker.size(), out, pinned: pinned.length }));',
   ].join("\n");
   const r = spawnText(["--expose-gc", "--input-type=module", "-e", src, pin ? "pin" : "free", harness], SRC, 60000);
@@ -3154,7 +3154,7 @@ test("PR-1 A13: 64 replacements per mode on one consumer deliver 128, hold gen 6
     assert.equal(o.gen, 65, "PR-1 A13 " + mode + ": hold.gen");
     assert.deepEqual([o.left, o.maps], [0, 0], "PR-1 A13 " + mode + ": listeners and Maps after dispose");
   }
-  assert.equal(r.size, 0, "PR-1 A13: tracked state retained after 2 settles");
+  assert.equal(r.size, 0, "PR-1 A13: tracked state retained after 3 settles");
 });
 test("PR-1 A13 control: one pinned SAB keeps the tracker at >= 1", TB, () => {
   const r = pr2a13(true);
@@ -3562,13 +3562,13 @@ test("PR-1b A25 control: owedStays (a repeat never clears the debt) -> 1001 post
   wrong(() => gPr1bA25(M, "auto"), /PR-1b A25 auto: 1000 more pushes post nothing/, 1001);
 });
 
-// Retention: 64 cycles of A21 per mode; after dispose and 2 settles nothing is tracked. Child node: plain `npm test` has no --expose-gc.
+// Retention: 64 cycles of A21 per mode; after dispose and 3 settles nothing is tracked. Child node: plain `npm test` has no --expose-gc.
 function pr1bRet(pin) {
   const harness = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "test/torture/harness.mjs")).href;
   const src = [
     'import { readFileSync } from "node:fs";',
     'const { mailbox } = await import("data:text/javascript;base64," + Buffer.from(readFileSync(0, "utf8")).toString("base64"));',
-    'const { settle, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
+    'const { settleAll, makeTracker, NOOP_CLEANUP } = await import(process.argv[process.argv.length - 1]);',
     'const pin = process.argv[process.argv.length - 2] === "pin";',
     'const { tracker } = makeTracker();',
     'const cfg = { capacity: 4, words: 1 }, pinned = [];',
@@ -3591,15 +3591,15 @@ function pr1bRet(pin) {
     '  tracker.track(a, NOOP_CLEANUP, "a-" + mode); tracker.track(b, NOOP_CLEANUP, "b-" + mode);',
     '}',
     'for (const mode of ["transfer", "auto", "shared"]) for (let k = 0; k < 64; k++) cycle(mode, k);',
-    'await settle(); await settle();',
+    'await settleAll();',
     'console.log(JSON.stringify({ size: tracker.size(), pinned: pinned.length }));',
   ].join("\n");
   const r = spawnText(["--expose-gc", "--input-type=module", "-e", src, pin ? "pin" : "free", harness], SRC, 60000);
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout.trim());
 }
-test("PR-1b retention pin: 64 cycles of A21 per mode leave nothing tracked after dispose and 2 settles", TB, () => {
-  assert.equal(pr1bRet(false).size, 0, "PR-1b retention: tracked state after 2 settles");
+test("PR-1b retention pin: 64 cycles of A21 per mode leave nothing tracked after dispose and 3 settles", TB, () => {
+  assert.equal(pr1bRet(false).size, 0, "PR-1b retention: tracked state after 3 settles");
 });
 test("PR-1b retention control: one pinned SAB keeps the tracker at >= 1", TB, () => {
   const r = pr1bRet(true);
@@ -4464,7 +4464,7 @@ test("B3b-2 BY9 control: sentAfter (the latch set after the post) -> 011111", T,
   const M = await byCtl("sentAfter");
   assert.equal(byLeg(M, byBY9e), "011111");
 });
-// 64 remounts: tracker 0 after 2 settles, listeners 0, Maps 0; one pinned SAB keeps the tracker non-empty (the tracker can see a leak)
+// 64 remounts: tracker 0 after 3 settles, listeners 0, Maps 0; one pinned SAB keeps the tracker non-empty (the tracker can see a leak)
 async function byBY9f(M, leg, pin) {
   const { tracker } = makeTracker(), keep = [], seen = new WeakSet(), x = new Int32Array([7]), q0 = globalThis.queueMicrotask;
   let sabs = 0, S;
@@ -4491,10 +4491,10 @@ async function byBY9f(M, leg, pin) {
   } finally { globalThis.queueMicrotask = q0; }
   byMicro.length = 0; S.msgs.length = 0;
   if (typeof globalThis.gc !== "function") return null;
-  await settle(); await settle();
+  await settleAll();
   return { tracked: tracker.size(), listeners: S.listeners(S.a) + S.listeners(S.b), maps: S.a.__lwMb.producer.size + S.b.__lwMb.consumer.size, sabs };
 }
-test("B3b-2 BY9: 64 remounts (nobody calls the producers' dispose()): tracker 0 after 2 settles, listeners 0, Maps 0; a pinned SAB shows as >= 1", T, async () => {
+test("B3b-2 BY9: 64 remounts (nobody calls the producers' dispose()): tracker 0 after 3 settles, listeners 0, Maps 0; a pinned SAB shows as >= 1", T, async () => {
   for (const leg of ["ids", "one"]) {
     const o = await byBY9f(NS, leg, false);
     if (o === null) {   // no gc() (`npm test`): this test runs itself again with it, and fails when that run fails, skips or finds no test

@@ -5,9 +5,11 @@
 # arm64. Tier REPORTED: a rate speaks of that runner only, and a shared runner is not a quiet host, so a "DETERMINISTIC"
 # verdict printed here does not classify a control under T-06.
 # A job is red when the script failed (exit 1: self-check, source drift, a runner error, a leftover temp dir), when a
-# run was INVALID (exit 2), or when the CORRECT build fired or no verdict was printed (exit 3, set below: this commit's
-# mailbox() lost, doubled or tore a record, or the detector is wrong). It is never red because a control fired too
-# seldom: read the rate in the job summary.
+# run was INVALID (exit 2; the log has one line per INVALID run with its reason), or when the CORRECT build fired or no
+# verdict was printed (exit 3, set below: this commit's mailbox() lost, doubled or tore a record, or the detector is
+# wrong). It is never red because a control fired too seldom, or because a C1-r mutant run "retired" (2026-12-14: the
+# engine ended the lane before a record was lost; on the correct build that is INVALID). Read the rate and the retired
+# count in the job summary.
 # To come: the long scenarios of the thread-order checker, and readInto() on both CPUs.
 
 name: nightly

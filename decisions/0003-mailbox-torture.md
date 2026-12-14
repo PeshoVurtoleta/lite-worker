@@ -126,7 +126,7 @@ the verdict.
 | L6 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker (M5: 4+4) | stamp, `slabRestOk` |
 | L7 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 3 generations x 1 worker | `oracleOk`, 0 stale |
 | L8 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | `oracleOk`, `windowBad`, `handshakeWhy` (B4, 2026-12-13) |
-| L9 | mailbox-alloc.mjs | main + 4 workers | one reading of 100,000 ops <= 8 B/op, per isolate |
+| L9 | mailbox-alloc.mjs | main + 4 workers | one judged reading of 100,000 ops <= 8 B/op, per isolate (T-04) |
 | GC lane | mailbox-alloc.mjs, mb-layout.mjs | main, worker 1 | 0 GC events in 4M ops, 7 branches |
 | L10 | mailbox.mjs | main + 1 worker (Q5: decided) | `oracleOk`, `wakeOk`, arms |
 | MP | parity-trace.mjs, golden | main + 1 worker | deep-equal trace |
@@ -135,6 +135,8 @@ Rows changed 2026-12-13 (a24d22d): L2 was "mailbox.mjs, mb-entry.mjs" with
 `oracleOk` per producer; L9 was "mailbox.mjs, mb-entry.mjs", main + 1..4 workers,
 "per-isolate T6 gate" (superseded: see T-04); the GC lane row is new (F-07).
 mailbox-fan.mjs imports `oracleOk` and `floorOk` from mailbox.mjs.
+Changed 2026-12-14: L9's row said "one reading"; a shrunk window is now read
+again (T-04).
 
 - **L1 uncontended.** 1 worker, 4 lanes (worker -> main and main -> worker,
   each i32 and f64), 1e5 records per lane. The f64 values include -0, +-Inf,
@@ -167,9 +169,9 @@ mailbox-fan.mjs imports `oracleOk` and `floorOk` from mailbox.mjs.
   records are delivered. Old-generation `lw:mb:*` messages are ignored. A
   push after retire returns RETIRED. Per generation accepted === delivered.
   Retention: 4096 create / push / drain / retire cycles, then
-  `tracker.size() === 0` after 2 settles, plus a pinned-lane control (T9
-  shape, `torture.mjs:685`) that keeps size >= 1. Deterministic: retire is a
-  state transition, not a race.
+  `tracker.size() === 0` after 3 settles (2 until 2026-12-14), plus a
+  pinned-lane control (T9 shape, `torture.mjs:685`) that keeps size >= 1.
+  Deterministic: retire is a state transition, not a race.
 - **L8 transfer fallback.** Transfer mode forced, and auto mode without COI.
   FULL at CAP + 1 until the drain ack returns credit. Carries C8, the
   rejected-SAB cases (T-07), and the pre-verdict rule: pushes before the ack
@@ -237,11 +239,39 @@ M-09), so an unpublished partial write is invisible for every interleaving.
   seen 17.01 B/op; they must read >= 12). `maxMajorsPerKOp` is not judged
   here: measureOps reads its summary before the GC observer runs. The GC
   lane's major leg holds that rule.
+- (2026-12-14) "One reading" is now one JUDGED reading. lite-gc-profiler 1.16.0
+  gives no number when the heap ended the window below its start (verdict
+  "inconclusive", reason "bracket_inverted"); 1.15.0 called it 0.00 B/op and
+  passed it. The rule, `retention()` in harness.mjs, for L9, T6, T6's copy in T3
+  and the retention controls in T9: read again only after such a window, at most
+  2 more times, never after a pass or a fail; still no number = FAIL. `reset`
+  runs before each reading, so `ops` and `moved` belong to the judged one.
+  - Not a vote over readings (LEDGER D9): it never follows a verdict.
+  - At most 2: a kept Set grows in steps. Its first three readings were 19.5 to
+    52.6 B/op, its 4th -0.19 to 0.29, so a 4th could pass a real leak.
+  - Numbers of 2026-12-13, one host (macOS arm64, Node v26.8.2), PRELIMINARY:
+    the old gates on 1.16.0 were red in 5 of 10 full torture runs; with the rule
+    (3 retries allowed then) 20 of 20 were green, 16 of them with a retry, 28
+    retries. None of 67 retried readings needed a second retry. A shrink is not
+    a first-reading effect: in a plain series the second reading shrank 58 times
+    after a first that did not. Source: `.handoff/lanes-w3d/E/prof/BRIEF.md`
+    sections 2 and 3, `logs/s3`, `logs/s7`.
+  - 2026-12-14, same host, PRELIMINARY, the rule above: 20 of 20 full
+    torture runs green, 6 with a retry, 7 retries, largest n 2; 20 of 20 runs of
+    T6, T9 and M9 beside 24 busy processes green, 1 retry. The old gates the same
+    day: 2 of 5 red (M9). Source: `.handoff/lanes-w3e/G/evidence/2/`, B1 to B3,
+    C1, C2 and D.
+  - What it cannot see: a shrink that leaves the reading at 0 or more. The
+    largest shrink seen on 1.16.0 was 2.95 B/op (2026-12-13,
+    `.handoff/lanes-w3d/E/prof/logs/s3/series-t6.jsonl`), so a steady leak
+    under about 11 B/op can read under the limit. T9 keeps 12 B/op on T6's
+    window and must fail.
 - GC lane (F-07): GC events between two forced GCs, 4,000,000 ops, 7 branches,
   main + worker 1; clean 0, the box and object controls >= 3 minor GCs each.
 - Reports over a dedicated MessageChannel port: `{ isolate, window, ran, gcFn,
   ops, moved, bytesPerOp, verdict, err }`. (2026-12-13: the old shape was
-  `{ isolate, ran, gcFn, ops, bytesPerOp, verdict, gc }`; `gc` is dropped.)
+  `{ isolate, ran, gcFn, ops, bytesPerOp, verdict, gc }`; `gc` is dropped.
+  2026-12-14: `n`, the number of readings taken, is added.)
 - FAIL on any of: no report within 30 s; report count !== isolates spawned;
   `ran` false (an exception counts as `ran` false); `gcFn` false;
   `bytesPerOp` null or not finite; `verdict !== "pass"`. (2026-12-13: also
@@ -329,7 +359,8 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   2 s deadline and === M after a rescue notify.
 - DETERMINISTIC needs all three: 100/100 fired on the mutant, 0/100 false
   fires on the correct build, 0 invalid runs. It then gates with the same
-  parameters.
+  parameters. A retired run of C1-r (2026-12-14, "C1-r stop rule" below) is not
+  a fire: one of them and the set is REPORTED.
 - If C1-r, C2-r or C10-r miss that, they become REPORTED and their -s twin
   gates.
 - If C5-r or C6-r miss it, tune L6 for up to 3 rounds; if still short, they
@@ -352,8 +383,21 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
     failed oracle. Code 4 with nothing lost is possible by reading (a stale
     TAIL passed to the HEAD re-read); that run is INVALID, not fired, and
     blocks DETERMINISTIC. Not seen so far.
+    (2026-12-14) Seen, and not a fault: push() saw a TAIL it cannot trust and
+    retired the lane before a record was lost. On 2026-12-13 in 3 of 300 mutant
+    runs on the maintainer's machine (0 idle, 2 beside 12 busy processes,
+    1 beside 30), each time with both writers stopped by code 4. The hosted
+    nightly had INVALID C1-r runs on macOS the same day (9, then 6 of 100); the
+    hosted rows were not read. Such a run of the mutant now has an outcome of its
+    own, "retired": at least one writer ended with code 4, every writer either
+    with code 4 and fewer than ops / 2 accepted or with code 0 and exactly
+    ops / 2, nothing missing, doubled or torn, delivered === accepted. It is not
+    a fire and still blocks DETERMINISTIC. The same report on the correct build
+    stays INVALID: there it would be a fault.
   - Exit codes: 0 measured with 0 INVALID, whatever fired; 1 self-check, source
     drift or runner error; 2 at least one INVALID; 64 usage or a refused id.
+    (2026-12-14) A retired run is not INVALID: exit 0. The last stderr line and
+    the JSON summary carry the count; each INVALID run prints its reason on stderr.
     Any N other than 100, or ops other than 3e5, prints "TRIAL, no
     classification". "0 fired" speaks only of the window on that host.
 - Provenance per run set: date, host, cores, cache line, OS, Node / V8,
@@ -653,8 +697,8 @@ proposed; none is code yet.
       onRecord. "B3b A3": a consumer `dispose()` or kill turns the producer's
       FULL into 4 with STATE 1; control fullAlways1. "B3b A4": 64 SAB and 64
       transfer pairs, `terminate()`, drain, no `dispose()`: nothing retained
-      after 2 settles; controls pinned, sealNoOff. "B3b A6": `terminate()`
-      inside onRecord at SAB record 1, 2 and 5 of 5, with a throw at 2, and
+      after 3 settles (2 until 2026-12-14); controls pinned, sealNoOff.
+      "B3b A6": `terminate()` inside onRecord at SAB record 1, 2 and 5 of 5, with a throw at 2, and
       inside fbDrain at fallback record 1 of 2; controls noDefer,
       attachedNoSpv, guardLit. "B3b A6b": the read order; control fbnFirst.
       "B3b A9": the prefix rule (r = 0, 1, 3 of 3); controls gapNoSealed,

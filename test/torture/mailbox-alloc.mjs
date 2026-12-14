@@ -28,8 +28,15 @@
 //     observer runs, so L9 does not judge it. The GC lane's major leg holds that
 //     rule;
 //   - in L9, a leak of 8 B/op or less on average: one small object every 8th op
-//     passes.
-// So a pass reads "retains <= 8 B/op" and "0 GC events", nothing more.
+//     passes;
+//   - in L9, a shrink of the heap inside the window that leaves the reading at 0 or
+//     more: it is subtracted from what the op kept. The largest seen was 2.95 B/op,
+//     so a steady leak under about 11 B/op can pass (decisions/0003 T-04);
+//   - what an L9 reading would have said when it ended below its start: there is
+//     no number. That isolate reads again, at most 2 more times, never after a
+//     pass or a fail (retention(), harness.mjs); if every reading did, the tier
+//     fails. The verdict, ops and moved are the last reading's.
+// So a pass reads "the reading is <= 8 B/op" and "0 GC events", nothing more.
 //
 // A predicate returns a reason, "" = OK. A control must fail its predicate with
 // its own exact reason; one that passes is decorative and FAILs the tier.
@@ -37,9 +44,8 @@
 import { Worker as NodeWorker, MessageChannel, parentPort, workerData } from "node:worker_threads";
 import { PerformanceObserver, constants as PERF } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { measureOps, checkOps } from "@zakkster/lite-gc-profiler";
 import { mailbox } from "../../Worker.js";
-import { pairTyped, nodeThreadTransport } from "./harness.mjs";
+import { pairTyped, nodeThreadTransport, retention } from "./harness.mjs";
 import * as L from "./mb-layout.mjs";
 import { LIMIT_MS, until } from "./mb-entry.mjs";
 
@@ -53,9 +59,10 @@ const CAP = 64, W = 4;
 const WORKERS = 4, ISOLATES = 1 + WORKERS;     // isolate 0 is main
 const typeOf = (isolate) => (isolate <= 2 ? "i32" : "f64");
 
-// L9: PRE unmeasured ops, then one measureOps reading. A Set, a Map or an array
-// grows in steps; 100,000 ops are enough to contain one. V8 can add a 256 KB page
-// between the two GCs of the reading: 2.6 B/op here, under the limit.
+// L9: PRE unmeasured ops, then one judged reading (read again only after a shrunk
+// window: retention()). A Set, a Map or an array grows in steps; 100,000 ops are
+// enough to contain one. V8 can add a 256 KB page between the two GCs of the
+// reading: 2.6 B/op here, under the limit.
 const PRE = 20000, L9_WARM = 2000, L9_OPS = 100000;
 const MAX_BYTES = 8, KEPT_BYTES = 12;          // the gate; the least a control may read
 const WINDOWS = [
@@ -156,19 +163,21 @@ function fillSrc(type, records) {
 
 /**
  * Run one op under the retention gate, after `pre` unmeasured ones. `op` counts
- * itself and what it moved in `tally`; `reset` clears that before the reading.
+ * itself and what it moved in `tally`; `reset` clears that before each reading, so
+ * both belong to the judged one. `n` = readings taken.
  */
 function probe(isolate, window, op, tally, pre, reset) {
   const r = { isolate, window, ran: false, gcFn: typeof globalThis.gc === "function", ops: 0, moved: 0,
-    bytesPerOp: null, verdict: "", err: "" };
+    n: 0, bytesPerOp: null, verdict: "", err: "" };
   try {
     for (let i = 0; i < pre; i++) op(i);
-    reset();
-    const m = measureOps(op, { ops: L9_OPS, warmup: L9_WARM, stabilize: true });
+    const { m, rep, n } = retention(op, { ops: L9_OPS, warmup: L9_WARM, stabilize: true },
+      { maxBytesPerOp: MAX_BYTES, maxMajorsPerKOp: 0 }, reset);
     r.ops = tally[OPS] - L9_WARM;
     r.moved = tally[MOVED];
     r.bytesPerOp = m.bytesPerOp;
-    r.verdict = checkOps(m, { maxBytesPerOp: MAX_BYTES, maxMajorsPerKOp: 0 }).verdict;
+    r.verdict = rep.verdict;
+    r.n = n;
     r.ran = true;
   } catch (e) {
     r.err = e.message;
@@ -405,7 +414,8 @@ async function l9(side, ctl, box, check) {
   for (const { name, keep } of WINDOWS.slice(0, k)) {
     const list = box.filter((r) => r.window === name).sort((a, b) => a.isolate - b.isolate);
     log("    M9 L9 " + name + ": B/op=" + list.map((r) => (r.bytesPerOp === null ? "none" : r.bytesPerOp.toFixed(2))).join("/") +
-      " verdict=" + list.map((r) => r.verdict).join("/") + " moved=" + list.map((r) => r.moved).join("/"));
+      " verdict=" + list.map((r) => r.verdict).join("/") + " moved=" + list.map((r) => r.moved).join("/") +
+      " n=" + list.map((r) => r.n).join("/") + " largest n=" + Math.max(...list.map((r) => r.n)));
     const why = reportsWhy(list, ISOLATES, keep ? keptWhy : probeWhy);
     if (why !== "") bad.push((keep ? "control C9 / C9w, " : "") + name + ": " + why);
   }
@@ -418,7 +428,8 @@ function judgeGc(box) {
   const judge = (name, why) => {
     const list = box.filter((r) => r.window === name).sort((a, b) => a.isolate - b.isolate);
     log("    M9 GC " + name + ": " + (name === BLIND
-      ? "B/op=" + per(list, (r) => (r.bytesPerOp === null ? "none" : r.bytesPerOp.toFixed(2))) + " verdict=" + per(list, (r) => r.verdict)
+      ? "B/op=" + per(list, (r) => (r.bytesPerOp === null ? "none" : r.bytesPerOp.toFixed(2))) + " verdict=" + per(list, (r) => r.verdict) +
+        " n=" + per(list, (r) => r.n) + " largest n=" + Math.max(...list.map((r) => r.n))
       : "hits=" + per(list, (r) => r.hits) + " minor=" + per(list, (r) => r.minor) + " major=" + per(list, (r) => r.major) +
         " other=" + per(list, (r) => r.other) + " marks=" + per(list, (r) => r.marks) + " warm=" + per(list, (r) => r.warm) +
         " turns=" + per(list, (r) => r.turns)));

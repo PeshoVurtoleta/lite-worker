@@ -23,7 +23,7 @@ import { Worker as NodeWorker } from "node:worker_threads";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { mailbox } from "../../Worker.js";
-import { syncPair, xorshift32, settle, makeTracker, NOOP_CLEANUP, nodeThreadTransport } from "./harness.mjs";
+import { syncPair, xorshift32, settleAll, makeTracker, NOOP_CLEANUP, nodeThreadTransport } from "./harness.mjs";
 import { splice, importText } from "./parity-trace.mjs";
 import * as L from "./mb-layout.mjs";
 import {
@@ -436,9 +436,7 @@ export async function m4Tier() {
   const { tracker, leaks, warns } = makeTracker();
   const refs = [];
   for (let i = 0; i < L4.CYCLES; i++) retentionCycle(tracker, refs, i, null);
-  await settle();
-  await settle();
-  await settle();
+  await settleAll();
   const alive = refs.filter((w) => w.deref() !== undefined).length;
   const size = tracker.size();
   const findings = tracker.audit();
@@ -446,9 +444,7 @@ export async function m4Tier() {
   const ctrl = makeTracker();
   const pin = [], pinRefs = [];
   retentionCycle(ctrl.tracker, pinRefs, -1, pin);
-  await settle();
-  await settle();
-  await settle();
+  await settleAll();
   const pinned = ctrl.tracker.size();
   const pinAlive = pinRefs.filter((w) => w.deref() !== undefined).length;
   pin.length = 0;
