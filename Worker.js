@@ -43,24 +43,22 @@ function __xfer(buf, transfer) {
 
 function __post(type, data, transfer) {
   __tx.t = type; __tx.i = 0; __tx.d = data;
-  self.postMessage(__tx, transfer || []);
-  __tx.d = null;
+  try { self.postMessage(__tx, transfer || []); } finally { __tx.d = null; }
 }
 function __send(buf, transfer) {
   var t = __xfer(buf, transfer);
-  self.postMessage(buf, t);
-  __t1[0] = null;
+  try { self.postMessage(buf, t); } finally { __t1[0] = null; }
 }
 function __reply(id, data, transfer) {
   __rp.i = id; __rp.d = data;
+  try {
   var t = transfer || (function () {
     var ab = data instanceof ArrayBuffer ? data
            : (ArrayBuffer.isView(data) ? data.buffer : null);
     if (ab) { __t1[0] = ab; return __t1; }
     return [];
   })();
-  self.postMessage(__rp, t);
-  __rp.d = null; __t1[0] = null;
+  self.postMessage(__rp, t); } finally { __rp.d = null; __t1[0] = null; }
 }
 function __replyErr(id, err) {
   __ep.i = id;
@@ -69,10 +67,10 @@ function __replyErr(id, err) {
     message: (err && err.message) || String(err),
     stack: (err && err.stack) || ""
   };
-  self.postMessage(__ep);
-  __ep.e = null;
+  try { self.postMessage(__ep); } finally { __ep.e = null; }
 }
 
+function __fail(e) { __post("error", { message: String((e && e.message) || e) }); }
 function __on(type, fn) {
   var s = __h.get(type); if (!s) { s = new Set(); __h.set(type, s); } s.add(fn);
   return function () { s.delete(fn); };
@@ -103,7 +101,7 @@ self.onmessage = function (ev) {
   }
   if (id > 0) {
     var replied = false;
-    var reply = function (rd, tr) { if (replied) return; replied = true; __reply(id, rd, tr); };
+    var reply = function (rd, tr) { if (replied) return; replied = true; try { __reply(id, rd, tr); } catch (e) { __replyErr(id, e); } };
     s.forEach(function (fn) {
       try {
         var r = fn(data.d, reply);
@@ -121,8 +119,14 @@ self.onmessage = function (ev) {
     });
   } else {
     s.forEach(function (fn) {
-      try { fn(data.d, undefined); }
-      catch (e) { __post("error", { message: String((e && e.message) || e) }); }
+      try {
+        var r = fn(data.d, undefined);
+        // A then() of the promise's own (a lazy promise) is not called: that would start its work.
+        if (r instanceof Promise && r.then === Promise.prototype.then) {
+          // Thrown again, so the worker still gets an unhandledrejection.
+          r.then(undefined, function (e) { try { __fail(e); } finally { throw e; } });
+        }
+      } catch (e) { __fail(e); }
     });
   }
 };
@@ -219,10 +223,10 @@ function makeFrameChannel(transport, layout, options) {
   var hdr = null, slots = null, sab = null;
 
   function attachShared(buffer) {
-    sab = buffer;
-    hdr = new Int32Array(buffer, 0, HDR_I32);
-    slots = [];
-    for (var s = 0; s < count; s++) slots.push(makeView(buffer, HDR_BYTES + s * byteLength));
+    // Views first: if one does not fit this throws and the channel is unchanged.
+    var h = new Int32Array(buffer, 0, HDR_I32), v = [];
+    for (var s = 0; s < count; s++) v.push(makeView(buffer, HDR_BYTES + s * byteLength));
+    sab = buffer; slots = v; hdr = h;
   }
 
   var disposed = false;
@@ -329,10 +333,11 @@ function makeFrameChannel(transport, layout, options) {
       if (m.byteLength !== byteLength || (m.count | 0) !== count) return; // layout mismatch: stay on transfer
       // First: if this throws, hdr is still null and the consumer stays on the ring. Word at byte 128
       // of 256: nothing else can share its 128-byte line, however the block is aligned.
-      fence = new Int32Array(new SharedArrayBuffer(256), 128, 1);
+      var word = new Int32Array(new SharedArrayBuffer(256), 128, 1);
       attachShared(m.sab);
-      if (off) { off(); off = null; }   // the raw path is no longer used
-      display = null; view = null;
+      fence = word;
+      var o = off; off = null; display = null; view = null;
+      if (o) o();
     });
     transport.post("lw:fc:hello", null); // in case the producer already sent it
   }
@@ -421,11 +426,10 @@ function makeFrameChannel(transport, layout, options) {
     dispose: function () {
       if (disposed) return;
       disposed = true;
-      if (off) off();
-      if (offSab) offSab();
-      display = null;
-      view = null;
+      var o = off, os = offSab;
+      off = null; offSab = null; display = null; view = null;
       hdr = null; slots = null; sab = null; fence = null;
+      try { if (o) o(); } finally { if (os) os(); }
     }
   };
 }
@@ -1438,6 +1442,7 @@ class WorkerHandle {
 
     this._worker = null;
     this._dead = false;
+    this._noStart = false;      // this worker's script never ran, see _onErr()
     this.__lwMb = undefined;    // mailbox lane-id registry slot (declared: one hidden class)
 
     this._h = new Map();        // type -> Set(handler) for worker->main pushes
@@ -1467,16 +1472,15 @@ class WorkerHandle {
     const opts = {};
     if (this._type === "module") opts.type = "module";
     if (this._name) opts.name = this._name;
-    const w = new Worker(url, opts);
-    // The worker script is fetched synchronously during construction, so the
-    // object URL can be revoked right away. A short-lived worker that is never
-    // terminated/destroyed therefore leaks nothing: there is no retained URL to
-    // pile up across the document's lifetime. Re-spawn mints a fresh URL.
-    URL.revokeObjectURL(url);
+    let w;
+    // The script is NOT promised to be fetched when the constructor returns. Revoking here still
+    // starts the worker in Chromium 156 (run); other engines not tested. A constructor that throws
+    // must not leak the URL either.
+    try { w = new Worker(url, opts); } finally { URL.revokeObjectURL(url); }
     w.onmessage = this._onMessage;
     w.onerror = this._onErr;
     w.onmessageerror = this._onErr;
-    this._worker = w;
+    this._worker = w; this._noStart = false;
     return this;
   }
 
@@ -1490,8 +1494,7 @@ class WorkerHandle {
         : (ArrayBuffer.isView(buffer) ? buffer.buffer : null);
       if (ab) {
         this._t1[0] = ab;
-        w.postMessage(buffer, this._t1);
-        this._t1[0] = null;
+        try { w.postMessage(buffer, this._t1); } finally { this._t1[0] = null; }
         return;
       }
       w.postMessage(buffer, NO_TRANSFER);
@@ -1510,8 +1513,7 @@ class WorkerHandle {
     if (!w) return;
     const tx = this._tx;
     tx.t = type; tx.i = 0; tx.d = data === undefined ? null : data;
-    w.postMessage(tx, transfer || NO_TRANSFER);
-    tx.d = null;
+    try { w.postMessage(tx, transfer || NO_TRANSFER); } finally { tx.d = null; }
   }
 
   call(type, data, opts) {
@@ -1522,6 +1524,7 @@ class WorkerHandle {
     if (!w) {
       return Promise.reject(new Error("lite-worker: call('" + type + "') before spawn()"));
     }
+    if (this._noStart) return Promise.reject(new Error("lite-worker: call('" + type + "') on a worker that failed to start"));
     const id = this._nextId++;
     const timeout = opts && opts.timeout;
     const transfer = (opts && opts.transfer) || NO_TRANSFER;
@@ -1536,8 +1539,13 @@ class WorkerHandle {
       this._pending.set(id, entry);
       const tx = this._tx;
       tx.t = type; tx.i = id; tx.d = data === undefined ? null : data;
-      w.postMessage(tx, transfer);
-      tx.d = null;
+      try { w.postMessage(tx, transfer); }
+      catch (e) {
+        // Registered before the post: a reply can come inside it (LEDGER A8).
+        this._pending.delete(id);
+        if (entry.timer) clearTimeout(entry.timer);
+        throw e;                       // rejects the promise with this very error
+      } finally { tx.d = null; }
     });
   }
 
@@ -1658,6 +1666,7 @@ class WorkerHandle {
   // --- internal ------------------------------------------------------------
 
   _onMessage(ev) {
+    if (this._noStart) this._noStart = false;   // it speaks, so it runs
     const data = ev.data;
     if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
       this._raw.forEach((fn) => fn(data));
@@ -1687,19 +1696,24 @@ class WorkerHandle {
   }
 
   _onErr(ev) {
+    // A plain Event named "error" (no `message` at all) is fired only when the script could not be
+    // loaded or, in some browsers, parsed: no code of this worker ever ran. An ErrorEvent proves
+    // nothing (any uncaught error in a live worker), nor does "messageerror". Set before onError runs.
+    if (ev && ev.type === "error" && !("message" in ev)) this._noStart = true;
     const err = (ev && ev.error) instanceof Error
       ? ev.error
       : new Error((ev && ev.message) || "lite-worker: worker error");
-    if (this._onError) this._onError(err);
-    const s = this._h.get("error");
-    if (s) s.forEach((fn) => fn(err));
-    // A worker error (a load/parse failure, or an uncaught error) will never
-    // reply to an in-flight call -- reject them now rather than let them hang to
-    // their timeout. Handler-level throws during a call are replied to
-    // individually and don't reach here, so this only catches genuine failures.
-    if (this._pending.size) {
-      this._pending.forEach((p) => { if (p.timer) clearTimeout(p.timer); p.reject(err); });
-      this._pending.clear();
+    const w = this._worker;          // before onError
+    try {
+      if (this._onError) this._onError(err);
+      const s = this._h.get("error");
+      if (s) s.forEach((fn) => fn(err));
+    } finally {
+      // After terminate() + spawn() in a handler, what is pending belongs to the new worker.
+      if (this._worker === w && this._pending.size) {
+        this._pending.forEach((p) => { if (p.timer) clearTimeout(p.timer); p.reject(err); });
+        this._pending.clear();
+      }
     }
   }
 }

@@ -771,3 +771,432 @@ test("34. attach: if the consumer's own word cannot be allocated, it stays on th
   assert.deepEqual([...dst], [9, 9, 9, 9]);
   cons.dispose();
 });
+
+// ===========================================================================
+// P3: scratch release on a throwing postMessage, async post() rejections, a failed
+// start, the Blob URL on a throwing constructor, onError, the frameChannel consumer.
+// Expected values come from the plan's ASSERTIONS (A1..A13), not from a run.
+// "guard" = also passes on the pre-P3 engine; its teeth are a control build.
+// ===========================================================================
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
+// A second loopback Worker mock with the knobs these tests need: a constructor that throws, a
+// worker that fails to start (a plain Event, like Chromium), synchronous delivery (a reply inside
+// postMessage), a wire log, a peek hook appended to the worker source. Installed per test only.
+const M3 = { ctorThrow: null, fail: false, sync: false, peek: "" };
+class P3Worker {
+  constructor(url) {
+    if (M3.ctorThrow) throw M3.ctorThrow;
+    this.wire = []; this.dead = false; this.onmessage = this.onerror = this.onmessageerror = null;
+    if (M3.fail) { this.self = { onmessage: null }; queueMicrotask(() => { if (this.onerror) this.onerror(new Event("error")); }); return; }
+    this.self = {
+      closed: false, onmessage: null, close: () => { this.self.closed = true; },
+      postMessage: (d, t) => {
+        const c = structuredClone(d, { transfer: t || [] });
+        if (M3.sync) { if (this.onmessage) this.onmessage({ data: c }); }
+        else queueMicrotask(() => { if (this.onmessage) this.onmessage({ data: c }); });
+      }
+    };
+    new Function("self", sources.get(url) + M3.peek)(this.self);
+  }
+  postMessage(d, t) {
+    const c = structuredClone(d, { transfer: t || [] }); this.wire.push(c);
+    const go = () => { if (!this.dead && this.self.onmessage) this.self.onmessage({ data: c }); };
+    if (M3.sync) go(); else queueMicrotask(go);
+  }
+  terminate() { this.dead = true; }
+}
+async function withMock(f) {
+  const W0 = globalThis.Worker; globalThis.Worker = P3Worker;
+  try { return await f(); }
+  finally { globalThis.Worker = W0; M3.ctorThrow = null; M3.fail = false; M3.sync = false; M3.peek = ""; }
+}
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+// Outcome of a promise as a string; "HANG" after ms (a fail path only, never a pass condition).
+const outcome = (p, ms = 80) => Promise.race([
+  p.then((v) => "ok " + (typeof v === "object" ? JSON.stringify(v) : String(v)), (e) => "REJ " + (e && e.message)),
+  delay(ms).then(() => "HANG")
+]);
+const echoFn = (ctx) => { ctx.on("echo", (d) => d); };
+const mkEcho = (opts) => defineWorker(echoFn, opts);
+const timersAlive = () => process.getActiveResourcesInfo().filter((n) => n === "Timeout").length;
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CHILD = join(HERE, "handle-child.mjs");
+const ENGINE = join(HERE, "..", "Worker.js");
+function runChild(nodeArgs, mode, extra, timeout) {
+  return new Promise((res) => {
+    execFile(process.execPath, [...nodeArgs, CHILD, mode, ENGINE, ...extra],
+      { timeout, killSignal: "SIGKILL", maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+        res({ killed: !!(err && err.killed), code: err ? (err.code === undefined ? null : err.code) : 0, stdout, stderr });
+      });
+  });
+}
+
+// --- A1 (P3-1): a throwing postMessage releases the scratch ----------------
+test("A1. post() / call() / send(): a throwing getter or postMessage leaves no payload, entry or buffer behind", async () => {
+  await withMock(async () => {
+    const boom = new Error("boom"), bad = () => ({ get x() { throw boom; } });
+    const h = mkEcho().spawn();
+    assert.throws(() => h.post("echo", bad()), (e) => e === boom, "post() throws the getter's own error");
+    assert.equal(h._tx.d, null, "post(): payload released");
+    let r; await h.call("echo", bad()).catch((e) => { r = e; });
+    assert.equal(r, boom, "call() rejects with the same object");
+    assert.equal(h._tx.d, null, "call(): payload released");
+    assert.equal(h._pending.size, 0, "call(): pending entry deleted");
+    const w = h._worker, pm = w.postMessage; w.postMessage = () => { throw boom; };
+    assert.throws(() => h.send(new ArrayBuffer(8)), (e) => e === boom, "send() throws the same error");
+    assert.equal(h._t1[0], null, "send(): transfer slot released");
+    w.postMessage = pm; h.destroy();
+  });
+});
+
+test("A1b. call() with a payload that cannot be cloned: DataCloneError, entry deleted, its timer cleared", async () => {
+  await withMock(async () => {
+    const h = mkEcho().spawn();
+    const t0 = timersAlive();
+    let name = "";
+    await h.call("echo", () => 1, { timeout: 60000 }).catch((e) => { name = e.name; });
+    assert.equal(name, "DataCloneError");
+    assert.equal(h._pending.size, 0);
+    assert.equal(h._tx.d, null);
+    assert.equal(timersAlive(), t0, "the 60 s timeout timer of the failed call is cleared");
+    h.destroy();
+  });
+});
+
+// --- A2 (P3-1, real thread): the failed call leaves no timer, the process ends by itself -------
+test("A2. real thread: a failing call() with timeout 60000 rejects DataCloneError and the process exits by itself", async () => {
+  // The child never calls terminate() / destroy() before its verdict: they would hide the leak.
+  // A leaked 60 s timer keeps it alive; the parent kills it at 10 s and that is the failure.
+  const r = await runChild([], "exit", [], 10000);
+  assert.equal(r.killed, false, "the child had to be killed at 10 s: a timer is still alive. stderr: " + r.stderr);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "DataCloneError pending 0");
+});
+
+// --- A3 (guard): a reply inside postMessage ---------------------------------
+test("A3. call(): a reply that arrives inside postMessage resolves, pending 0 (guard)", async () => {
+  await withMock(async () => {
+    M3.sync = true;
+    const h = mkEcho().spawn();
+    const p = h.call("echo", 7);
+    M3.sync = false;
+    assert.equal(await outcome(p), "ok 7");
+    assert.equal(h._pending.size, 0);
+    h.destroy();
+  });
+});
+
+// --- A4 (guard): nested post from a payload getter -------------------------
+test("A4. a getter that posts: the inner message is whole, then the outer; call() keeps its id (guard)", async () => {
+  await withMock(async () => {
+    const h = mkEcho().spawn(), w = h._worker;
+    h.post("echo", { get x() { h.post("echo", "inner"); return 1; } });
+    assert.deepEqual(w.wire, [{ t: "echo", i: 0, d: "inner" }, { t: "echo", i: 0, d: { x: 1 } }]);
+    w.wire.length = 0;
+    const id = h._nextId;
+    const p = h.call("echo", { get x() { h.post("echo", "inner"); return 1; } });
+    assert.deepEqual(w.wire, [{ t: "echo", i: 0, d: "inner" }, { t: "echo", i: id, d: { x: 1 } }]);
+    assert.equal(await outcome(p), 'ok {"x":1}');
+    h.destroy();
+  });
+});
+
+// --- A5 (P3-1, worker half): scratch after a throwing __post / __send / __reply / __replyErr -----
+async function peeked(f) {
+  await withMock(async () => {
+    M3.peek = "\n;self.__p = { post: __post, send: __send, reply: __reply, replyErr: __replyErr, tx: __tx, rp: __rp, ep: __ep, t1: __t1 };";
+    const h = mkEcho().spawn(); const s = h._worker.self;
+    try { await f(s.__p, s); } finally { h.destroy(); }
+  });
+}
+test("A5a. worker __post: a throwing postMessage leaves no payload in the scratch envelope", () => peeked((p) => {
+  assert.throws(() => p.post("x", () => 1));
+  assert.equal(p.tx.d, null);
+}));
+test("A5b. worker __send: a throwing postMessage leaves no buffer in the transfer slot", () => peeked((p, s) => {
+  s.postMessage = () => { throw new Error("x"); };
+  assert.throws(() => p.send(new ArrayBuffer(8)));
+  assert.equal(p.t1[0], null);
+}));
+test("A5c. worker __reply: a throwing postMessage leaves no reply data and no buffer behind", () => peeked((p, s) => {
+  assert.throws(() => p.reply(1, () => 1));
+  assert.equal(p.rp.d, null);
+  s.postMessage = () => { throw new Error("x"); };
+  assert.throws(() => p.reply(1, new ArrayBuffer(8)));
+  assert.equal(p.t1[0], null);
+  // The lookup of the buffer to transfer can throw too, before the post.
+  const gone = Proxy.revocable({}, {}); gone.revoke();
+  assert.throws(() => p.reply(1, gone.proxy), TypeError);
+  assert.equal(p.rp.d === null, true, "a reply that fails in the transfer lookup is released");
+}));
+test("A5d. worker __replyErr: a throwing postMessage leaves no error object behind", () => peeked((p) => {
+  assert.throws(() => p.replyErr(1, { name: Symbol("x") }));
+  assert.equal(p.ep.e, null);
+}));
+
+// --- A6 (P3-3): an async post() handler that rejects ------------------------
+test("A6. async post() handlers: a rejection sends one error message and stays an unhandledRejection", async () => {
+  const r = await runChild(["--unhandled-rejections=none"], "reject", [], 20000);
+  assert.equal(r.code, 0, r.stderr);
+  const c = JSON.parse(r.stdout);
+  assert.deepEqual(c.rej.errors, ["R"], "a rejection: one error message with its message");
+  assert.equal(c.rej.unhandled.length, 1, "a rejection: the worker still gets one unhandledRejection");
+  assert.deepEqual(c.res.errors, [], "a resolved promise: no error");
+  assert.equal(c.res.unhandled.length, 0);
+  assert.deepEqual([c.thenable.errors, c.thenable.handler, c.thenable.then], [[], 1, 0], "a thenable: handler ran once, its then() never called");
+  assert.deepEqual(c.sync.errors, ["S"], "a synchronous throw: one error");
+  assert.equal(c.sync.unhandled.length, 0);
+  assert.equal(c.lazy.then, 0, "a Promise subclass with its own then(): then() is not called (guard)");
+  assert.deepEqual(c.lazy.errors, []);
+  assert.deepEqual([c.handled.errors, c.handled.unhandled.length], [["H"], 1], "a returned promise the handler had caught: one error, one unhandledRejection");
+  assert.deepEqual([c.getter.errors, c.getter.unhandled], [[], ["SAME"]], "a rejection whose message getter throws: no error; the unhandledRejection reason is the rejected object itself (guard)");
+});
+
+// --- A7 (P3-4): a failed start (a plain Event with no message) --------------
+function spawnMaybeFailing(h, fail) { M3.fail = fail; try { h.spawn(); } finally { M3.fail = false; } return h; }
+const call7 = (h) => outcome(h.call("echo", 7, { timeout: 60 }), 200);
+test("A7a. a call() after a failed start rejects at once", async () => {
+  await withMock(async () => {
+    const h = spawnMaybeFailing(mkEcho(), true);
+    const early = call7(h); await delay(0);
+    assert.equal(await early, "REJ lite-worker: worker error");
+    assert.match(await call7(h), /^REJ .*failed to start/);
+    h.destroy();
+  });
+});
+test("A7b. an uncaught error with a message does not condemn a live worker (guard)", async () => {
+  await withMock(async () => {
+    const h = spawnMaybeFailing(mkEcho(), false);
+    h._worker.onerror(Object.assign(new Event("error"), { message: "U raw" }));
+    assert.equal(await call7(h), "ok 7");
+    h.destroy();
+  });
+});
+test("A7c. messageerror does not condemn a live worker (guard)", async () => {
+  await withMock(async () => {
+    const h = spawnMaybeFailing(mkEcho(), false);
+    h._worker.onmessageerror(new Event("messageerror"));
+    assert.equal(await call7(h), "ok 7");
+    h.destroy();
+  });
+});
+test("A7d. terminate() + spawn() clears the failed-start state (guard)", async () => {
+  await withMock(async () => {
+    const h = spawnMaybeFailing(mkEcho(), true); await delay(0);
+    h.terminate(); spawnMaybeFailing(h, false);
+    assert.equal(await call7(h), "ok 7");
+    h.destroy();
+  });
+});
+test("A7e. a message from the worker clears the failed-start state (guard)", async () => {
+  await withMock(async () => {
+    const h = spawnMaybeFailing(mkEcho(), false);
+    h._worker.onerror(new Event("error")); h.post("none", 1);
+    h._worker.postMessage({ t: "none", i: 99, d: null }); await delay(0);
+    assert.equal(await call7(h), "ok 7");
+    h.destroy();
+  });
+});
+test("A7f. a call() made inside onError after a failed start is refused as such", async () => {
+  await withMock(async () => {
+    let h, p = null;
+    h = mkEcho({ onError: () => { p = call7(h); } });
+    spawnMaybeFailing(h, true); await delay(0);
+    assert.match(await p, /^REJ .*failed to start/);
+    h.destroy();
+  });
+});
+
+// --- A8 (P3-5): a constructor that throws ------------------------------------
+test("A8. spawn(): a throwing Worker constructor keeps its error, leaks no Blob URL, and spawn() can be retried", async () => {
+  await withMock(async () => {
+    const h = mkEcho(), e0 = new Error("CSP"), u0 = sources.size;
+    M3.ctorThrow = e0;
+    try { assert.throws(() => h.spawn(), (e) => e === e0); } finally { M3.ctorThrow = null; }
+    assert.equal(sources.size - u0, 0, "live Blob URLs");
+    assert.equal(h.spawned, false);
+    h.spawn();
+    assert.equal(await outcome(h.call("echo", 3)), "ok 3");
+    h.destroy();
+  });
+});
+
+// --- A9 (P3-2): a reply that cannot be cloned --------------------------------
+test("A9. a handler that returns a function: call() rejects with DataCloneError, not a timeout", async () => {
+  await withMock(async () => {
+    const h = defineWorker((ctx) => { ctx.on("f", () => () => 1); }).spawn();
+    let name = "none";
+    await Promise.race([h.call("f", null, { timeout: 150 }).catch((e) => { name = e.name; }), delay(300)]);
+    assert.equal(name, "DataCloneError");
+    h.destroy();
+  });
+});
+
+test("A9b. real thread: a reply that cannot be cloned rejects its call(), and the worker goes on (LEDGER F10)", async () => {
+  const r = await runChild([], "reply", [], 20000);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "DataCloneError | next call 2");
+});
+test("A9c. reply() with a value that cannot be cloned does not throw into the handler; the call() rejects", async () => {
+  await withMock(async () => {
+    const h = defineWorker((ctx) => { ctx.on("f", (d, reply) => { let s = "returned"; try { reply(() => 1); } catch (e) { s = "threw"; } ctx.post("saw", s); }); }).spawn();
+    let saw = "none", name = "none"; h.on("saw", (d) => { saw = d; });
+    await Promise.race([h.call("f", null, { timeout: 150 }).catch((e) => { name = e.name; }), delay(300)]);
+    await delay(0);
+    assert.equal(name, "DataCloneError"); assert.equal(saw, "returned");
+    h.destroy();
+  });
+});
+
+// --- A10 (P3-6): _onErr, law 8 -------------------------------------------------
+const fire = (w, m) => w.onerror({ type: "error", message: m, error: new Error(m) });
+test("A10a. onError: terminate + spawn + call: the new call is answered", async () => {
+  await withMock(async () => {
+    let p, h;
+    h = mkEcho({ onError: () => { h.terminate(); h.spawn(); p = h.call("echo", 5); } }).spawn();
+    fire(h._worker, "U");
+    assert.equal(await outcome(p), "ok 5");
+    h.destroy();
+  });
+});
+test("A10b. onError that throws: its error comes out, the pending call is rejected, pending 0", async () => {
+  await withMock(async () => {
+    const X = new Error("X");
+    const h = defineWorker((ctx) => { ctx.on("hang", () => {}); }, { onError: () => { throw X; } }).spawn();
+    const p = outcome(h.call("hang"));
+    try {
+      assert.throws(() => fire(h._worker, "U"), (e) => e === X);
+      assert.equal(h._pending.size, 0, "pending");
+      assert.equal(await p, "REJ U");
+    } finally { h.destroy(); }
+  });
+});
+test("A10d. an on('error') listener that throws: its error comes out, the pending call is rejected, pending 0", async () => {
+  await withMock(async () => {
+    const X = new Error("X");
+    const h = defineWorker((ctx) => { ctx.on("hang", () => {}); }).spawn(); h.on("error", () => { throw X; });
+    const p = outcome(h.call("hang"));
+    try {
+      assert.throws(() => fire(h._worker, "U"), (e) => e === X);
+      assert.equal(h._pending.size, 0, "pending");
+      assert.equal(await p, "REJ U");
+    } finally { h.destroy(); }
+  });
+});
+test("A10c. onError that only terminates: the pending call sees 'worker terminated' (guard)", async () => {
+  await withMock(async () => {
+    let h;
+    h = defineWorker((ctx) => { ctx.on("hang", () => {}); }, { onError: () => h.terminate() }).spawn();
+    const p = outcome(h.call("hang"));
+    fire(h._worker, "U");
+    assert.equal(await p, "REJ lite-worker: worker terminated");
+    h.destroy();
+  });
+});
+
+// --- A11 (P3-7): the frameChannel consumer ----------------------------------
+// A transport stub: on(type) / onRaw(fn) hand back off() functions that log their name and may throw.
+function fcStub(o = {}) {
+  const t = {
+    ons: {}, offs: [], raw: null,
+    on(k, f) { t.ons[k] = f; return () => { t.offs.push("sab"); if (o.sab) throw o.sab; }; },
+    onRaw(f) { t.raw = f; return () => { t.offs.push("raw"); if (o.raw) throw o.raw; }; },
+    post() {}, send() {}
+  };
+  return t;
+}
+const FC_BL = 32;
+const fcOffer = (size) => ({ sab: new SharedArrayBuffer(size), byteLength: FC_BL, count: 2 });
+const fcMake = (t) => frameChannel(t, { bytes: FC_BL }, { role: "consumer", count: 2 });
+test("A11a. consumer offered a SharedArrayBuffer that is too short: RangeError, stays on the ring, a good offer attaches", { skip: !SAB_OK }, () => {
+  const t = fcStub(), c = fcMake(t);
+  for (const size of [8, 16, 16 + FC_BL]) { // the real need is 16 + 2 * 32 = 80
+    assert.throws(() => t.ons["lw:fc:sab"](fcOffer(size)), RangeError, "size " + size);
+    assert.equal(c.mode, "transfer", "mode at size " + size);
+  }
+  t.raw(new Uint8Array(FC_BL).fill(9).buffer);
+  const d = new Uint8Array(FC_BL);
+  assert.equal(c.readInto(d), true); assert.equal(d[3], 9, "the ring delivers");
+  assert.deepEqual(t.offs, []);
+  t.ons["lw:fc:sab"](fcOffer(16 + 2 * FC_BL));
+  assert.equal(c.mode, "shared"); assert.deepEqual(t.offs, ["raw"]);
+  c.dispose(); assert.deepEqual(t.offs, ["raw", "sab"]);
+});
+test("A11b. consumer dispose() with a throwing off(): its error comes out, the second off() ran once, mode transfer", { skip: !SAB_OK }, () => {
+  const E1 = new Error("off1"), t = fcStub({ raw: E1 }), c = fcMake(t);
+  t.raw(new ArrayBuffer(FC_BL));
+  assert.throws(() => c.dispose(), (e) => e === E1);
+  assert.deepEqual(t.offs, ["raw", "sab"]);
+  assert.equal(c.mode, "transfer");
+  assert.equal(c.read(), null);
+  c.dispose(); assert.deepEqual(t.offs, ["raw", "sab"], "a second dispose() runs nothing");
+});
+test("A11d. consumer dispose() in shared mode with a throwing off(): its error comes out, the SharedArrayBuffer is released", { skip: !SAB_OK }, () => {
+  const E1 = new Error("off1"), t = fcStub({ sab: E1 }), c = fcMake(t);
+  t.ons["lw:fc:sab"](fcOffer(16 + 2 * FC_BL));
+  assert.equal(c.mode, "shared");
+  assert.throws(() => c.dispose(), (e) => e === E1);
+  assert.equal(c.mode, "transfer");
+  assert.equal(c.read(), null);
+});
+test("A11c. a raw off() that throws at the attach: its error comes out, mode shared, dispose() throws nothing, raw off() ran once in all", { skip: !SAB_OK }, () => {
+  const E1 = new Error("off1"), t = fcStub({ raw: E1 }), c = fcMake(t);
+  assert.throws(() => t.ons["lw:fc:sab"](fcOffer(16 + 2 * FC_BL)), (e) => e === E1);
+  assert.equal(c.mode, "shared");
+  assert.equal(c.read(), null);
+  c.dispose();
+  assert.deepEqual(t.offs, ["raw", "sab"], "raw off() once");
+});
+
+// --- A12 (P3-1, the hot paths): the GC budget -------------------------------
+const gcCounts = (n) => ["post", "send", "ctxSend"].map((k) => k + "=" + JSON.stringify(n[k])).join(" ");
+async function allocRun(control) {
+  const r = await runChild(["--expose-gc"], "alloc", control ? [control] : [], 180000);
+  assert.equal(r.killed, false, "child killed");
+  assert.equal(r.code, 0, (r.stdout + r.stderr).trim());
+  return JSON.parse(r.stdout);
+}
+test("A12. GC budget: 4,000,000 each of post(), send(), worker ctx.send(): minor 0, major 0, other 0 (guard)", async () => {
+  // ctx.post() allocates today (`transfer || []`): it has no gate.
+  const n = await allocRun(null);
+  for (const k of ["post", "send", "ctxSend"]) assert.deepEqual(n[k], { minor: 0, major: 0, other: 0 }, gcCounts(n));
+});
+// Must-fail controls: the budget has teeth only if the same window sees an allocation.
+test("A12 control: a fresh envelope per post() is seen by the post() window (minor >= 3)", async () => {
+  const n = await allocRun("freshPost");
+  assert.ok(n.post.minor >= 3, gcCounts(n));
+});
+test("A12 control: a fresh [ab] per send() is seen by the send() window (minor >= 3)", async () => {
+  const n = await allocRun("freshSend");
+  assert.ok(n.send.minor >= 3, gcCounts(n));
+});
+test("A12 control: a fresh [ab] in __xfer is seen by the ctx.send() window (minor >= 3)", async () => {
+  const n = await allocRun("freshXfer");
+  assert.ok(n.ctxSend.minor >= 3, gcCounts(n));
+});
+
+// --- A13 (P3-1): retention of failing calls -----------------------------------
+test("A13. 4,096 failing call()s with timeout 60000: no pending entry, no payload alive after three settles", async () => {
+  // A forced GC without --expose-gc: the same flag, switched on at run time.
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc");
+  const settle = () => { gc(); return delay(50); };
+  const h = defineWorker(() => {});
+  h._worker = { postMessage(m) { structuredClone(m); }, terminate() {} }; // a payload with a function cannot be cloned
+  const refs = [];
+  // In a function of its own: on Node 22 the suspended async frame keeps the last `p` of a loop body alive.
+  const one = () => { const p = { f() {} }; refs.push(new WeakRef(p)); return h.call("x", p, { timeout: 60000 }).catch(() => {}); };
+  try {
+    for (let i = 0; i < 4096; i++) await one();
+    await settle(); await settle(); await settle();
+    let live = 0; for (const r of refs) if (r.deref() !== undefined) live++;
+    assert.equal(h._pending.size, 0, "pending entries");
+    assert.equal(live, 0, "payloads still alive");
+  } finally { h.terminate(); } // clears the leaked timers of a failing build; after the verdict
+});
