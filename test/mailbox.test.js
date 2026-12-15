@@ -5759,8 +5759,12 @@ test("B5b A10 (e) control: settleAfterPost -> 1 waiter", B5B_T, async () => {
   const s = await b5bA10e(await b5bMb("settleAfterPost")); assert.equal(s.waiters, 1, b5bShow(s));
 });
 // (f) Bounded retries (the hook throws on every consumer ack up to BOUND 1000; `attempts` counts every ack post).
-const B5B_A10F = `
+// `until` names the leg whose count a control reads: it sleeps 20 ms, waits for the count to pass BOUND (30 s deadline),
+// then 20 ms more for an attempt too many. armOnHead and failArmNoState retry through one waitAsync task each: ci runners
+// got 161 to 987 in 20 ms. retryAlways needs no wait: it loops in microtasks, so no timer fires before its last attempt.
+const b5bA10f = (until) => `
   const L = { capacity: 4, words: 1 }, out = {}, BOUND = 1000;
+  const settle = async (leg, r) => { await b5bSleep(20); if (leg !== ${JSON.stringify(until)}) return; const t0 = Date.now(); while (r.n <= BOUND && Date.now() - t0 < 30000) await b5bSleep(1); await b5bSleep(20); };
   const lane = (kind, cm, pm) => { const w = b5bWire(kind), r = { w, n: 0, got: [] }; r.c = mb(w.b, L, { role: "consumer", mode: cm, onRecord: (x, f) => r.got.push(x[f]) }); r.p = mb(w.a, L, { role: "producer", mode: pm }); r.throwing = (k) => { w.hook = (e, t) => (e === "C" && t === "lw:mb:ack" ? (++r.n <= k ? 1 : 0) : 0); }; return r; };
   const end = (r) => { r.w.hook = null; try { r.c.dispose(); } catch (e) {} try { r.p.dispose(); } catch (e) {} };
   { // 1 fallback record, transfer: 2 attempts, watching true; a second record: 3
@@ -5769,11 +5773,11 @@ const B5B_A10F = `
     out.fb = { one, two: r.n, watching: r.c.watching }; end(r); }
   { // a SAB record as the event: auto lane, 1 fallback record before the attach, then one SAB record: 3
     const r = lane("manual", "auto", "auto"); r.w.b.pump(); r.w.a.pump(1); r.c.watch(); await b5bSleep(3); r.throwing(BOUND);
-    r.p.push([1], 0); r.w.b.pump(); await b5bSleep(20); const one = r.n; r.w.a.pump(); const att = r.p.attached, z = r.p.push([2], 0); await b5bSleep(20);
+    r.p.push([1], 0); r.w.b.pump(); await b5bSleep(20); const one = r.n; r.w.a.pump(); const att = r.p.attached, z = r.p.push([2], 0); await settle("sab", r);
     out.sab = { one, att, z, two: r.n, watching: r.c.watching }; end(r); }
   { // SAB lane, one fallback record whose ack is owed, P1 disposed: 2
     const r = lane("manual", "auto", "auto"); r.w.b.pump(); r.w.a.pump(1); r.c.watch(); await b5bSleep(3); r.throwing(BOUND);
-    r.p.push([1], 0); r.w.a.pump(); const att = r.p.attached; r.p.dispose(); await b5bSleep(5); r.w.b.pump(); await b5bSleep(20);
+    r.p.push([1], 0); r.w.a.pump(); const att = r.p.attached; r.p.dispose(); await b5bSleep(5); r.w.b.pump(); await settle("ended", r);
     out.ended = { att, n: r.n }; end(r); }
   { // 3 failures, watch() after the second: 4 attempts, push 0
     const r = lane("manual", "transfer", "transfer"); r.w.pump(); r.c.watch(); await b5bSleep(3);
@@ -5788,6 +5792,7 @@ const B5B_A10F = `
     o.after = r.p.push([5], 0); for (let i = 6; i <= 8; i++) r.p.push([i], 0); r.w.pump(); await b5bSleep(10); r.w.pump(); await b5bSleep(5);
     o.order = r.got.join(); o.watching = r.c.watching; out[how] = o; end(r); }
   return out;`;
+const B5B_A10F = b5bA10f("");
 const B5B_A10F_REF = {
   fb: { one: 2, two: 3, watching: true }, sab: { one: 2, att: true, z: 0, two: 3, watching: true }, ended: { att: true, n: 2 },
   rewatch: { two: 2, n: 4, push: 0 },
@@ -5801,10 +5806,10 @@ test("B5b A10 (f) control: retryAlways -> 1001 attempts on one fallback record (
   const s = b5bChildX(b5bText("retryAlways"), B5B_A10F); assert.equal(s.fb.one, 1001, b5bShow(s.fb));
 });
 test("B5b A10 (f) control: armOnHead -> 1001 attempts with a SAB record as the event (child)", B5B_T, () => {
-  const s = b5bChildX(b5bText("armOnHead"), B5B_A10F); assert.equal(s.sab.two, 1001, b5bShow(s.sab));
+  const s = b5bChildX(b5bText("armOnHead"), b5bA10f("sab")); assert.equal(s.sab.two, 1001, b5bShow(s.sab));
 });
 test("B5b A10 (f) control: failArmNoState -> 1001 attempts after P1 ended (child)", B5B_T, () => {
-  const s = b5bChildX(b5bText("failArmNoState"), B5B_A10F); assert.equal(s.ended.n, 1001, b5bShow(s.ended));
+  const s = b5bChildX(b5bText("failArmNoState"), b5bA10f("ended")); assert.equal(s.ended.n, 1001, b5bShow(s.ended));
 });
 test("B5b A10 (f) control: watchKeepsSpent -> 3 attempts, push 1 (child)", B5B_T, () => {
   const s = b5bChildX(b5bText("watchKeepsSpent"), B5B_A10F); assert.deepEqual([s.rewatch.n, s.rewatch.push], [3, 1], b5bShow(s.rewatch));
