@@ -28,6 +28,8 @@ lane P: tier M10, L5 d3 under a watched consumer, C10-r), ea1b8cd (the ci fix), 
 hosted nightly and ci on ac52340; folded in by lane S. M5 (MPMC) is a design, not code.
 D21, the closing of D17 and the 2026-12-15 updates of C18, D10, D11, D15 and D18 come from wave 6 lane T (the torture
 gates).
+B14, C19, the closing of F18, the 2026-12-15 update of A5 and the end of C18 come from wave 6 lane R: 2032085 (test waits)
+and 3c2fd5b (the F18 fix). The hybrid push() of A5 (c) was declined; no code came of it.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -178,6 +180,14 @@ and shows no loss on x86. Lane B had measured (b) at 4 and 16 words only, the be
 width: sweep the widths before ruling.
 **Source.** `AV/laneb/RESULT.md` L-13 to L-23; `.handoff/research/b5/raw/p1-time.txt` and
 `raw/run1/`; `.handoff/research/b5-hybrid/RESULT.md`.
+**Update, 2026-12-15 (wave 6 lane R).** (c) DECLINED: it does not still inline. Spliced into 4ff6aa47 and 1e3403c5 it takes
+push() from 251 to 304 bytes of bytecode, and TurboFan no longer inlines drain() into a function that calls both push() and
+drain(): 1 call site -> 0 with i32 x 4, f64 x 4, f64 x 16 and both types, budget used 805 -> 490 of 920 (decision counts, 3
+runs a side, Node v26.8.2, arm64). With push() in one function and drain() in another, as on two threads, no decision
+changes (1e3403c5 only). What the lost inlining costs was not timed; nothing ran on x86. push() is unchanged.
+Source: `.handoff/lanes-w6/hp/RESULT.md`.
+**Reopen (c) only if:** the second copy loop fits and drain() keeps its place: a smaller push() or drain(), or another V8
+budget.
 **Reopen only if:** (a) or (b) beats (c) across two threads at every width from 2 to 32, A/A inside
 its spread and the slow control caught, with every anchor still occurring once.
 
@@ -608,8 +618,25 @@ line), deferBareClose (record 2 not delivered) and dropReturn (the record comes 
 and change. The value the engine uses is the one it validates; options.mode and options.id are read twice the same
 way.
 **Source.** `.handoff/b5/RULINGS-w6.md` Q-O1; `.handoff/b5/b5b/b2/w2-frozen.log`, `w2-new.log`, `fix1/npmtest.log`;
-`.handoff/lanes-w6/O/rv/REVIEW-b2.md`. What is left in defer(): F18.
-**Reopen only if:** a failure inside defer() loses the pass or leaves a port open.
+`.handoff/lanes-w6/O/rv/REVIEW-b2.md`. The handler's own close(): B14.
+**Reopen only if:** a failure inside defer() loses the pass or leaves a port open (but see B14, Limit).
+
+### B14. A port1.close() that threw in defer()'s handler stopped the deferred passes (was F18)
+
+**Found.** 2026-12-15, round 1 of the review of B5b B2. Where a self-notify wakes at once (A14), defer() gives the next pass a
+task through a MessageChannel. Its handler called close(), then turn(). A close() that threw skipped turn() and left `hop`
+true, so no deferred pass ran on that lane again; what was pushed later waited for a drain() by hand or a new watch().
+**Evidence.** 2026-12-15, M4 Pro, Node v26.8.2, host PRELIMINARY, at-once wake emulated, close() made to throw after it closed
+the real port. Old handler: 1 of 4 records, 1 uncaught error. New: 4 of 4 through 3 channels, every port closed, 0 uncaught.
+No record was lost, and no real close() is known to throw.
+**Verdict.** FIXED in 3c2fd5b: the handler catches what close() throws and always runs turn(). The error is dropped on
+purpose: the caller can do nothing about it, and an uncaught error ends a Node process by default. Test "B5b A5:
+port1.close() throws in defer()'s handler ..."; control deferBareTurn, the old handler. npm test 554 of 554, torture 24
+of 24 tiers, one run each, host PRELIMINARY.
+**Limit.** By reading: a close() that throws BEFORE it closes leaves that port open, one for each deferral. The engine has no
+other way to close it.
+**Source.** `.handoff/lanes-w6/R/rv/r1-logs/`; `.handoff/lanes-w6/R/gate-R1/`; F18 for the first run.
+**Reopen only if:** a failure inside that handler loses the pass.
 
 ---
 
@@ -887,12 +914,33 @@ see D11; the change has not run on hosted yet.
 Throttled, 10 of 10 runs pass; with one attempt too many planted all three controls fail in 10 of 10 ("1002 !== 1001");
 with the real engine in place of the mutant they fail too. The window is for the attempt too many only. On the first
 hosted run with the fix (49467888107, bd2134c) both controls passed in all 8 jobs that run npm test.
-**Same class, open.** That run was red in 1 of 9 jobs (Linux, Node 26.8.2) by another test, "B5b A8": drain() gave 0 of 5
-records after a fixed 5 ms wait for the attach. By reading: the pushes went out over the fallback. Not proved by a run.
-The next run on the same commit (49468540965) was green in all 9 jobs: it fails now and then.
+**Same class, in other tests.** That run was red in 1 of 9 jobs (Linux, Node 26.8.2) by another test, "B5b A8": C19.
 **Source.** `.handoff/lanes-w6/main/a10f/logs/run2.out`, `logs1/run.out`; `.handoff/lanes-w6/S/ci/`.
 **Reopen only if:** a test reads, after a fixed number of ms, an exact count that needs one event-loop task per step, or
 expects an attached lane then. (The control retryAlways may: it loops in microtasks.)
+
+### C19. A fixed sleep taken for "the lane is attached"
+
+**Found.** 2026-12-15, hosted ci 49467888107 (bd2134c, ubuntu-latest, Node 26.8.2): 551 of 552, "B5b A8" read drain() 0 where 5
+is wanted. The next run on the same commit (49468540965) was green in all 9 jobs. The engine is not at fault.
+**Cause.** The test pushed 5 ms after it made the lane. The test transport b5bWire("auto") delivers each message through a
+setImmediate of its own, and the handshake needs 2 turns of the event loop. After a stall of the host the 5 ms timer is due
+before those turns have run. Pushed after 0 turns, 5 of 5 pushes return FULL; after 1 turn all 5 are accepted over the
+fallback. drain() gives 0 in both, and the 5 accepted ones come 20 turns later, in order (one run).
+**Evidence.** M4 Pro, Node v26.8.2, 2026-12-15, the thread kept busy in every sleep until its timer is due: the old text fails
+20 of the 112 B5b tests (2 runs, the same 20), the new one 0 of 112 in 5 runs. Two of the 20 are A11 and its control, through
+a 60 ms clock in A11's producer thread. mailbox.test.js without the stall: 412 of 412.
+**Verdict.** FIXED in 2032085, tests only: b5bSleep() takes 20 turns of the event loop after its timer; three tests that counted
+200 deliveries in 50 or 120 ms wait for the count; A11's producer thread ends when the main thread tells it to. Not changed,
+safe by reading: byNap and the two 20 ms waits in "worker side: ctx.mailbox round-trip" (their stand-in delivers in a
+microtask, before any timer), and the GC settle in mailbox-slab-copy.test.js.
+**Beside it: not inside a memory window.** The same 20 turns in A12's own sleep spoiled its reading. Without them 10 of 10 runs
+read 0.447 to 0.451 B per message on the shared lane; with them 6 runs read -9.8 to 13.7, and one of the 6 failed. A12 keeps
+its plain sleep.
+**Source.** `.handoff/lanes-w6/R/a8/` (the ci log); `.handoff/lanes-w6/main/a8/`; `.handoff/lanes-w6/R/r1b/` (gate.out,
+gate-round1.out, logs/, logs-round1/, late.log);
+`.handoff/lanes-w6/R/rv/r1-logs/a8run.log`.
+**Reopen only if:** a test takes a number of ms for an event it can wait for, or extra turns go into a memory window.
 
 ---
 
@@ -1404,14 +1452,14 @@ Moved to B10 (41ea17a, 2026-12-14).
 | Finding | State at ba40d8d | Evidence | Full entry |
 |---|---|---|---|
 | F-04 gate red, no mailbox lane, no tsc | budget RULED 2026-12-15, 128 KiB raw (bd2134c), gate green; no mailbox lane in it, no tsc: OPEN | run | C3 |
-| F-05 i32 / f64 lanes share feedback | PLANNED after B5b, conditional | run, two threads | A5 |
+| F-05 i32 / f64 lanes share feedback | DECLINED 2026-12-15: the branch costs drain() its inlining | run, two threads; inlining counts | A5 |
 | F-06 drain() check can be one compare | OPEN, optional | below | - |
 | F-07 gate blind to transient allocation | CLOSED by tier M9 (a24d22d) | run | D1 |
 | F-08 M4 flake | FIXED by count, cause unknown | run | D6 |
 | F-09 frameChannel: two small holes | OPEN, low priority | below | - |
 
 - F-06: the shorter check is equivalent (7,140 cases, 0 mismatches; 123 / 123) and saves 7 bytes,
-  273 -> 266. drain() is still not inlined, so it buys nothing measured. "CONFIRMED, little value."
+  273 -> 266. drain() was not inlined at ba40d8d, so it bought nothing measured (for 4ff6aa47 see A5). "CONFIRMED, little value."
 - F-09: past 2^31 published frames `hasNew` stays false while `read()` works. And a plain
   ArrayBuffer with a forged prototype still upgrades a frameChannel to shared mode, past the check
   added in ab45a4c; the mailbox refuses the same buffer (nak why 6). Both shown by a run,
@@ -1527,7 +1575,7 @@ that lane again. watch() delivers what waits, through a pass of its own; by read
 **Evidence.** One run, Node v26.8.2, at-once wake emulated, close() made to throw: 1 delivered, 1 pending, 1
 uncaught error; another push, still 1; watch() again, all 3 in order. The same on ac52340 and on
 B5b B2 (38a6aff9, the same code tokens as 4ff6aa47).
-**State.** OPEN, not planned. No real close() is known to throw. No record is lost.
+**State.** Moved to B14 (3c2fd5b, 2026-12-15). No real close() is known to throw. No record was lost.
 **Source.** `.handoff/lanes-w6/O/rv/REVIEW-b2.md` round 1, NITS and answer 1;
 `.handoff/lanes-w6/O/rv/probes/probe2.log`.
 **Reopen only if:** fixed without this schedule as a gate.

@@ -1116,7 +1116,8 @@ are under `.handoff/`; tests are the "B5b ..." titles in test/mailbox.test.js, D
   a longest gap of 50 to 153 ms without the deferral, 100 to 103 and 6.0 to 7.3 ms with it, 0 lost in
   both (research/browsers-2026-12-14/). The tests emulate the at-once wake (A5, controls `neverSet`,
   `clearFirst`, `dropped`). B5b B2 (Q-O1): when `postMessage` throws, `defer()` closes port1, which
-  kept a Node process alive (A5, control `deferNoClose`).
+  kept a Node process alive (A5, control `deferNoClose`). A `close()` that throws in the deferred
+  task is caught, and the pass runs (A5, control `deferBareTurn`; LEDGER B14).
 - **Replacement** (Q-W5). A producer that ends does not end the watch: `watching` stays true with no
   waiter, and the next producer's offer or record starts the next pass (A6, control `stopOnState`).
 - **A throwing `onRecord`** always ends the watch, also in a `drain()` called by hand (Q-W7, Q-W8):
@@ -1148,8 +1149,7 @@ are under `.handoff/`; tests are the "B5b ..." titles in test/mailbox.test.js, D
   Q-W12 (-w3d), Q-W13 (-w3e), Q-L1 (-w5: A10 (b) has no control that fails it), Q-O1 (-w6).
 - **What it does not do.** No timer poll and no frame loop drives it (setTimeout is only defer()'s
   fallback). A sleeping consumer does not keep a Node process alive (b5/b5b/b2/facts.log). It does
-  not report a dead producer. What waitAsync allocates per wait is not measured. A `port1.close()`
-  that throws when the deferred task comes leaves the pass undone until `watch()` is called (LEDGER
-  F18, open). Where the wake comes at once, a producer on the consumer's own thread that pushes from
-  a promise job for every record still keeps the turn: 0 setImmediate turns in 200 records
-  (emulated, prototype, b5/review4/out/b2.log).
+  not report a dead producer. What waitAsync allocates per wait is not measured. Where the wake
+  comes at once, a producer on the consumer's own thread that pushes from a promise job for every
+  record still keeps the turn: 0 setImmediate turns in 200 records (emulated, prototype,
+  b5/review4/out/b2.log).

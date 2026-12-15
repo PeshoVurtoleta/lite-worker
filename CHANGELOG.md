@@ -117,7 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `test/mailbox-slab-copy.test.js` do the same for the slab lane.
 - `test/Worker.test.js`: 3 tests for the `readInto()` fix and 33 for the handle
   and runtime fixes above, some on real threads or in a child process. 22 of
-  the 33 fail on the engine before those fixes. `npm test` runs 552 tests.
+  the 33 fail on the engine before those fixes. `npm test` runs 554 tests.
 - `npm run torture` has 24 tiers. New: FT (`readInto()` against a real producer
   thread; a build with no re-check must tear on every CPU, the old text must
   tear on arm64) and twelve tiers for the mailbox (M1 to M10, MC, MO).
