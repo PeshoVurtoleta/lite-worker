@@ -459,7 +459,12 @@ function makeFrameChannel(transport, layout, options) {
 //   producer line  [32] TAIL     next position to write; the store publishes
 //                  [33] FBN      fallback records the producer sent before
 //                                the switch (below): 0 at construction, stored
-//                                once at the switch, before the first TAIL store
+//                                once at the switch, before the first TAIL
+//                                store. Read by the consumer: fbGate(), held()
+//                                (`pending`), seal() (its copy), and pass(),
+//                                which, unless its drain() threw, does not arm
+//                                while fewer than FBN fallback records are
+//                                delivered
 //                  [34] HEADC    the producer's copy of HEAD: re-read from
 //                                word 0 only when the copy shows no free slot,
 //                                stored only when there is room
@@ -474,10 +479,15 @@ function makeFrameChannel(transport, layout, options) {
 //                  [69] SLOTS    slab slots: CAP on a slab lane (0: no slab)
 //                  [70] SLOT_BYTES  bytes per slab slot: exactly slotWords *
 //                                elt, not rounded (0: no slab)
-//                  [72] ARMED    nonzero while a consumer waits on TAIL: that
-//                                consumer writes it (drain() never waits and
-//                                never writes it); push() loads it after each
-//                                TAIL store
+//                  [72] ARMED    1 while a watched consumer sleeps on TAIL; only
+//                                the consumer writes it. arm() stores 1 before
+//                                its wait. 0 comes from onWake() (the last wake
+//                                that was out), settle() (the watch or this SAB
+//                                ends), rewait() (more records came since the
+//                                pass read TAIL) and an arm() that throws. On a
+//                                lane that is not watched drain() writes
+//                                nothing here. push() and pushSlab() load it
+//                                after each TAIL store
 //   payload        byte 384: CAP * W elements of TYPE; record at position p
 //                  is elements [(p & (CAP - 1)) * W, + W) of the payload view.
 //   slab           a slab lane only, after the payload (stride, below): CAP
@@ -495,18 +505,23 @@ function makeFrameChannel(transport, layout, options) {
 // STATE is 0 from the producer's construction and goes to 1 once, for good. The
 // producer stores 1 when it gives up its SAB: dispose(), a nak, a bye that ends
 // the lane, a construction that failed, a corrupt position found at FULL,
-// terminate() on main. A
-// consumer that attached stores 1 when it ends: dispose(), a fail-closed stop,
-// terminate() on main, a construction that failed after attaching. It also
-// stores 1 when it lets go of this SAB to serve a newer producer. One that ends
-// before it attached has no SAB and stores nothing. push() reads STATE only
-// when the ring is full: 1 there means the consumer takes no more records, so
-// push() returns RETIRED, not FULL. With a free slot it learns of that end from
-// the bye, when one comes (lw:mb:bye, below). A producer of generation 2 or later also
-// reads it when a hello arrives (lw:mb:sab, below). The consumer reads it only
-// on an offer it can read as a SAB: a retired one gets no answer, and the next
-// producer's offer is handled as usual. Once attached it does not read STATE:
-// it still delivers what a retired producer had published.
+// terminate() on main; each time it then wakes a consumer that sleeps on TAIL
+// (drop()). A consumer that attached stores 1 when it ends: dispose(), a
+// fail-closed stop, terminate() on main, a construction that failed after
+// attaching. It also stores 1 when it lets go of this SAB to serve a newer
+// producer. One that ends before it attached has no SAB and stores nothing.
+// push() reads STATE only when the ring is full: 1 there means the consumer
+// takes no more records, so push() returns RETIRED, not FULL. With a free slot
+// it learns of that end from the bye, when one comes (lw:mb:bye, below). The
+// producer's `pending` reads STATE too, and so does a producer of generation 2
+// or later when a hello arrives (lw:mb:sab, below). The consumer reads it in
+// three places. serve(), on an offer it can read as a SAB: a retired one gets
+// no answer, and the next producer's offer is handled as usual. pass(), before
+// its drain(): after a 1 it does not arm on that SAB. arm(), after its wait is
+// in: a 1 (the producer ended since pass() looked) ends that wait, and one more
+// pass runs. None of them stops a delivery or ends the watch: drain() does not
+// read STATE, so the consumer still delivers what a retired producer had
+// published.
 // roundUp128(x) = (x + 127) & ~127. elt = 4 (i32) or 8 (f64).
 //   SLOTS = 0:  stride = 384 + roundUp128(CAP * W * elt) + 128 (trailing gap)
 //   SLOTS > 0:  slab base S = 384 + roundUp128(CAP * W * elt) + 128;
@@ -642,9 +657,8 @@ function makeFrameChannel(transport, layout, options) {
 // lost on the way (the transport must deliver messages in order: a late one
 // would count as lost). If the old SAB holds records behind them, the consumer
 // fails closed and the new producer gets nak why 7; if not, the new producer is
-// served and nothing reports the loss. The
-// generation counter has no wrap handling: it runs out after 2^31 - 1 ended
-// producers on one transport.
+// served and nothing reports the loss. The generation counter has no wrap
+// handling: it runs out after 2^31 - 1 ended producers on one transport.
 // ---------------------------------------------------------------------------
 function makeMailbox(transport, layout, options) {
   var P = "lite-worker: mailbox";
@@ -831,8 +845,11 @@ function makeMailbox(transport, layout, options) {
     // a bye, and never cleared, a throwing post() included.
     var sent = false;
     // Teardown of the SAB side: a consumer that has not handled the offer yet
-    // finds it retired and ignores it; one that attached does not read STATE.
-    // The views go too: a listener left by a throwing off() must not pin the SAB.
+    // finds it retired and ignores it; one that attached still delivers what was
+    // published. The notify, sent whatever ARMED says, wakes a watched consumer
+    // that sleeps on TAIL: it runs one more pass and does not wait on this SAB
+    // again. One that is still arming finds STATE 1 after its wait (arm()). The
+    // views go too: a listener left by a throwing off() must not pin the SAB.
     var drop = function () {
       if (i32 !== null) { Atomics.store(i32, 65, 1); Atomics.notify(i32, 32, 1); }
       sv = null;
@@ -864,14 +881,15 @@ function makeMailbox(transport, layout, options) {
       if (mode === "auto") mode = "shared";
     };
     // Cold path of push: gate !== 0. Fallback: one lw:mb:rec per accepted
-    // record (a fresh typed array of W elements), credit-bounded: FULL at 0. Once
-    // the window is open, credit is always cap - (fbn - last). The copy and post()
-    // can both run foreign code that pushes, attaches or ends this lane.
-    // pushSlab() comes here too, with the slab arguments: a bad length returns 3
-    // right after the gate test (no repeat of a lost offer, `sent` not set), and
-    // the record is words + len elements. Both kinds share the one re-check after the
-    // copy, which reads gate AND credit. The fixed copy keeps its old indent
-    // inside the `else`: those lines stay byte-equal to the build before the slab.
+    // record (a fresh typed array of W elements), credit-bounded: FULL at 0.
+    // Once the window is open, credit is always cap - (fbn - last). The copy
+    // and post() can both run foreign code that pushes, attaches or ends this
+    // lane. pushSlab() comes here too, with the slab arguments: a bad length
+    // returns 3 right after the gate test (no repeat of a lost offer, `sent`
+    // not set), and the record is words + len elements. Both kinds share the
+    // one re-check after the copy, which reads gate AND credit. The fixed copy
+    // keeps its old indent inside the `else`: those lines stay byte-equal to
+    // the build before the slab.
     var slow = function (src, off, len, m, mo) {
       if (gate !== -1) return gate;
       if (slab && ((len >>> 0) !== len || len > slotW)) return 3;
@@ -1055,18 +1073,17 @@ function makeMailbox(transport, layout, options) {
       // already failed closed, and once its bye has come. After a bye a
       // REJECTED lane still returns 5, and one on the fallback with no record
       // sent returns FULL until the next consumer is here.
-      // With a free slot push() does not read STATE: after
-      // the consumer ended it returns OK until the bye comes or the ring is
-      // full, so at most CAP records in the SAB are accepted and never
-      // delivered. The fallback has no STATE: until the bye comes push() spends
-      // its credit there, then returns FULL. Around the switch both can happen:
-      // at most 2 x CAP records in all. HEAD is cached in word 34, in the SAB;
-      // neither HEAD nor TAIL is ever kept in a JS field. ARMED is loaded after
-      // the TAIL store, never reused from before it (a lost wake otherwise).
-      // Before the switch, and on a "transfer" lane, it takes slow(). There a
-      // push() that finds the window closed may repeat an offer whose post()
-      // threw. It accepts nothing: it returns FULL, or throws if that post()
-      // throws again.
+      // With a free slot push() does not read STATE: after the consumer ended
+      // it returns OK until the bye comes or the ring is full, so at most CAP
+      // records in the SAB are accepted and never delivered. The fallback has
+      // no STATE: until the bye comes push() spends its credit there, then
+      // returns FULL. Around the switch both can happen: at most 2 x CAP
+      // records in all. HEAD is cached in word 34, in the SAB; neither HEAD nor
+      // TAIL is ever kept in a JS field. ARMED is loaded after the TAIL store,
+      // never reused from before it (a lost wake otherwise). Before the switch,
+      // and on a "transfer" lane, it takes slow(). There a push() that finds
+      // the window closed may repeat an offer whose post() threw. It accepts
+      // nothing: it returns FULL, or throws if that post() throws again.
       push: function (src, off) {
         if (gate !== 0) return slow(src, off);
         var t = i32[32];
@@ -1118,8 +1135,9 @@ function makeMailbox(transport, layout, options) {
   // posting: fbDrain()'s ack post() is running, so a throw that reaches drain()
   // is the transport's, not onRecord's. own / hop: the self-notify of rewait()
   // may wake at once (Firefox); the pass after it then takes a task of its own
-  // (defer()). With watch() never called it makes no Atomics call and queues
-  // nothing.
+  // (defer()), whose channel closes when the task comes or its post() fails: an
+  // open port1 keeps a Node process alive. With watch() never called it makes no
+  // Atomics call and queues nothing.
   var canWait = wake !== "manual" && typeof Atomics !== "undefined" && typeof Atomics.waitAsync === "function";
   var watching = false, own = false, hop = false, inPass = false, pend = 0, wv = null, due = false, P0 = Promise.resolve(), posting = false, spent = false, run = null;
   function poke() { if ((watching || inPass) && !due) { due = true; P0.then(soon); } }
@@ -1142,7 +1160,7 @@ function makeMailbox(transport, layout, options) {
       ch.port1.onmessage = function () { ch.port1.close(); turn(); };
       ch.port2.postMessage(0);
       return;
-    } catch (e) {}
+    } catch (e) { try { ch.port1.close(); } catch (e2) { /* no channel, or close() threw */ } }
     try { setTimeout(turn, 0); return; } catch (e) {}
     turn();
   }
@@ -1182,16 +1200,18 @@ function makeMailbox(transport, layout, options) {
     if (wv !== null) return;
     arm(hv, Atomics.load(hv, 0));
   }
-  // terminate() calls this: take nothing new, keep what already arrived. An offer
-  // that waits is dropped without an answer. drain() still delivers the fallback
-  // ring, then the SAB records published by now: always a prefix of what push()
-  // accepted. It reads positions from hc, so a
-  // producer that still runs cannot add to them. The SAB's HEAD then stays where
-  // it is (a record in flight moves it once more), so that producer cannot
-  // overwrite them either. The id is free at once; the views stay until
-  // dispose(), or until a drain() that fails closed. The slab view sv stays as
-  // it is: later drains read the slots of those records from it. pv is the stop
-  // flag of a running drain(), not sv.
+  // terminate() calls this: take nothing new, keep what already arrived. An
+  // offer that waits is dropped without an answer. drain() still delivers the
+  // fallback ring, then the SAB records published by now: always a prefix of
+  // what push() accepted. It reads positions from hc, so a producer that still
+  // runs cannot add to them. The SAB's HEAD then stays where it is (a record in
+  // flight moves it once more), so that producer cannot overwrite them either.
+  // The id is free at once; the views stay until dispose(), or until a drain()
+  // that fails closed. The slab view sv stays as it is: later drains read the
+  // slots of those records from it. pv is the stop flag of a running drain(),
+  // not sv. A watched lane is woken and delivers what is left by itself: in one
+  // last pass, a microtask later, or, when the pass that is running called
+  // this, in a second drain() of that pass. Then its watch ends.
   function seal() {
     if (disposed || sealed) return;
     settle();
@@ -1228,13 +1248,14 @@ function makeMailbox(transport, layout, options) {
       try { transport.post("lw:mb:bye", { id: id, gen: g }); } catch (e) { /* dropped */ }
     });
   }
-  // Fail closed: mark STATE retired if attached, deliver nothing more, ever (drain
-  // returns 0; no record is taken). The id and the listeners go at dispose() or
-  // terminate(); until then a later producer is refused with why 7 when its offer
-  // comes. One whose offer was waiting is refused right here; with none waiting
-  // the producer served gets a bye, unless terminate() ran. Both after the
-  // teardown: post() may throw. The throw reaches the caller of drain(), or the
-  // transport when a record it delivered ended the lane.
+  // Fail closed: end the watch, mark STATE retired if attached, deliver nothing
+  // more, ever (drain returns 0; no record is taken). The id and the listeners
+  // go at dispose() or terminate(); until then a later producer is refused with
+  // why 7 when its offer comes. One whose offer was waiting is refused right
+  // here; with none waiting the producer served gets a bye, unless terminate()
+  // ran. Both after the teardown: post() may throw. The throw reaches the
+  // caller of drain(), or the transport when a record it delivered ended the
+  // lane.
   function kill() {
     var x = nx;
     watching = false; settle();
@@ -1353,7 +1374,9 @@ function makeMailbox(transport, layout, options) {
   // Move on to the newer producer whose offer is in nx. While records of the one
   // before it are left, a record in flight included, the offer waits: the drain()
   // that delivers the last of them calls this again. Then the old SAB is let go,
-  // marked retired, and the counts start from 0, like the new producer's own.
+  // marked retired, any wait on it is ended, and the counts start from 0, like the
+  // new producer's own. A watched lane goes on with the new one: its next pass is
+  // queued before the answer goes out, so it comes also when that post() throws.
   function adopt() {
     if (fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }
     if (i32 !== null) Atomics.store(i32, 65, 1);
@@ -1382,7 +1405,8 @@ function makeMailbox(transport, layout, options) {
       // A copy: a sync transport passes the producer's own object, which changes
       // when that producer ends.
       nx = { gen: g, sab: m.sab };
-      // No producer known yet counts as gen 1: adopt() then checks for records left.
+      // The pass of a watched lane is queued first, as in adopt(). No producer known
+      // yet counts as gen 1: adopt() then checks for records left.
       poke();
       if (g === (cg || 1)) serve(); else adopt();
     });
@@ -1454,32 +1478,35 @@ function makeMailbox(transport, layout, options) {
     // Fallback records come first (`view` is the lane's fallback ring), then
     // the SAB's (`view` is the payload view at byte 384). A slab lane calls
     // onRecord(view, offset, len, fixed, fixedOffset): the payload is
-    // view[offset .. offset + len), the fixed words fixed[fixedOffset ..
-    // + words); on the SAB view is the slab view and fixed the payload view, on
-    // the fallback both are the record's own array (offset = words, fixedOffset =
-    // 0). A bad slab length fails closed (slabDrain). The views are live only
+    // view[offset .. offset + len), the fixed words fixed[fixedOffset .. +
+    // words); on the SAB view is the slab view and fixed the payload view, on
+    // the fallback both are the record's own array (offset = words, fixedOffset
+    // = 0). A bad slab length fails closed (slabDrain). The views are live only
     // inside the callback; HEAD (fbHead on the fallback) is stored after it
     // returns, so a throw leaves that record to be redelivered by the next
-    // drain(). A fallback pass that completes posts one lw:mb:ack carrying the
-    // cumulative delivered count of the current producer. Once the records of a
-    // replaced producer are all delivered, drain() answers the new one's offer as
-    // its last step; if that post() throws, so does drain(), and the next one
-    // posts an ack instead. A drain() that fails closed posts a bye or a nak
-    // why 7, unless terminate() ran: it throws too if that post() does, and
-    // nothing repeats it. Returns the count delivered; 0 when disposed, dead or
-    // nested. The SAB is read only once FBN fallback records were delivered. A
-    // TAIL outside [HEAD, HEAD + CAP] is corrupt: mark STATE retired, detach
-    // (attached -> false) and deliver nothing more, ever (fail closed). The same
-    // happens to SAB records behind fallback records that were lost on the way,
-    // once a new producer's offer shows that they were. After terminate() on the
-    // handle it posts no ack and delivers only what this end had received, or
-    // could see published in the SAB, when terminate() ran: always a prefix of
-    // what push() accepted. Fallback
-    // records still in flight then are lost. The SAB records behind them (at
-    // most CAP) are dropped by the drain() that reaches them, which turns
-    // `attached` false; with no SAB record behind them nothing reports the
-    // loss. Called inside onRecord, terminate() ends a SAB pass after that
-    // record; the next drain() delivers the rest.
+    // drain(). That throw ends the watch too, whoever called drain(): pass(),
+    // which runs this same function on a watched lane, or the user. A throw of
+    // the ack's post() or of an answer's does not end it. A fallback pass that
+    // completes posts one lw:mb:ack carrying the cumulative delivered count of
+    // the current producer. Once the records of a replaced producer are all
+    // delivered, drain() answers the new one's offer as its last step; if that
+    // post() throws, so does drain(), and the next one posts an ack instead. A
+    // drain() that fails closed posts a bye or a nak why 7, unless terminate()
+    // ran: it throws too if that post() does, and nothing repeats it. Returns
+    // the count delivered; 0 when disposed, dead or nested. The SAB is read
+    // only once FBN fallback records were delivered. A TAIL outside [HEAD, HEAD
+    // + CAP] is corrupt: mark STATE retired, detach (attached -> false) and
+    // deliver nothing more, ever (fail closed). The same happens to SAB records
+    // behind fallback records that were lost on the way, once a new producer's
+    // offer shows that they were. After terminate() on the handle it posts no
+    // ack and delivers only what this end had received, or could see published
+    // in the SAB, when terminate() ran: always a prefix of what push()
+    // accepted. Fallback records still in flight then are lost. The SAB records
+    // behind them (at most CAP) are dropped by the drain() that reaches them,
+    // which turns `attached` false; with no SAB record behind them nothing
+    // reports the loss. Called inside onRecord, terminate() ends a SAB pass
+    // after that record; the next drain() delivers the rest (a watched lane
+    // runs it by itself).
     drain: function () {
       if (draining || dead) return 0;
       draining = true;
@@ -2014,12 +2041,11 @@ export function frameChannel(transport, layout, options) {
  * mailbox lane over a SharedArrayBuffer (Lamport's SPSC ring), with a
  * credit-bounded typed-plane fallback. `transport` is a WorkerHandle (main
  * thread) or the worker-side `ctx` -- anything exposing `post(type, data)` and
- * `on(type, fn) -> off`; the handshake, the fallback records, the credit acks and
- * the bye (a consumer's message that it has ended) ride the typed plane
- * ("lw:mb:*" is reserved). Both ends use the same
- * `options.id` (default 0, at most 2^30 - 1); a second live lane with the same
- * id AND role on one transport throws (a producer and a consumer may share an
- * id).
+ * `on(type, fn) -> off`; the handshake, the fallback records, the credit acks
+ * and the bye (a consumer's message that it has ended) ride the typed plane
+ * ("lw:mb:*" is reserved). Both ends use the same `options.id` (default 0, at
+ * most 2^30 - 1); a second live lane with the same id AND role on one transport
+ * throws (a producer and a consumer may share an id).
  *
  * `layout` is `{ capacity, words, type, slotWords? }`: capacity a power of two
  * in [1, 2^29], words per record an integer >= 1, type "i32" (default) or
@@ -2032,10 +2058,10 @@ export function frameChannel(transport, layout, options) {
  * mismatch").
  * `options.mode` is "auto" (default: the SAB where SharedArrayBuffer and
  * cross-origin isolation exist, else the fallback), "shared" (the SAB once
- * acked, REJECTED after a nak; throws at construction without
- * SharedArrayBuffer / isolation) or
- * "transfer" (the fallback only). Until the consumer's verdict every accepted
- * record rides the fallback, so none is lost while the handshake is in flight.
+ * acked, REJECTED after a nak; throws at construction without SharedArrayBuffer
+ * / isolation) or "transfer" (the fallback only). Until the consumer's verdict
+ * every accepted record rides the fallback, so none is lost while the handshake
+ * is in flight.
  *
  * Producer: `push(src, off)` copies `words` elements of `src` from `off` and
  * returns a Smi outcome -- mailbox.OK (0); mailbox.FULL (1) when the ring or
@@ -2046,29 +2072,29 @@ export function frameChannel(transport, layout, options) {
  * built on, when the ring is full and the consumer has ended (disposed, failed
  * closed or terminated), once the consumer's bye has arrived (see "Replacing a
  * consumer"), when the consumer answers that it had failed closed before this
- * producer's turn came, or when push() finds the lane's HEAD / TAIL positions in
- * the SAB corrupt (in every case the record is not written and the lane stays
- * retired: build a new producer);
- * mailbox.REJECTED (5) on a "shared" lane whose consumer refused the SAB
- * (naked). mailbox.SLAB_EXHAUSTED (2) is reserved and never returned;
- * mailbox.SLOT_TOO_SMALL (3) is a bad length, from pushSlab() only. push() never
- * drops silently and never throws on a valid typed array, except that a
- * transport post() throwing on the fallback propagates (that record is not
- * accepted, and its credit is given back); before the consumer has answered, that
- * post() can also be a repeat of the offer. The post() of a fallback record must
- * throw only if it did not send: after one that sends and then throws, accepted
- * records can be lost (no fixed bound; one such throw cost up to 2 x `capacity` + 1
- * in a run). OK means accepted, not delivered: once the
- * consumer has ended, and until its bye arrives, push() still returns OK while
- * the SAB ring has a free slot or the fallback has credit (at most `capacity`
- * records on each path, so 2 x `capacity` when it ended during the switch). With
- * neither left the ring returns RETIRED, and the fallback FULL until the bye
- * arrives. terminate() on the consumer's WorkerHandle posts no bye. A consumer
- * ack post() that throws in drain(), before or after the transport sent the ack,
- * is re-posted with the current count by the next drain() whose fallback pass
- * completes, unless the lane was disposed, terminated or failed closed first; the
- * producer never credits a record twice. An i32 lane stores ToInt32 of each value
- * (no validation).
+ * producer's turn came, or when push() finds the lane's HEAD / TAIL positions
+ * in the SAB corrupt (in every case the record is not written and the lane
+ * stays retired: build a new producer); mailbox.REJECTED (5) on a "shared" lane
+ * whose consumer refused the SAB (naked). mailbox.SLAB_EXHAUSTED (2) is
+ * reserved and never returned; mailbox.SLOT_TOO_SMALL (3) is a bad length, from
+ * pushSlab() only. push() never drops silently and never throws on a valid
+ * typed array, except that a transport post() throwing on the fallback
+ * propagates (that record is not accepted, and its credit is given back);
+ * before the consumer has answered, that post() can also be a repeat of the
+ * offer. The post() of a fallback record must throw only if it did not send:
+ * after one that sends and then throws, accepted records can be lost (no fixed
+ * bound; one such throw cost up to 2 x `capacity` + 1 in a run). OK means
+ * accepted, not delivered: once the consumer has ended, and until its bye
+ * arrives, push() still returns OK while the SAB ring has a free slot or the
+ * fallback has credit (at most `capacity` records on each path, so 2 x
+ * `capacity` when it ended during the switch). With neither left the ring
+ * returns RETIRED, and the fallback FULL until the bye arrives. terminate() on
+ * the consumer's WorkerHandle posts no bye. A consumer ack post() that throws
+ * in drain(), before or after the transport sent the ack, is re-posted with the
+ * current count by the next drain() whose fallback pass completes, unless the
+ * lane was disposed, terminated or failed closed first; the producer never
+ * credits a record twice. An i32 lane stores ToInt32 of each value (no
+ * validation).
  *
  * Slab lane: the producer has `pushSlab(src, off, len, m, mo)` in place of
  * push(). It copies `words` fixed elements of `m` from `mo` and `len` payload
@@ -2082,9 +2108,8 @@ export function frameChannel(transport, layout, options) {
  * same lane during the copy (an accepted limit): on the SAB both calls return 0
  * but only one record arrives, and it can be a mix of the two; if the consumer
  * drains during the copy the outer record is lost; with two nested pushes and
- * that drain HEAD passes TAIL and the lane fails closed. On the
- * fallback both arrive, the inner one first; with one credit left the outer
- * call returns 1.
+ * that drain HEAD passes TAIL and the lane fails closed. On the fallback both
+ * arrive, the inner one first; with one credit left the outer call returns 1.
  *
  * Layout mismatch: on the SAB the consumer refuses an offer whose layout is not
  * its own (nak): "shared" -> REJECTED, "auto" -> the fallback. A slab end
@@ -2098,14 +2123,15 @@ export function frameChannel(transport, layout, options) {
  * it closed.
  *
  * Replacing a producer: once one has ended (dispose(), or push() returned
- * RETIRED), another with the same id can be built on the same transport, and the
- * consumer stays. The consumer delivers the old producer's records first, then
- * answers the new one; until that answer arrives push() returns FULL, so keep
- * calling drain(). Any producer built after another one ended on its transport
- * waits for such an answer, whatever its id. If the consumer has failed closed,
- * the new producer gets RETIRED: dispose() both, then build two new ends. A
- * producer built before any other had ended there gets no such answer: if it has
- * neither attached nor sent a record, its push() stays at FULL.
+ * RETIRED), another with the same id can be built on the same transport, and
+ * the consumer stays. The consumer delivers the old producer's records first,
+ * then answers the new one; until that answer arrives push() returns FULL, so
+ * keep calling drain() (a watched consumer runs it by itself). Any producer
+ * built after another one ended on its transport waits for such an answer,
+ * whatever its id. If the consumer has failed closed, the new producer gets
+ * RETIRED: dispose() both, then build two new ends. A producer built before any
+ * other had ended there gets no such answer: if it has neither attached nor
+ * sent a record, its push() stays at FULL.
  *
  * Replacing a consumer: dispose() it, then build another with the same id. The
  * ended one posts a bye. A producer that has attached or sent a record (a post()
@@ -2138,21 +2164,44 @@ export function frameChannel(transport, layout, options) {
  * accepted can be lost with no error (the most seen in a run: 2 x `capacity`
  * for one producer). Different ids avoid this.
  *
- * Consumer: `drain()` calls `options.onRecord(view, offset)` once per
- * record, fallback records first (`view` = the lane's fallback ring), then
- * the SAB's (`view` = the payload view), both Int32Array / Float64Array
- * valid only inside the callback, and returns the count delivered. On a slab
- * lane it calls `onRecord(view, offset, len, fixed, fixedOffset)`: the payload
- * is view[offset .. offset + len), the fixed words fixed[fixedOffset ..
- * fixedOffset + words); both views are live only inside the call. A record
- * whose length is not an integer in [0, slotWords] fails the consumer closed,
- * with no callback for it. After
- * terminate() on the consumer's WorkerHandle, drain() posts no ack and delivers
- * only what had been received, or could be seen published in the SAB, when
- * terminate() ran: always a prefix of the accepted records. If fallback records
- * were still in flight they are lost, and the SAB records behind them (at most
- * `capacity`) are dropped; nothing reports a loss with no SAB record behind it.
- * Call dispose() to release the buffers.
+ * Consumer: `drain()` calls `options.onRecord(view, offset)` once per record,
+ * fallback records first (`view` = the lane's fallback ring), then the SAB's
+ * (`view` = the payload view), both Int32Array / Float64Array valid only inside
+ * the callback, and returns the count delivered. On a slab lane it calls
+ * `onRecord(view, offset, len, fixed, fixedOffset)`: the payload is view[offset
+ * .. offset + len), the fixed words fixed[fixedOffset .. fixedOffset + words);
+ * both views are live only inside the call. A record whose length is not an
+ * integer in [0, slotWords] fails the consumer closed, with no callback for it.
+ * After terminate() on the consumer's WorkerHandle, drain() posts no ack and
+ * delivers only what had been received, or could be seen published in the SAB,
+ * when terminate() ran: always a prefix of the accepted records. If fallback
+ * records were still in flight they are lost, and the SAB records behind them
+ * (at most `capacity`) are dropped; nothing reports a loss with no SAB record
+ * behind it. Call dispose() to release the buffers.
+ *
+ * Waiting: call drain() yourself, once per frame for example, or call `watch()`
+ * once. A watched consumer runs drain() whenever records or a new producer's
+ * offer arrive. Between two runs it sleeps on the SAB (Atomics.waitAsync); on
+ * the fallback, and once the producer of that SAB has ended, the next message
+ * starts the run. watch() never calls onRecord: the first delivery runs in a
+ * microtask. It returns true, on a lane that is watching already too, and false
+ * on one that cannot watch: after dispose(), terminate() or a fail-closed stop,
+ * with `options.wake` "manual" (default "auto"; consumer only), or where
+ * Atomics.waitAsync is missing, now or when the consumer was built. `unwatch()`
+ * ends the watch: a drain() that is running finishes, later records wait for
+ * drain() or the next watch(). `watching` (getter) is true from watch() until
+ * the watch ends.
+ * Replacing the producer does not end it. An onRecord that throws does, also in
+ * a drain() called by hand: that record stays for the next drain(). An error in
+ * a delivery that the watch runs becomes an unhandled promise rejection. An ack
+ * or an answer whose post() throws does not end the watch: an ack is posted
+ * again by itself, at most twice, then at the next event, watch() or drain().
+ * After terminate() on the consumer's WorkerHandle the watch delivers what is
+ * left, in a microtask, and ends. dispose() and a fail-closed stop end it at
+ * once. A producer thread that dies without dispose() wakes nobody: the
+ * consumer sleeps on, `watching` true. A sleeping consumer does not keep a Node
+ * process alive. Each wait allocates (a promise and the object around it); a
+ * drain() by hand on the SAB does not.
  *
  * `mode` getter: the configured mode, except that an "auto" lane reports
  * "shared" once attached (producer: once the consumer's attached ack has taken
@@ -2160,10 +2209,10 @@ export function frameChannel(transport, layout, options) {
  * "transfer" after a nak; a consumer reports "transfer" after it refused an
  * offer, in every configured mode, and keeps delivering the fallback. With a new
  * producer both getters of the consumer follow that one's offer.
- * `attached` getter: producer -- that ack has taken effect and push() writes the
- * SAB (false again after dispose() or terminate(), or once the lane is RETIRED);
- * consumer -- it holds the SAB views (false before its answer, on
- * the fallback, after dispose() or a fail-closed stop). terminate() leaves a
+ * `attached` getter: producer -- that ack has taken effect and push() writes
+ * the SAB (false again after dispose() or terminate(), or once the lane is
+ * RETIRED); consumer -- it holds the SAB views (false before its answer, on the
+ * fallback, after dispose() or a fail-closed stop). terminate() leaves a
  * consumer's `attached` as it was; it turns false if a later drain() has to
  * drop SAB records behind lost fallback records.
  * `pending` getter, `number | null`: producer -- records accepted and not yet
@@ -2175,7 +2224,7 @@ export function frameChannel(transport, layout, options) {
  *
  * @param {{ post: Function, on: Function }} transport
  * @param {{ capacity: number, words?: number, type?: "i32"|"f64", slotWords?: number }} layout
- * @param {{ role: "producer"|"consumer", mode?: "auto"|"shared"|"transfer", id?: number, onRecord?: Function }} options
+ * @param {{ role: "producer"|"consumer", mode?: "auto"|"shared"|"transfer", id?: number, onRecord?: Function, wake?: "auto"|"manual" }} options
  */
 export function mailbox(transport, layout, options) {
   return makeMailbox(transport, layout, options);

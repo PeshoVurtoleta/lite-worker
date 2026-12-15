@@ -4,7 +4,7 @@
 // noted next to each case.
 
 import { test } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync } from "node:fs";
@@ -4889,6 +4889,9 @@ const B5B_MUT = {
   dropped: [["function turn() { hop = false; poke(); }", "function turn() { hop = false; }"]],
   noCancel: [["function turn() { hop = false; poke(); }", "function turn() { hop = false; P0.then(pass); }"]],
   noHop: [["    if (hop) return;\n", ""]],
+  deferNoClose: [["} catch (e) { try { ch.port1.close(); } catch (e2) { /* no channel, or close() threw */ } }", "} catch (e) {}"]],
+  dropReturn: [["try { setTimeout(turn, 0); return; } catch (e) {}", "try { setTimeout(turn, 0); } catch (e) {}"]],
+  deferBareClose: [["} catch (e) { try { ch.port1.close(); } catch (e2) { /* no channel, or close() threw */ } }", "} catch (e) { ch.port1.close(); }"]],
   pokeInPass: [["watching = true; if (!inPass) { spent = false; poke(); }", "watching = true; if (!inPass) { spent = false; } poke();"]],
   inDrain: [["watching = true; if (!inPass) { spent = false; poke(); }", "watching = true; if (!inPass) { spent = false; } if (!draining) poke();"]],
   spentInPass: [["watching = true; if (!inPass) { spent = false; poke(); }", "watching = true; spent = false; if (!inPass) poke();"]],
@@ -5218,6 +5221,95 @@ test("B5b A5: chain of 400 under the at-once wake, watch() before each task: 400
 });
 test("B5b A5 control: noHop (no one-task latch) -> 199 tasks waiting at once", B5B_T, async () => {
   const s = await b5bA5chain(await b5bMb("noHop")); assert.equal(s.peak, 199, b5bShow(s));
+});
+// (f2) defer()'s fallback. Children: one lane under the at-once wake, so the pass after rewait() goes through defer();
+// onRecord pushes record 2. The global MessageChannel is a subclass of the real one that fails in one way: "post" (port2's
+// postMessage throws), "ctor" (the constructor throws), "close" (port2's postMessage and port1's close() throw; the real
+// port is closed by the rig). Each time one setTimeout is made, record 2 arrives through it, not before (early: records
+// delivered when the timer fires, 1), and no port1 stays open (ports: the process's active MessagePort handles).
+// deferNoClose (ac52340's text) leaves port1 open. deferBareClose (close() with no catch of its own) throws out of
+// onWake() on "ctor" and "close": record 2 never arrives, 1 rejection each. dropReturn (the `return` after setTimeout
+// deleted: turn() runs at once as well) delivers record 2 before the timer: early 2, all else the same.
+const B5B_DEFER_LEG = `
+  const b5bWake = ${b5bWake.toString()};
+  const legOf = async (how) => {
+    const RMC = globalThis.MessageChannel, RST = globalThis.setTimeout, real = []; let made = 0, closed = 0, timers = 0, got = 0, early = -1, p = null;
+    globalThis.MessageChannel = class extends RMC {
+      constructor() {
+        if (how === "ctor") throw new Error("no channel");
+        super(); made++;
+        const close = this.port1.close.bind(this.port1); real.push(close);
+        this.port1.close = () => { closed++; if (how === "close") { close(); throw new Error("close"); } close(); };
+        this.port2.postMessage = () => { throw new Error("post"); };
+      }
+    };
+    globalThis.setTimeout = function (f, ms) { timers++; return RST(() => { early = got; f(); }, ms); };
+    const unwake = b5bWake(true), w = b5bWire("sync"), L = { capacity: 8, words: 1 };
+    const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { if (++got === 1) p.push([2], 0); } });
+    p = mb(w.a, L, { role: "producer", mode: "shared" });
+    c.watch(); await b5bTick(); p.push([1], 0);
+    for (let k = 0; k < 5; k++) await new Promise((r) => RST(r, 2));
+    c.dispose(); p.dispose(); unwake(); globalThis.MessageChannel = RMC; globalThis.setTimeout = RST;
+    await b5bTick(); await b5bTick();
+    return { got, early, made, closed, timers, ports: process.getActiveResourcesInfo().filter((x) => x === "MessagePort").length };
+  };`;
+const B5B_DEFER = B5B_DEFER_LEG + `
+  return { ctor: await legOf("ctor"), close: await legOf("close"), post: await legOf("post") };`;
+test("B5b A5: defer() with a MessageChannel that fails (constructor, post, post + close()): the record comes through one setTimeout, not before it fires, every port1 closed (child)", B5B_T, () => {
+  assert.deepEqual(b5bChild(SRC, B5B_DEFER), {
+    ctor: { got: 2, early: 1, made: 0, closed: 0, timers: 1, ports: 0 }, close: { got: 2, early: 1, made: 1, closed: 1, timers: 1, ports: 0 },
+    post: { got: 2, early: 1, made: 1, closed: 1, timers: 1, ports: 0 }, rej: 0,
+  });
+});
+test("B5b A5 control: deferNoClose (ac52340's empty catch) -> the record comes, port1 stays open (child)", B5B_T, () => {
+  const s = b5bChild(b5bText("deferNoClose"), B5B_DEFER);
+  assert.deepEqual([s.post.got, s.post.made, s.post.closed, s.post.timers, s.post.ports > 0, s.rej], [2, 1, 0, 1, true, 0], b5bShow(s));
+});
+test("B5b A5 control: deferBareClose (close() with no catch) -> record 2 not delivered, 1 rejection each, without a channel and with a throwing close() (child)", B5B_T, () => {
+  const s = b5bChild(b5bText("deferBareClose"), B5B_DEFER);
+  assert.deepEqual([s.ctor.got, s.ctor.timers, s.close.got, s.close.timers, s.post.got, s.rej], [1, 0, 1, 0, 2, 2], b5bShow(s));
+});
+test("B5b A5 control: dropReturn (turn() runs at once beside the timer) -> record 2 delivered before the timer fires: early 2, all else the same (child)", B5B_T, () => {
+  assert.deepEqual(b5bChild(b5bText("dropReturn"), B5B_DEFER), {
+    ctor: { got: 2, early: 2, made: 0, closed: 0, timers: 1, ports: 0 }, close: { got: 2, early: 2, made: 1, closed: 1, timers: 1, ports: 0 },
+    post: { got: 2, early: 2, made: 1, closed: 1, timers: 1, ports: 0 }, rej: 0,
+  });
+});
+// The same "post" leg in a child that does not call process.exit(): it ends by itself only if nothing holds it. The
+// deadline runs from its printed line, so a slow start on a loaded host is not read as a hang. Returns the line, and
+// whether the child ended by itself (code 0) or was killed here, by its own handle, graceMs after the line. The child's
+// own timer (unref'd: it holds nothing) ends it with code 9 after 120 s if this process is gone by then.
+function b5bChildEnds(text, body, graceMs) {
+  const f = join(tmpdir(), "lw-b5b-" + process.pid + "-" + (b5bSeq++) + ".mjs");
+  writeFileSync(f, text);
+  const prog = [
+    "setTimeout(() => process.exit(9), 120000).unref();",
+    "const { mailbox: mb } = await import(" + JSON.stringify(pathToFileURL(f).href) + ");",
+    "const b5bWire = " + b5bWire.toString() + ";",
+    "const b5bTick = " + b5bTick.toString() + ";",
+    "console.log(JSON.stringify(await (async () => {\n" + body + "\n})()));",
+  ].join("\n");
+  return new Promise((done, fail) => {
+    const ch = spawn(process.execPath, ["--input-type=module", "-e", prog], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "", killed = false, grace = null;
+    const kill = () => { killed = true; ch.kill("SIGKILL"); }, start = setTimeout(kill, 60000);
+    ch.stderr.on("data", (d) => { err += d; });
+    ch.stdout.on("data", (d) => { out += d; if (grace === null && out.includes("\n")) { clearTimeout(start); grace = setTimeout(kill, graceMs); } });
+    ch.on("error", fail);
+    ch.on("close", (code, signal) => {
+      clearTimeout(start); clearTimeout(grace); unlinkSync(f);
+      if (grace === null) return fail(new Error("B5b child printed nothing, exit " + code + " " + signal + ": " + err));
+      done({ line: JSON.parse(out), code, signal, killed });
+    });
+  });
+}
+const B5B_DEFER_END = B5B_DEFER_LEG + `
+  const s = await legOf("post"); return { got: s.got, timers: s.timers };`;
+test("B5b A5: after defer()'s fallback the process ends by itself (child, 20 s)", B5B_T, async () => {
+  assert.deepEqual(await b5bChildEnds(SRC, B5B_DEFER_END, 20000), { line: { got: 2, timers: 1 }, code: 0, signal: null, killed: false });
+});
+test("B5b A5 control: deferNoClose -> the open port1 holds the process: still there 5 s after its last line, killed (child)", B5B_T, async () => {
+  assert.deepEqual(await b5bChildEnds(b5bText("deferNoClose"), B5B_DEFER_END, 5000), { line: { got: 2, timers: 1 }, code: null, signal: "SIGKILL", killed: true });
 });
 // (f) watch() inside a drain() by hand on a SAB lane not watched: the next push is delivered (2 of 2).
 // inDrain (watch() tests `draining` instead of `inPass`): 1 of 2.
