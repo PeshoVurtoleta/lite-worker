@@ -94,6 +94,13 @@ export interface WorkerContext {
     options?: CanvasFrameOptions
   ): CanvasControl;
 
+  /**
+   * Build one end of a lossless mailbox lane to or from the main thread, and the
+   * push codes (`ctx.mailbox.FULL`, ...). See {@link mailbox}. The other end is
+   * {@link WorkerHandle.mailbox} with the same layout and `id`.
+   */
+  readonly mailbox: ContextMailbox;
+
   /** Terminate this worker from the inside (`self.close()`). */
   close(): void;
 }
@@ -165,8 +172,21 @@ export declare class WorkerHandle {
   adoptCanvas(canvasEl: HTMLCanvasElement, options?: AdoptCanvasOptions): CanvasAdoption;
 
   /**
-   * Terminate the worker and reject all pending calls. The handle stays
-   * reusable -- call {@link WorkerHandle.spawn} again to restart.
+   * Build one end of a lossless mailbox lane to or from the worker. See
+   * {@link mailbox}. The other end is {@link WorkerContext.mailbox} with the same
+   * layout and `id`. The push codes are on the {@link mailbox} export, not here.
+   */
+  mailbox(layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;
+  mailbox(layout: MailboxSlabLayout, options: MailboxProducerOptions): MailboxSlabProducer;
+  mailbox(layout: MailboxLayout, options: MailboxConsumerOptions): MailboxConsumer;
+  mailbox(layout: MailboxSlabLayout, options: MailboxSlabConsumerOptions): MailboxConsumer;
+
+  /**
+   * Terminate the worker, reject all pending calls and retire the mailbox lanes
+   * built on this handle: a producer's push returns 4 (RETIRED) from now on, a
+   * consumer still delivers what had arrived, then serves no later producer. Build
+   * both ends again for the next worker. The handle stays reusable -- call
+   * {@link WorkerHandle.spawn} again to restart.
    */
   terminate(): this;
   /**
@@ -312,6 +332,247 @@ export declare function frameChannel(
   layout: FrameLayout,
   options: FrameChannelOptions & { role: "consumer" }
 ): ConsumerFrameChannel;
+
+/** What a mailbox lane needs from its transport. Both {@link WorkerHandle} and {@link WorkerContext} satisfy it. */
+export interface MailboxTransport {
+  /** Must deliver every message, once and in order, and throw only if it did not send. */
+  post(type: string, data?: unknown): void;
+  on(type: string, handler: (data: any) => void): () => void;
+}
+
+/** The arrays a mailbox lane hands to `onRecord`: Int32Array for `"i32"`, Float64Array for `"f64"`. */
+export type MailboxView = Int32Array | Float64Array;
+
+/** Layout of a lane with fixed-size records. Both ends must pass the same one. */
+export interface MailboxLayout {
+  /** Records the lane can hold: a power of two in [1, 2^29]. */
+  capacity: number;
+  /** Elements per record, an integer >= 1. `capacity * words` elements take at most 2^30 bytes. */
+  words: number;
+  /** Element type. Default `"i32"`; an i32 lane stores ToInt32 of each value, unchecked. */
+  type?: "i32" | "f64";
+  slotWords?: undefined;
+}
+
+/** Layout of a slab lane: each record also carries 0 to `slotWords` payload elements. Both ends must pass the same one. */
+export interface MailboxSlabLayout {
+  /** Records the lane can hold: a power of two in [1, 2^29]. */
+  capacity: number;
+  /** Fixed elements per record beside the payload, an integer >= 0. Default 0. */
+  words?: number;
+  /** Element type of the fixed elements and the payload. Default `"i32"`. */
+  type?: "i32" | "f64";
+  /**
+   * Longest payload of one record, in elements, an integer >= 1.
+   * `capacity * (words + 1 + slotWords)` elements take at most 2^30 bytes.
+   */
+  slotWords: number;
+}
+
+interface MailboxBaseOptions {
+  /**
+   * Transport for the records.
+   *  - `"auto"` (default) -- the SharedArrayBuffer where it exists and the page is
+   *    cross-origin isolated, otherwise messages (the fallback).
+   *  - `"shared"` -- throws at construction without a usable SharedArrayBuffer. On a
+   *    producer, push returns 5 (REJECTED) if the consumer refuses it. A consumer
+   *    still takes messages from a producer that offers no shared memory.
+   *  - `"transfer"` -- always the fallback.
+   */
+  mode?: "auto" | "shared" | "transfer";
+  /**
+   * Lane id, an integer in [0, 2^30 - 1]. Default 0. Both ends use the same one.
+   * Unique per role on one transport: a producer and a consumer may share an id.
+   */
+  id?: number;
+}
+
+/** Options for the producer end of a lane. */
+export interface MailboxProducerOptions extends MailboxBaseOptions {
+  role: "producer";
+}
+
+interface MailboxConsumerBaseOptions extends MailboxBaseOptions {
+  role: "consumer";
+  /**
+   * `"auto"` (default): {@link MailboxConsumer.watch} may be used. `"manual"`:
+   * `watch()` returns `false` and the lane only moves when you call `drain()`.
+   */
+  wake?: "auto" | "manual";
+}
+
+/** Options for the consumer end of a fixed lane. */
+export interface MailboxConsumerOptions extends MailboxConsumerBaseOptions {
+  /**
+   * Called once per record, in push order. The record is
+   * `view[offset .. offset + words)`, valid only inside the call: copy what you
+   * keep. If it throws, the record is delivered again by the next `drain()`.
+   */
+  onRecord: (view: MailboxView, offset: number) => void;
+}
+
+/** Options for the consumer end of a slab lane. */
+export interface MailboxSlabConsumerOptions extends MailboxConsumerBaseOptions {
+  /**
+   * Called once per record, in push order. The payload is
+   * `view[offset .. offset + length)`, the fixed elements are
+   * `meta[metaOffset .. metaOffset + words)`. Both are valid only inside the
+   * call: copy what you keep. If it throws, the record is delivered again by the
+   * next `drain()`.
+   */
+  onRecord: (
+    view: MailboxView,
+    offset: number,
+    length: number,
+    meta: MailboxView,
+    metaOffset: number
+  ) => void;
+}
+
+interface MailboxEnd {
+  readonly id: number;
+  readonly capacity: number;
+  /** Fixed elements per record. */
+  readonly words: number;
+  /** Longest payload in elements; 0 on a fixed lane (0 is not valid in a layout). */
+  readonly slotWords: number;
+  readonly type: "i32" | "f64";
+  /** Size of the lane's SharedArrayBuffer in bytes (also reported on the fallback, which has none). */
+  readonly byteLength: number;
+  /**
+   * The configured mode until the two ends have agreed, then what this end uses.
+   * A `"shared"` producer that was refused still reports `"shared"`; its push
+   * returns 5 (REJECTED).
+   */
+  readonly mode: "auto" | "shared" | "transfer";
+  /** True while this end uses the SharedArrayBuffer. */
+  readonly attached: boolean;
+  /**
+   * Records not yet delivered. Producer: accepted and not yet known delivered,
+   * never too low; on the fallback it lags by one ack. Consumer: what the next
+   * `drain()` delivers if nothing else arrives. `null` when this end can no longer
+   * tell (retired, refused, failed closed, disposed). `null` is not zero: test
+   * "all delivered" with `=== 0`.
+   */
+  readonly pending: number | null;
+  /**
+   * End the lane on this side and free its id. Idempotent. Records a producer had
+   * already pushed still reach the consumer; a consumer delivers nothing more.
+   */
+  dispose(): void;
+}
+
+/** Producer end of a fixed lane. One producer per lane at a time. */
+export interface MailboxProducer extends MailboxEnd {
+  readonly role: "producer";
+  /**
+   * Copy `words` elements of `src` from `offset` into the lane. Returns
+   *  - 0 OK: accepted (not: delivered).
+   *  - 1 FULL: not accepted, push it again later. Also the answer until the
+   *    consumer exists and has replied.
+   *  - 4 RETIRED: not accepted; the lane has ended. Build a new producer, and a
+   *    new consumer too unless only this producer was disposed.
+   *  - 5 REJECTED: not accepted; the consumer refused a `"shared"` lane.
+   *
+   * Never drops silently. `src` must be a plain typed array (or plain array): its
+   * values and length are not checked, and a getter or Proxy that pushes on the
+   * same lane during the copy can lose records. With such a `src` it throws only
+   * if the transport's `post()` throws, and then the record was not accepted.
+   */
+  push(src: ArrayLike<number>, offset: number): 0 | 1 | 4 | 5;
+}
+
+/** Producer end of a slab lane. One producer per lane at a time. */
+export interface MailboxSlabProducer extends MailboxEnd {
+  readonly role: "producer";
+  /**
+   * Copy `length` payload elements of `src` from `offset`, and `words` fixed
+   * elements of `meta` from `metaOffset`, into the lane as one record. Returns the
+   * codes of {@link MailboxProducer.push}, plus 3 SLOT_TOO_SMALL: `length` is not
+   * an integer in [0, slotWords], nothing changed. A BigInt or Symbol `length`
+   * throws a TypeError. The rules for `src` hold for `meta` too.
+   */
+  pushSlab(
+    src: ArrayLike<number>,
+    offset: number,
+    length: number,
+    meta: ArrayLike<number>,
+    metaOffset: number
+  ): 0 | 1 | 3 | 4 | 5;
+  /** Without `meta`: only on a lane with `words` 0. */
+  pushSlab(src: ArrayLike<number>, offset: number, length: number): 0 | 1 | 3 | 4 | 5;
+}
+
+/** Consumer end of a lane, fixed or slab. One consumer per lane at a time. */
+export interface MailboxConsumer extends MailboxEnd {
+  readonly role: "consumer";
+  /**
+   * Deliver every record that is here, in push order, through `onRecord`. Returns
+   * the count; 0 when there is none, when disposed, or when called inside
+   * `onRecord`. Never waits. An error of `onRecord` or of the transport's `post()`
+   * is thrown to the caller.
+   */
+  drain(): number;
+  /**
+   * Deliver records as they arrive, with no `drain()` calls of your own. Returns
+   * `false`, and changes nothing, when that is not possible: no
+   * `Atomics.waitAsync` here (in any mode), `wake: "manual"`, or the lane was
+   * disposed, terminated or has failed closed. Then call `drain()` yourself.
+   *
+   * Never calls `onRecord` before it returns. It keeps watching when a producer
+   * is disposed and serves the next one; `terminate()` ends it. A throwing `onRecord` ends the watch; the
+   * record stays for `drain()`, and the error surfaces as an unhandled rejection
+   * (in Node that ends the process by default). A sleeping consumer does not keep
+   * a Node process alive.
+   */
+  watch(): boolean;
+  /** Stop watching. Records stay for `drain()` or the next `watch()`. */
+  unwatch(): void;
+  /** True between `watch()` and whatever ended it. */
+  readonly watching: boolean;
+}
+
+/** The codes a push returns, as read-only properties of {@link mailbox} and of `ctx.mailbox`. */
+export interface MailboxCodes {
+  /** Accepted. */
+  readonly OK: 0;
+  /** No room, or no consumer has answered yet. Push it again later. */
+  readonly FULL: 1;
+  /** Reserved, never returned. */
+  readonly SLAB_EXHAUSTED: 2;
+  /** `pushSlab()` only: `length` is not an integer in [0, slotWords]. */
+  readonly SLOT_TOO_SMALL: 3;
+  /** The lane has ended. See {@link MailboxProducer.push}. */
+  readonly RETIRED: 4;
+  /** The consumer refused the SharedArrayBuffer of a `"shared"` lane. */
+  readonly REJECTED: 5;
+}
+
+/** Type of {@link WorkerContext.mailbox}. */
+export interface ContextMailbox extends MailboxCodes {
+  (layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;
+  (layout: MailboxSlabLayout, options: MailboxProducerOptions): MailboxSlabProducer;
+  (layout: MailboxLayout, options: MailboxConsumerOptions): MailboxConsumer;
+  (layout: MailboxSlabLayout, options: MailboxSlabConsumerOptions): MailboxConsumer;
+}
+
+/**
+ * Build one end of a lossless, bounded lane with one producer and one consumer,
+ * over a {@link WorkerHandle} or a {@link WorkerContext}. Where
+ * {@link frameChannel} drops all but the newest frame, a mailbox delivers every
+ * accepted record once and in order, and tells the producer when it is full.
+ *
+ * The records go through a SharedArrayBuffer ring where that is available, and
+ * through messages with a credit window of `capacity` records where it is not.
+ * Uses reserved `lw:mb:*` typed messages; the raw stream stays free, so it can run
+ * beside a `frameChannel` on the same worker.
+ */
+export declare const mailbox: MailboxCodes & {
+  (transport: MailboxTransport, layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;
+  (transport: MailboxTransport, layout: MailboxSlabLayout, options: MailboxProducerOptions): MailboxSlabProducer;
+  (transport: MailboxTransport, layout: MailboxLayout, options: MailboxConsumerOptions): MailboxConsumer;
+  (transport: MailboxTransport, layout: MailboxSlabLayout, options: MailboxSlabConsumerOptions): MailboxConsumer;
+};
 
 /** Options for {@link WorkerHandle.adoptCanvas}. */
 export interface AdoptCanvasOptions {

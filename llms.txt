@@ -12,6 +12,8 @@
 > v1.3.0 adds shared mode: an opt-in SharedArrayBuffer + Atomics seqlock transport
 > for frameChannel with zero postMessage traffic, negotiated automatically and
 > falling back to the transferable ring when cross-origin isolation is absent.
+> Unreleased (next minor): mailbox, a lossless, bounded, single-producer /
+> single-consumer record lane that returns FULL instead of dropping.
 
 ## Mental model
 
@@ -44,7 +46,8 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
     Rejects on handler throw, missing handler, timeout, terminate, a payload or a reply
     that cannot be cloned, a worker error, or a worker that failed to start. Allocates.
   - `on(type, fn) -> off`, `off(type, fn)` -- typed pushes from the worker.
-  - `terminate(): this` -- stop the worker, reject pending calls; handle stays re-spawnable.
+  - `terminate(): this` -- stop the worker, reject pending calls, retire the mailbox lanes
+    built on the handle; handle stays re-spawnable.
   - `destroy()` -- idempotent full teardown; handle becomes unusable afterwards.
   - `spawned`, `destroyed` -- booleans.
 
@@ -157,6 +160,80 @@ changed SEQ knows it raced.
   header is transient garbage, not retained, so a surviving-allocation gate reads
   ~0-0.28 B/frame for both. The win is throughput + no message traffic, not retained bytes.
 
+## mailbox (unreleased, next minor) -- lossless, bounded records
+
+`handle.mailbox(layout, options)` on main, `ctx.mailbox(layout, options)` in the worker,
+or `mailbox(transport, layout, options)`. One producer, one consumer, fixed capacity:
+every ACCEPTED record is delivered once and in order; a full lane returns a code, it never
+drops and never grows. Use it for input events, commands, jobs, log records; use
+frameChannel for frames (latest wins). Both can run on one worker: mailbox uses the typed
+plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
+
+- Both ends need the SAME layout and the same `options.id`.
+- `layout`: `{ capacity (power of two, 1 to 2^29), words (elements per record, >= 1),
+  type?: "i32" (default) | "f64", slotWords? }`. Ring plus slab at most 2^30 bytes. An i32
+  lane stores ToInt32 of each value, unchecked.
+- `options`: `{ role: "producer" | "consumer" (required), id? = 0 (0 to 2^30 - 1, unique per
+  role per transport), mode? = "auto" | "shared" | "transfer", onRecord (required on a
+  consumer, consumer only), wake? = "auto" | "manual" (consumer only) }`. Unknown or
+  inherited keys and bad values throw at construction.
+- Producer: `push(src, offset) -> code` copies `words` elements of `src` from `offset`.
+  `src` is a plain typed array or plain array (length and values not checked; no getter or
+  Proxy that pushes on the same lane).
+- Codes, on `mailbox` and `ctx.mailbox` (NOT on `handle.mailbox`): OK 0 (accepted, not:
+  delivered), FULL 1 (not accepted, push it again later), SLAB_EXHAUSTED 2 (reserved, never
+  returned), SLOT_TOO_SMALL 3 (pushSlab only: bad length), RETIRED 4 (the lane has ended,
+  see Lifecycle), REJECTED 5 (the consumer refused a "shared" lane).
+- A new producer returns FULL until its consumer exists and has replied. Normal, not an error.
+- Consumer: `onRecord(view, offset)`, the record is view[offset .. offset + words), valid
+  ONLY inside the call. `drain() -> count` delivers what is here now and never waits.
+  `watch() -> boolean` delivers records as they arrive; `false` = not possible here (no
+  Atomics.waitAsync, on the fallback too; `wake: "manual"`; lane disposed, terminated or
+  failed closed): call drain() yourself. `unwatch()`, `watching`.
+- watch(): never calls onRecord before it returns; on shared memory one wait per burst, not
+  per record (on the fallback about one pass per record); stays on when a producer is
+  disposed and serves the next one; does not by itself keep Node alive.
+- onRecord throws: that record is delivered again by the next drain(). From drain() the error
+  is thrown to you. Under watch() it ENDS the watch and surfaces as an unhandled rejection
+  (ends a Node process by default). A throwing transport post()
+  is an unhandled rejection too, but does not end the watch.
+- Slab lane (`slotWords` >= 1, `words` then may be 0 and defaults to 0): records with a
+  payload of 0 to slotWords elements. Producer: `pushSlab(src, offset, length, meta,
+  metaOffset)` in place of push(); leave the last two out when words is 0. Consumer:
+  `onRecord(view, offset, length, meta, metaOffset)`: payload view[offset .. offset +
+  length), fixed elements meta[metaOffset .. metaOffset + words). Units are elements.
+- Both ends: `pending` (records not yet delivered; `number | null`, null = this end can no
+  longer tell, NOT zero: test `=== 0`), `mode`, `attached` (uses the shared memory), `role`,
+  `id`, `capacity`, `words`, `slotWords` (0 on a fixed lane), `type`, `byteLength`, `dispose()`.
+- mode "auto": a SharedArrayBuffer ring (Lamport's SPSC queue) where SAB exists and the page
+  is cross-origin isolated, else messages with a credit window of `capacity` records. Records
+  pushed before the two ends agree travel as messages and arrive first. "shared": throws at
+  construction without SAB; such a consumer still takes messages from a producer without one. "transfer": always messages.
+- Lifecycle. Producer dispose(): its accepted records still arrive, then the consumer serves
+  the next producer with that id (FULL until then). Consumer dispose(): the producer gets
+  RETIRED if it had attached or sent anything, so build both ends again; up to `capacity`
+  accepted records per path may never be delivered. handle.terminate(): main's producers
+  return RETIRED, main's consumers deliver what had arrived and serve no later producer,
+  records still in flight as messages are lost, ids are free: build both ends again. A thread
+  that dies with no dispose() tells nobody: the producer runs to FULL until terminate().
+- Fails closed: a corrupt position or a record of the wrong shape ends the consumer; pending
+  is null, the producer gets RETIRED. The consumer keeps its id and refuses later
+  producers: dispose() it, then build both ends again.
+- Different layouts: "shared" -> REJECTED, "auto" -> the fallback; on either, a record of the
+  wrong shape accepted as a message fails the consumer closed (up to `capacity` accepted
+  records lost). Only
+  `capacity` different: not told apart on the fallback, a larger producer can overflow the
+  consumer, which fails closed.
+- Use one transport object per channel. A transport of your own must deliver every message,
+  once and in order, and throw from post() only if it did not send.
+- Slab limits: ends that differ in `capacity` are refused as a size mismatch; a BigInt or
+  Symbol length throws TypeError, lane unchanged; `words: -0` is reported as -0; slotWords 0
+  is reported by a fixed lane but not valid as input.
+- Allocation: push(), pushSlab() and drain() allocate nothing on the shared path (gated: 0 GC
+  events in 4,000,000 calls, Node). On the fallback each push is one typed array and one
+  message. watch() allocates per wait (a waitAsync result and its promise); on the fallback it
+  sends about one ack message per record. For the least garbage call drain() from your loop.
+
 ## adoptCanvas (v1.2.0) -- OffscreenCanvas with resize + visibility handled
 
 `handle.adoptCanvas(canvasEl, options?)` (main) transfers the canvas to the worker
@@ -190,6 +267,7 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   on it) uses transfer semantics and needs NO cross-origin isolation (no COOP/COEP).
   Raw payloads must be an ArrayBuffer or an ArrayBuffer view. A SharedArrayBuffer
   frameChannel mode shipped in v1.3.0 (opt-in, needs COOP/COEP); see "Shared mode".
+  mailbox uses shared memory under the same condition and messages otherwise.
 - No Blob URL leak: the object URL is revoked as soon as the Worker constructor returns
   or throws (the script is not promised to be fetched by then; the worker still starts in
   Chromium 156, other engines not tested), so short-lived workers do not pile up object
@@ -209,11 +287,14 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 - DON'T reuse a buffer after `send()` -- it has been transferred away.
 - DO use `frameChannel` instead of hand-rolling the ping-pong for per-frame data;
   check `produce()`'s return (false = dropped) and drive `read()` from your rAF.
+- DO use `mailbox` for what must not be lost, and check what push() returns: FULL means
+  "not taken, push it again later".
+- DON'T keep a mailbox `view` after `onRecord` returns; copy what you need.
 - DON'T mix direct `send`/`onRaw` with a live `frameChannel` on the same transport.
 
 ## Files
 
-- Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, and the default export `defineWorker`; methods `handle.frameChannel`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
+- Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, `mailbox`, and the default export `defineWorker`; methods `handle.frameChannel`, `handle.mailbox`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.mailbox`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
 - Worker.d.ts -- full strict TypeScript declarations.
 - demo/oscilloscope.html -- off-thread waveform synthesis; tab 1 dogfoods `frameChannel` (worker produces, main draws, latest-wins), tab 2 dogfoods `adoptCanvas` (worker draws to a transferred canvas, main idle).
 - bench/frame-soak.mjs -- fast-producer/slow-consumer soak proving bounded memory + latest-wins (not shipped in the npm tarball).

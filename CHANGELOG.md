@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`mailbox()`: a lossless, bounded record lane** with one producer and one
+  consumer, as `handle.mailbox()`, `ctx.mailbox()` and the `mailbox` export. Every
+  accepted record is delivered once and in order. A full lane returns
+  `mailbox.FULL`; it never drops and never grows. Records are `words` Int32 or
+  Float64 elements.
+  - Over a `SharedArrayBuffer` (Leslie Lamport's single-producer / single-consumer
+    ring) where the page is cross-origin isolated, else over messages with a credit
+    window of `capacity` records. `mode` is `"auto"`, `"shared"` or `"transfer"`.
+    Records pushed before the two ends agree arrive first, so the switch loses none.
+  - `push(src, offset)` returns a code, also on `mailbox` and `ctx.mailbox`: `OK` 0,
+    `FULL` 1, `SLAB_EXHAUSTED` 2 (reserved, never returned), `SLOT_TOO_SMALL` 3,
+    `RETIRED` 4, `REJECTED` 5.
+  - **Slab lane** (`layout.slotWords`): `pushSlab()` in place of `push()`, for
+    records with a payload of 0 to `slotWords` elements beside the fixed ones. One
+    slot per ring position.
+  - **Consumer**: `drain()` delivers what is here. `watch()` / `unwatch()` deliver
+    records as they arrive, with `Atomics.waitAsync` and no timer or frame loop;
+    `watch()` returns `false` where that is not possible, or with
+    `wake: "manual"`. A throwing `onRecord` ends the watch, and the record is
+    delivered again by the next `drain()`.
+  - `pending` on both ends, `number | null`. `null` means this end can no longer
+    tell; test "all delivered" with `=== 0`.
+  - **Ends that go away.** A new producer can take over a live consumer: the old
+    one's records are delivered first. A consumer that ends tells its producer
+    (`lw:mb:bye`), whose push then returns `RETIRED`; a producer that had neither
+    attached nor sent anything waits for the next consumer instead.
+    `terminate()` ends the lanes built on the handle, both roles, and frees their
+    ids: build both ends again. A thread that dies without `dispose()` tells
+    nobody until `terminate()`.
+  - A consumer refuses a `SharedArrayBuffer` it cannot use with a reason
+    (`lw:mb:nak`, `why`): 1 size or slab layout, 2 capacity, 3 words, 4 type, 5
+    generation, 6 not usable as shared memory here, 7 the consumer had already
+    failed closed. After 1 to 6 a `"shared"` producer gets `REJECTED` and an
+    `"auto"` one goes on over messages; after 7 it gets `RETIRED`.
+  - Allocation on the shared path: none in `push()`, `pushSlab()` and `drain()`
+    (torture tier M9: 0 GC events in 4,000,000 calls). `watch()` allocates per wait,
+    and 50 bursts of 1,000 records take 51 waits.
+  - The limits are listed in `README.md`. No speed claim is made yet.
+
 ### Fixed
 
 - **`frameChannel` shared mode: `readInto()` could return a torn frame on ARM**
@@ -68,18 +109,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is frozen and covers export keys, handle methods AND ctx keys.
 - `test/parity.test.js` runs MP under `npm test`, with the `dropped++`
   control plus 4 spliced must-fail controls.
-- `test/mailbox.test.js`: unit tests for the in-progress `mailbox()` SPSC
-  lane, on the shared path and on the transfer fallback: FIFO / wrap / full,
+- `test/mailbox.test.js`: unit tests for the `mailbox()` lane, on the shared path and on the transfer fallback: FIFO / wrap / full,
   fail-closed attach, the id registry, construction rollback, own-key options,
   the drain TAIL bound, a throwing transport off(), retirement, a replaced
-  producer, a consumer that ends, and a ctx.mailbox round-trip with a real
-  worker. The lane is not released.
+  producer, a consumer that ends, `watch()` with its mutants, and a ctx.mailbox
+  round-trip with a real worker. `test/mailbox-slab.test.js` and
+  `test/mailbox-slab-copy.test.js` do the same for the slab lane.
 - `test/Worker.test.js`: 3 tests for the `readInto()` fix and 33 for the handle
   and runtime fixes above, some on real threads or in a child process. 22 of
-  the 33 fail on the engine before those fixes. `npm test` runs 440 tests.
-- `npm run torture` has 22 tiers. New: FT (`readInto()` against a real producer
+  the 33 fail on the engine before those fixes. `npm test` runs 552 tests.
+- `npm run torture` has 24 tiers. New: FT (`readInto()` against a real producer
   thread; a build with no re-check must tear on every CPU, the old text must
-  tear on arm64) and ten tiers for the mailbox (M1 to M5, M7 to M9, MC, MO).
+  tear on arm64) and twelve tiers for the mailbox (M1 to M10, MC, MO).
   MO is a thread-order checker; `npm run orders` adds its long rows.
 - T6, and the real-thread copy of its gate in T3, judge one reading of 100,000
   ops (was 10,000); T9 has a control that keeps one Set entry per op.
@@ -92,6 +133,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and every pull request. Of three quick pushes to main the middle one may not
   run: GitHub keeps one waiting run per group.
   `nightly.yml` runs the long lanes; it is never a required check.
+- `npm run gate`: the size guard allows `Worker.js` 128 KiB (was 40). It measures the
+  file as shipped: 110.3 KiB at ac52340, about two thirds of it comments and
+  whitespace. Minified, that build is 29.0 KiB, 10.3 KiB gzipped (esbuild,
+  2026-12-15).
 - Repo-only tooling on the exact-pinned devDependency
   `@zakkster/lite-utils` 1.5.2: `npm run import-audit` (importing `Worker.js`
   must have no side effects; must-fail control on every run) and
@@ -103,7 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`llms.txt` export list corrected.** The Files entry listed `WorkerHandle`
   as a runtime export of `Worker.js`; it is declared only in
   `Worker.d.ts` and is not exported at runtime. The runtime exports are `VERSION`, `defineWorker`,
-  `frameChannel` and the default export. No code change.
+  `frameChannel`, the default export and, new here, `mailbox`. No code change.
 - **`read()`: what the live view promises.** The docs promised it for `count - 1`
   more `produce()` calls in both modes. Over a real worker a transfer view
   detaches when the next frame arrives, and a shared view has no protection the

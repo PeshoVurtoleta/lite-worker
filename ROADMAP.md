@@ -121,9 +121,10 @@ From `RESEARCH.md` section 3:
 - **Fixed records** of W words, **Int32 or Float64 per lane** (8-byte
   aligned). FULL is a returned result, never a silent drop or an unbounded
   buffer.
-- **Variable sizes:** a bitmap slot slab (`sab-alloc.mjs` shape), one per
-  producer per lane (M-D5c); a record carries a slot index; the producer alone
-  allocates (CAS), consumers free (`Atomics.and`). TLSF stays on hold.
+- **Variable sizes:** a slab, one per producer per lane (M-D5c). On an SPSC lane
+  the slot is the record's ring position, with no bitmap (decisions/0002, amended
+  2026-12-15). MPMC (M5) decides about a bitmap slab (`sab-alloc.mjs` shape) on its
+  own. TLSF stays on hold.
 - **Transfer fallback stays lossless and bounded**, negotiated like
   `frameChannel` (its mode negotiation and real-SAB-only guard) behind a fail-closed
   `lw:mb:*` handshake (decisions/0001, W-10); FULL is kept by a credit window
@@ -158,9 +159,10 @@ From `RESEARCH.md` section 3:
 ### Gates (planned)
 
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
-(`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`),
+(`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
+`test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`),
 `npm run torture` (`node --expose-gc test/torture.mjs`) and `npm run import-audit`
-(last bullet below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
+(its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
 
 - Oracle: per-producer exactly-once, in-order `(producerId, counter)` on every
@@ -194,6 +196,9 @@ M-12; design in decisions/0003:
   (`test/tools/import-audit.mjs`) must read CLEAN on `Worker.js`, with a
   must-fail control on every run (a copy with one added global write reads
   DIRTY). Node 24 / 26 / 27 only; NO-VERDICT is a FAIL.
+- Size: `npm run gate`, a script of its own, fails when `Worker.js` is over 128 KiB
+  as shipped (maintainer, 2026-12-15; it was 40 KiB, set before the mailbox). Hosted
+  CI does not run it.
 
 STATISTICAL tier, once per release, under `quiet-lock.mjs`:
 
@@ -226,11 +231,12 @@ in a later minor.
    decisions/0003) written **before** code. Mutant builds and firing rates
    are M3 / M5 work; M2 is the design.
 4. **M3** (in progress; E2 passed 2026-10-18):
-   B0 parity vectors first, then SPSC lanes (Int32 / Float64), the bitmap
+   B0 parity vectors first, then SPSC lanes (Int32 / Float64), the
    slab, `mailbox()` roles in both directions, both wake-up paths, lifecycle
    retire, transfer fallback.
-5. **M4:** the STATISTICAL gate and a browser measurement. README, llms.txt
-   and CHANGELOG (each crediting Vyukov), and a new "What this is not" line.
+5. **M4:** the STATISTICAL gate and a browser measurement. The README, llms.txt,
+   `Worker.d.ts` and CHANGELOG text of the SPSC lane is written (2026-12-15) and
+   credits Lamport; the credit to Vyukov comes with his queue, in M5.
 6. **M5:** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for
    the opt-in lite-worker-pool pull-mode set (M-D2a; the pool builds that set
    in its own session).
