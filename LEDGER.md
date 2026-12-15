@@ -19,7 +19,11 @@ B5a (slab lane, wave 4 lane I, c411d10, 2026-12-15): A2, C9, C11, D16, E4, E10 a
 C12, D17, D18, E11 and the D13 update come from wave 4 lane J (c5aa2c2: tier M7 and the reverse direction of L5). The
 B7, D11 and D12 updates come from the hosted runs of 2026-12-14 on 723a789 (ci 49230746533, nightly 49230761520).
 Wave 5 lane N folded these in (2026-12-15).
-B5b (watch, waitAsync) and M5 (MPMC) are designs, not code.
+Wave 5, three commits of 2026-12-15: 1237b7a (this file, lane N), 03bbb99 (B6a, lane M: the slab legs of L3 to L6
+and L9) and ac52340 (B5b, lane L: watch(), unwatch(), waitAsync). B13, C13 to C16, E12, F18, the B5b updates of A3,
+A14, A15, C9 and C11, the updates of B4 and E11, and F17's closing come from them and from wave 6 lane O, folded in
+on 2026-12-15. "B5b B2" is lane O's engine unit: comments and one fix in defer(), Worker.js 4ff6aa47, in the working
+tree with no commit id yet. M5 (MPMC) is a design, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -47,8 +51,9 @@ RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section
 - Numbers are copied from the source with date, host and run count. Where the source gives none,
   the entry says "no provenance in the source". "By reading" means nothing was run.
 - Unless an entry says otherwise the host is one Apple M4 Pro with Node v26.8.2. No mailbox number
-  here covers a browser. A number from Node 22 / 24 or another CPU appears only where its entry names
-  that host (e.g. the "Hosted, 2026-12-14" paragraphs of B7, D11 and D12). Timings are REPORTED: they gate nothing.
+  here covers a browser, except the runs in A14 (Safari 27.2, Chrome 158, Firefox 153.0) and E2 (Chromium
+  156). A number from Node 22 / 24 or another CPU appears only where its entry names that host (e.g. the
+  "Hosted, 2026-12-14" paragraphs of B7, D11 and D12). Timings are REPORTED: they gate nothing.
   Correctness only: the three test files passed at ba40d8d on Linux arm64 with Node v22.23.5 and
   v24.23.0 (140 of 140 on each, two runs each, 2026-12-13).
 
@@ -69,7 +74,7 @@ RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section
 3. **Publish, then look; arm, then look again.** Every lost-wake and lost-record protocol here
    read a word on the wrong side of a store. *(A3, A4, B4)*
 4. **A gate is tested by its mutants.** A control must fail for its own reason, and a control that
-   passes is reported as decorative. *(C1, C2, C3, A6)*
+   passes is reported as decorative. *(C1, C2, C3, A6, C13, C16)*
 5. **Say what the gate cannot see.** Retention is not allocation, SAME covers only code that ran,
    a check that reads 0 proves nothing about the word. *(D1, D3, C2, C3, D17)*
 6. **Bytes are not time, and a ratio without an A/A copy and a slow control is not a result.**
@@ -131,7 +136,9 @@ order 0 of 20,000. Scripted: a push and a retire between the two checks gave pub
 delivered 0. Retirement does not change TAIL, so waitAsync's value check cannot see it. Also:
 stop() then watch() in one tick left 2 live waiters.
 **Verdict.** (a) REFUSED. (b) DO NOT AS WRITTEN. Order that passed: ARMED = 1, check TAIL,
-waitAsync, THEN read STATE; if retired, disarm, notify yourself, drain once more. Not built.
+waitAsync, THEN read STATE; if retired, disarm, notify yourself, drain once more.
+**Update 2026-12-15 (B5b).** BUILT in that order in ac52340. Gates: test "B5b A2" in test/mailbox.test.js and tier
+MO; the audit's order is their must-fail control docOrder.
 **Source.** `decisions/0002` M-07; `AV/laneb/RESULT.md` L-10, L-11, L-12;
 `AV/laneb/raw/p1-wake-model.txt`.
 **Reopen only if:** (a) the maintainer amends M-07 and the API has an epoch against the second
@@ -284,10 +291,16 @@ main 77.3 / 43.2 ms and 178 / 221 timer runs, against 1.4 / 1.1 ms and 999 timer
 the current TAIL that notifies itself.
 **Verdict.** REFUSED: it blocks the thread the library exists to keep free.
 **Source.** `.handoff/research/b5/raw/w1-run2.txt`, `raw/w1.txt`.
-**Update, wave 3d.** Where a self-notify wakes in the same task (Firefox, by its design comment; not run)
+**Update, wave 3d.** Where a self-notify wakes in the same task (Firefox, by its design comment; run since, below)
 the refused loop would come back. Ruled Q-W11: such a wake gets a task of its own (A20 is how not to).
 Safari 27.2 and Chrome 158 wake in a later task, 20 of 20 on the page and 20 of 20 in a worker (2026-12-14,
 `.handoff/research/browsers-2026-12-14/`).
+**Update, 2026-12-15 (B5b).** Firefox run: Playwright's Firefox 153.0 build (headless, patched), one run: the wake
+comes "at once, job 1", 20 of 20 on the page and 20 of 20 in a worker (`wake3d-firefox.txt` there). Stock Firefox
+not run. With a flat-out producer for 600 ms, 3 runs per prototype, PRELIMINARY, the one with no task of its own
+had longest timer gaps of 50.0 / 153.0 / 137.8 ms, the one with it 6.6 / 6.0 / 7.3 ms; 0 lost, 0 out of order in
+all six. Q-W11's rule landed in ac52340 (defer()); gate: test "B5b A5: fairness, at-once wake", controls neverSet
+and clearFirst.
 **Reopen only if:** the loop has a bound per turn and the same probe shows every timer run.
 
 ### A15. Wait: stop watching as soon as STATE reads 1
@@ -305,6 +318,12 @@ watch without the FBN store left 0 of 120 lanes short.
 and teardown does not store FBN (rulings Q-W5, Q-W6).
 **Source.** `.handoff/research/b5/raw/w1b.txt`, `review1/r4.out`; `.handoff/b5/probe/RESULT.md`
 cell 5, `probe/raw/run1/t-c5.txt`, `raw/run2/t-c5.txt`, `t-w1b.txt`; `.handoff/b5/RULINGS-w3b.md`.
+**Landed, 2026-12-15 (ac52340).** watch() stays on across producers. drop() stores STATE 1 and sends one notify; it
+stores no FBN, so the first repair stays withdrawn. Gates: test "B5b A1" (the producer's end: 0 waiters, ARMED 0,
+watching true, 0 waitAsync calls in 50 ms; controls dropNoNotify and armRetired) and "B5b A4" (stop and start; four
+controls). The chains again, on ac52340: 40 of 40 in each of the 3 cells, 5,613 of 5,613 by watch, 0 at FULL; two
+runs, host PRELIMINARY (`.handoff/b5/b5b/rerun/RESULT.md`, `frozen-512435bb-run1/t-c5.txt`,
+`frozen-512435bb-run2/t-c5.txt`).
 **Reopen only if:** a build that stops passes the replacement chains and leaves no lane short.
 
 ### A16. The lost-offer repair, first two forms
@@ -435,6 +454,7 @@ bye with a latch 199, ruled build 0. Reading FBN before TAIL in the seal also pa
 TAIL 1 (got [4], with 1..3 missing).
 **Verdict.** Fixed IN THE PLAN (AD15, maintainer): deliver the prefix, then detach; a `sent` latch
 plus a bye delayed by one microtask; seal reads TAIL before FBN. The code has not landed.
+**Update 2026-12-15.** Landed since: the seal in af7b911 (B3b-1), the bye in 9ce3052 (B3b-2).
 **Source.** `DP/RESULT.md`; `DP/hole.out`, `t0.out`, `final.out`; plan.md C-36, C-42, C-52, C-55.
 **Reopen only if:** the B3b code contradicts the probe, or a mechanism delivers past the gap with
 nothing missing. The limits that remain are E2.
@@ -567,6 +587,26 @@ current one (law 8).
 **Source.** tests A10a to A10d; `.handoff/lanes-w3e/F/rvw1/logs/attack1.log`.
 **Reopen only if:** a handler that swaps the worker leaves old calls pending.
 
+### B13. defer() left its port open when postMessage threw (Q-O1)
+
+**Found.** 2026-12-15, Review 1 of B5b. Where a self-notify wakes at once (A14), defer() gives the next pass a task
+through a new MessageChannel. When its postMessage threw after onmessage was set, the empty catch went on to
+setTimeout and left port1 open: the record came, but an open port keeps a Node process alive.
+**Evidence.** 2026-12-15, M4 Pro, Node v26.8.2, one run per engine, at-once wake emulated. On ac52340 the two new
+tests fail for that reason: port1 closed 0 times where 1 is wanted, and a child whose work was done was killed at
+its 20 s limit. With the fix both pass.
+**Verdict.** FIXED in B5b B2 (no commit id yet): the catch closes port1 in a try of its own, then setTimeout runs
+the turn. Tests "B5b A5: defer() with a MessageChannel that fails ..." and "B5b A5: after defer()'s fallback the
+process ends by itself"; controls deferNoClose (port1 stays open; the child is still there 5 s after its last
+line), deferBareClose (record 2 not delivered) and dropReturn (the record comes before the timer). npm test 552 of
+552, one run, host PRELIMINARY.
+**Closed as not a defect, the same ruling.** options.wake is read more than once, so a getter could pass one read
+and change. The value the engine uses is the one it validates; options.mode and options.id are read twice the same
+way.
+**Source.** `.handoff/b5/RULINGS-w6.md` Q-O1; `.handoff/b5/b5b/b2/w2-frozen.log`, `w2-new.log`, `fix1/npmtest.log`;
+`.handoff/lanes-w6/O/rv/REVIEW-b2.md`. What is left in defer(): F18.
+**Reopen only if:** a failure inside defer() loses the pass or leaves a port open.
+
 ---
 
 ## C. Gates given teeth
@@ -687,8 +727,19 @@ independent enumerator found the same orders and verdicts on 24 rows.
 **Update, B5a (2026-12-15).** The slab is walked now: five rows, 0 bad, all exhausted: sSteady2 4,832, sSteady1 1,567, sHandT 36,467,
 stHand 18,232, sSealT 18,850 orders (`.handoff/lanes-w4/I/H2/logs/mo-slab.txt`; torture.log of R2gate, one run, PRELIMINARY). Four slab controls
 fail: sPublishFirst, sHeadFirst, noFbn, noUndo (`mo-mut.txt`, R2gate/torture.log). sealFrees has no MO row; test "A2 row 2" kills it.
+**Update, B5b (2026-12-15, ac52340).** Waiting is walked now. waitAsync and notify are modelled; the wake and the
+deferred task are events of their own. 13 watched rows: 12 under both wakes (in a later task, and at once), wtRef
+under one, because it never sleeps on a SAB. All exhausted, 0 bad, 91 orders (wArm) to 3,662 (wSeal); one run on
+ac52340, host PRELIMINARY. Two new verdicts: "stranded" (a waiter still asleep on a SAB that has ended) and
+"asleep" (quiet with a record missing). Controls, all failing: docOrder, dropNoNotify, armLate, noRetry, dropped.
+`npm run orders` adds wHand, wtHand and wSealFb under both wakes: 22,895 to 46,299 orders, exhausted, 0 bad
+(prototype 6abba481, one run, host QUIET). noRecPoke fails in MO only in such a row: 7,601 of 16,229
+orders of wHand are bad (one run, PRELIMINARY). An older row can have more orders than above, since drop() has one more step (the notify):
+replace 22,207, was 21,482. The walk had a defect of its own: C13. Sources:
+`.handoff/lanes-w5/main/gate/torture.log`; `.handoff/b5/b5b/h3/long.log`, `a14-mutants-live.log`.
 **Verdict.** It proves the order of the atomics within its bound, nothing more. Not covered: orders
-that only weak memory allows (B7 was one), two transports, waiting, real message timing. The
+that only weak memory allows (B7 was one), two transports, real message timing, and, for waiting, the
+real timing of a wake and any browser (waiting itself is covered since B5b). The
 first run was invalid (string lane ids): a setup error must abort, not count.
 **Source.** `.handoff/research/resources-2026-12-13/xp.mjs`, `raw/xp.txt`, `raw/xp2.txt`.
 **Reopen only if:** "exhausted" is claimed for a capped run, or a control stops failing.
@@ -713,7 +764,8 @@ fault that shows only deep in an order or past 12,244 orders passes.
 the slotWords / words validation (slotZero, slotFrac), and the consumer's HEAD release store in slabDrain (plainHeadStore, Q-I1).
 **Evidence.** Each mutant passed all 361 mailbox tests (`.handoff/lanes-w4/I/rvw1b/logs/t-noMaxLen.log`, `t-plainHeadStore.log`, `t-slotZero.log`).
 **Verdict.** FIXED in the unit: each has its own gate and now fails alone (`rvw1b/logs/run2.log`: noMaxLen, slotZero, slotFrac, wordsFrac,
-plainHeadStore each rc 1 with the named test; the reference rc 0, 64 of 64 on the full file), one run, PRELIMINARY. The fixed lane's drain() has the same HEAD blind spot: F17.
+plainHeadStore each rc 1 with the named test; the reference rc 0, 64 of 64 on the full file), one run, PRELIMINARY. The fixed lane's drain() had the same HEAD blind spot: F17,
+closed in ac52340.
 **Source.** `.handoff/lanes-w4/I/rvw1b/`; `.handoff/b5/RULINGS-w4.md` Q-I1, Q-I2.
 **Reopen only if:** a slab check is added with no mutant that fails it.
 
@@ -730,6 +782,68 @@ lw:mb:hello of g1 ran a handler" and "M7 g2 mixed lane 72: record 0 is not the g
 (retire leaves the gen) fails M7 with "gen of main's producer 1 != 2" (`mutant-k-retire-gen-stays.log`, one run, host QUIET).
 **Source.** `test/torture/mailbox-respawn.mjs`; `.handoff/lanes-w4/J/evidence/` (paths above).
 **Reopen only if:** a worker transport ever outlives its worker, or terminate() stops nulling the handler.
+
+### C13. Tier MO's walk skipped orders with a wake in them (H-13)
+
+**Found.** 2026-12-15, wave 5 lane L, by the second enumerator (`.handoff/b5/b5b/mo-fixed-enum.mjs`). While one
+thread alone can move, the walk lets it run on (a RUSH). That did not stop at a notify() inside an operation, so
+the consumer's wake was never offered between the producer's notify and its next atomic call.
+**Evidence.** On a small text (one push, one message, one wake) the enumerator and the model gave 19 orders, the
+walk 16 (`h3/enum2.log`). Fixed, all three agree on every text, 19 here (`h3/enum3-variants.log`, host QUIET). M4
+Pro, Node v26.8.2.
+**Verdict.** FIXED in ac52340, `if (t === 0) rush = false;` in test/torture/mb-orders-thread.mjs. MO's self-check
+now holds four watched texts: 490, 1,220, 380 and 150 orders. The old walk (noRushStop) fails it with 487 of 490;
+noWakeEvent and noTaskEvent fail it too (`h3/enum-final.log`, one run, PRELIMINARY). By reading, no row count of
+the engine moves: notify is the last atomic call of push() and of drop(). Law 4 holds for the checker too: compare
+two walks of one model on texts small enough to enumerate (C10).
+**Source.** `.handoff/b5/plan.md` H-13; `.handoff/b5/b5b/h3/`.
+**Reopen only if:** a new event kind joins the model with no fixed text of its own.
+
+### C14. L9 on a slab lane, across 5 isolates (B6a)
+
+**Found.** 2026-12-15, wave 5 lane M. Retention per op was not gated for the slab: M9's GC rows count collections,
+not what survives, M4 judges the ends after dispose(), and no pushSlab() or slab drain ran under L9.
+**Evidence.** M9 windows 4 to 6: 3 runs of M9 and 1 full torture run, all green. Worst slab cell 0.17 B/op (limit
+8); the control that keeps its records at least 19.51 (must be >= 12); largest n 2. Engine mutants fail exactly the
+isolates that run the mutated side, one run each: a Set entry per pushSlab(); one per slab onRecord call; five per
+slab drain of a len-2 record only. The first version of the windows missed the last one: its catch-up pushed len 4
+only. T1 (slab ends not disposed) fails "lane ids after dispose() 2,2,2,2 != 0,0,0,0" (first version, one run, host
+QUIET). M4 Pro, Node v26.8.2, 26bc3307, the rest PRELIMINARY.
+**Verdict.** Gated by M9 since 03bbb99. A leak on pushSlab()'s FULL return failed 3 of 3 runs of the first version
+(one host QUIET, two PRELIMINARY), but it is seen only as far as FULL happens: not claimed as gated. Not seen:
+payload values, slots other than 4, len outside 0..4.
+**Source.** `test/torture/mailbox-alloc.mjs`; `.handoff/lanes-w5/M/L9/logs/` (m9-r1-1 to 3, torture-r1),
+`L9/mutants/` (E1-r1, E2-r1, RB, T1, E3-new to E3-new-3); `.handoff/lanes-w5/M/rvwL9/RB.log`, `REVIEW-r2.md`.
+**Reopen only if:** the slab lane gains a path that allocates per record, or the slot or len range under test
+changes.
+
+### C15. L6, the slab stamp on a real thread (B6a)
+
+**Found.** 2026-12-15, wave 5 lane M. headFirst and sealFrees were gated by unit tests on one thread (A2) and
+headFirst by tier MO's walked orders; with a free-running producer thread only test "B5a A1" compared every word of
+a slab record, and it holds no slot and runs neither mutant.
+**Evidence.** Tier M6: 5 solo runs and 1 full torture run, all green: accepted = delivered = 32,832, 0 stamp
+faults, a push while the first slot is held gives 1 (FULL), four after the seal give 4 (RETIRED). Controls, the
+same text in 6 of 6 runs: headFirst "stamp: record 2048 carries id 2080", sealFrees "stamp: record 2080 carries id
+2112". A planted fault (the payload read one word off) fails "stamp: record 1 carries id 0", one run. M4 Pro, Node
+v26.8.2, 26bc3307, host PRELIMINARY.
+**Verdict.** Gated by M6 since 03bbb99. The hold and the seal are deterministic; the free-running phase only
+witnesses contention. Not seen: a stale copy of the same record, word order, f64 or other shapes, the wrap, the
+fallback.
+**Source.** `test/torture/mb-stamp.mjs`; `.handoff/lanes-w5/M/B3/logs/` (m6-final-1 to 5, final-torture,
+plant-skipWord-2).
+**Reopen only if:** slabDrain()'s publish order, seal() or the slab shape under test changes.
+
+### C16. B5b A10 (b): a leg with no control that fails it (Q-L1)
+
+**Found.** 2026-12-15, Review 1 of B5b. The leg: a post() throws inside adopt()'s answer, in drain()'s finally,
+with 3 records of the old producer left; the next producer must get 0 from push() and every record must arrive.
+**Evidence.** noRetry, adoptNoPoke and both together pass it as the engine does: push 0, 6 of 6, with the throw
+before and after the send (`.handoff/b5/b5b/r1fix/probe.log`, one run, host QUIET, Node v26.8.2).
+**Verdict.** Decorative, ruled Q-L1: kept as a reference check, never counted as a gate. A schedule a mutant can
+fail is B6b's. The two mutants fail elsewhere: noRetry in A5 and A10 (a), adoptNoPoke in A6 (c).
+**Source.** test "B5b A10 (b)"; `.handoff/b5/RULINGS-w5.md` Q-L1; `.handoff/b5/plan.md` H-14.
+**Reopen only if:** a mutant fails the leg: it is a gate from then on.
 
 ---
 
@@ -1138,13 +1252,29 @@ room gave callbacks 1/4/8/4/4/4, HEAD start +0/+3/+7/+3/-/+3, OK before terminat
 all six, 0 byes. The same line in 24 of 24 runs over four logs (21 host QUIET, 3 PRELIMINARY). Fallback: no ack, 0 OK
 before terminate(). Controls fail for their own reasons in every run: `after` "HEAD start + 8 != start + 7", noHook "the
 push after terminate() gave FULL, not RETIRED".
-**Verdict.** Known since B3b-1 (decisions/0003 T-03 note); now gated. Lane J's text that names the pin in decisions/0002
-"Out of scope" and decisions/0003 T-02 / T-03 has not landed at f05e336 (`.handoff/lanes-w4/J/DRAFTS.md`).
-A full() that ignores STATE is not seen here (a dead thread never stores STATE 1); unit B3b A3 holds it. Not seen
-either: a thread the host kills, a death inside a slab record, a browser's Worker.
+**Verdict.** Known since B3b-1 (decisions/0003 T-03 note); now gated. The pin is named in decisions/0002 M-09, the
+"Out of scope" item, and in decisions/0003 T-02 (row L5) and T-03 (reverse direction), added in wave 6
+(2026-12-15). A full() that ignores STATE is not seen here (a dead thread never stores STATE 1); unit B3b A3 holds
+it. Not seen either: a thread the host kills, a death inside a slab record, a browser's Worker.
 **Source.** `test/torture/mailbox-death.mjs` m5Reverse; `.handoff/lanes-w4/J/evidence/exit-probe.log` (host QUIET),
 `m5-first.log`, `m5-fix-alone-3.log`, `m5-alone-10.log`, `m5-x10.log`.
 **Reopen only if:** the engine learns of a dead peer by itself, or a host's worker exit runs JS after the call.
+
+### E12. A producer that dies with no teardown leaves a watching consumer asleep
+
+**Limit.** No STATE store, no notify and no bye come from a dead thread. The consumer keeps its one waiter:
+watching true, ARMED 1, for good. A record whose TAIL was stored but whose notify never ran stays in the ring,
+nothing lost, until someone asks. What delivers it: drain(), watch() again, or terminate() on the handle. drain()
+leaves the watch on, terminate() ends it.
+**The run.** 2026-12-15, real worker_threads behind a real WorkerHandle, M4 Pro, Node v26.8.2, prototype 6abba481,
+one run, host QUIET. 5 records, then exit: 200 ms later delivered 5, watching true, ARMED 1, 1 waiter. A sixth
+written raw with no notify, then exit: delivered 5, pending 1; then drain() gives 1 and watching stays true,
+watch() delivers 6, terminate() delivers 6 with watching false and 0 waiters. With both wakes taken out of seal(),
+terminate() leaves 5 and 1 waiter.
+**Verdict.** KNOWN limit (plan.md of B5b, rule C13); the remedy is the owner's, terminate() as in E11. Gated on
+ac52340 by test "B5b A11" (exit, drain(), terminate(); control sealNeither). Its watch() leg is in the run only.
+**Source.** `.handoff/b5/b5b/dead.txt`; test "B5b A11"; `.handoff/lanes-w5/main/gate/npm-test.log`.
+**Reopen only if:** the engine learns of a dead peer by itself.
 
 ---
 
@@ -1271,6 +1401,22 @@ rejects is not reported.
 ### F17. The fixed lane's drain() HEAD release store has no gate
 
 **Found.** 2026-12-15, review R1b of B5a (Q-I1). No test sees `Atomics.store(hv, 0, ...)` made plain in the fixed drain(); the slab drain now has its gate (C11).
-**State.** OPEN, a later unit. By reading of the slab run: the fixed mutant was NOT run.
-**Source.** `.handoff/b5/RULINGS-w4.md` Q-I1; `.handoff/lanes-w4/I/rvw1b/logs/t-plainHeadStore.log`.
-**Reopen only if:** closed without a fixed-lane mutant that fails.
+**State.** CLOSED in ac52340 (2026-12-15). A gap in the gates, not an engine defect, so it has no B entry. Test
+"B5b F17": a drain of 3 stores HEAD 1, 2, 3 through Atomics.store. Its control plainHeadStore, the fixed-lane
+mutant (`hv[0] = h;`), shows none. Both ran in npm test on ac52340, 546 of 546, one run, host PRELIMINARY.
+**Source.** `.handoff/b5/RULINGS-w4.md` Q-I1; `.handoff/lanes-w4/I/rvw1b/logs/t-plainHeadStore.log`;
+`.handoff/lanes-w5/main/gate/npm-test.log`.
+**Reopen only if:** that test or its control is dropped.
+
+### F18. A port1.close() that throws inside defer()'s onmessage stops the deferred passes
+
+**Found.** 2026-12-15, round 1 of the review of B5b B2. The handler calls close() and then turn(). If close()
+throws, turn() is skipped and `hop` stays true, so every later defer() returns at once: no deferred pass runs on
+that lane again. watch() delivers what waits, through a pass of its own; by reading, it does not clear `hop`.
+**Evidence.** One run, Node v26.8.2, at-once wake emulated, close() made to throw: 1 delivered, 1 pending, 1
+uncaught error; another push, still 1; watch() again, all 3 in order. The same on ac52340 and on
+B5b B2 (38a6aff9, the same code tokens as 4ff6aa47).
+**State.** OPEN, not planned. No real close() is known to throw. No record is lost.
+**Source.** `.handoff/lanes-w6/O/rv/REVIEW-b2.md` round 1, NITS and answer 1;
+`.handoff/lanes-w6/O/rv/probes/probe2.log`.
+**Reopen only if:** fixed without this schedule as a gate.

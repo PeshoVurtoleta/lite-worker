@@ -64,7 +64,10 @@ needs it is blocked and M3 must say so.
   Superseded for SPSC lanes 2026-12-15 (B5a, Q-S1): the slab layout documented is the one of "M3 decisions" D3 below,
   with no bitmap. `slabRestOk` and C6-s are kept for M5's bitmap, if M5 builds one.
 - **D4.** `Atomics.waitAsync` is looked up at construction or later, never at
-  module load, so L10's arm counter can wrap it.
+  module load, so L10's arm counter can wrap it. (Built, B5b, 2026-12-15: `watch()`
+  returns false when it was missing at construction or is missing at the call, and
+  each arm reads the live property. Unit tests "B5b A8", controls noCtorCheck,
+  noLiveCheck and cachedWait.)
 - **D5.** The MPMC layout is documented at M5.
 
 ## T-01 -- Files (planned; none created in M2)
@@ -87,23 +90,30 @@ needs it is blocked and M3 must say so.
   `probe`. `thread-entry.mjs` is untouched. (B4, 2026-12-13: built modes are
   `run` (L1, L3, L8, L8R) and `inject` (L5); mode `probe` is still to come.
   Superseded 2026-12-13: L2 is a `run` lane too, and mode `probe` is not in
-  mb-entry.mjs; it lives in mailbox-alloc.mjs, see below.)
+  mb-entry.mjs; it lives in mailbox-alloc.mjs, see below. 2026-12-15: L3S and L7
+  are `run` lanes too, and L5R, the reverse of L5, is an `inject` lane.)
 - `test/torture/mailbox-death.mjs` (B4, 2026-12-13): tiers M5 (L5 forward) and
   M8 (L8, C8, C11), with `handshakeWhy`, `c8Why` and `l5Why`. It imports
   `oracleOk` and `floorOk` from mailbox.mjs and every header word from
   mb-layout.mjs. `npm run torture` now has 17 tiers (it was 15).
 - `test/torture/mailbox-fan.mjs` (2026-12-13, a24d22d): tier M2 = L2, the
   cross-wire control, C1-s and C2-s.
-- `test/torture/mailbox-alloc.mjs` (2026-12-13, a24d22d): tier M9 = L9, C9, C9w
-  and the GC lane (F-07). It is its own worker entry, mode `probe`:
-  mb-entry.mjs has no such mode.
+- `test/torture/mailbox-alloc.mjs` (2026-12-13, a24d22d; slab windows 2026-12-15,
+  B6a): tier M9 = L9 on a fixed and a slab lane, C9, C9w (both lanes) and the GC
+  lane (F-07). It is its own worker entry, mode `probe`: mb-entry.mjs has no such
+  mode.
+- `test/torture/mailbox-respawn.mjs` (2026-12-15, c5aa2c2): tier M7 = L7, and the
+  WorkerHandle over real threads that the reverse direction of L5 uses.
+- `test/torture/mb-stamp.mjs` (2026-12-15, B6a): tier M6 = L6 on a slab lane, its
+  twin and the headFirst / sealFrees splices. Its own worker entry, mode `stamp`.
 - `test/torture/mb-firing.mjs` (2026-12-13, a24d22d): the G4 runner (T-06) for
   C1-r and C2-r. NOT part of `npm run torture`. It refuses C6-r (void for an SPSC slab lane, which has no free bits; kept for M5)
   and C10-r (needs waitAsync, B5b) with exit 64. Before every set it
   checks itself: the fault forced by hand on one thread, canned reports, a
   silent, a crashed and a hung child, and the correct build in the mutant's
   slot.
-- `npm run torture` has 19 tiers at a24d22d (was 17).
+- `npm run torture` has 19 tiers at a24d22d (was 17), and 23 at ac52340
+  (2026-12-15).
 - `test/torture/mb-orders.mjs` and `test/torture/mb-orders-thread.mjs`
   (2026-12-13, wave 3c): tier MO, the thread-order checker, see the wave 3c note
   under "M3 decisions".
@@ -124,12 +134,12 @@ the verdict.
 | L2 | mailbox-fan.mjs, mb-entry.mjs, mb-layout.mjs | main + 4 workers | `l2Why` per drain, `oracleOk` per lane, 5 isolates |
 | L3 | mailbox.mjs, mb-layout.mjs | main + 1 worker | `oracleOk` + TAIL < 0 |
 | L4 | mailbox.mjs | main only | `fullAcctOk`, 0 exhaustion |
-| L5 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | K (d3: K + 1) delivered (B4, 2026-12-13) |
-| L6 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker (M5: 4+4) | stamp (B5a, 2026-12-15: `slabRestOk` is M5's; the slab lane's L6 is B6, not built) |
-| L7 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 3 generations x 1 worker | `oracleOk`, 0 stale |
+| L5 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs; reverse also mailbox-respawn.mjs (ThreadWorker, withHandle) | main + 1 worker (reverse: one thread per case on a real WorkerHandle) | K (d3: K + 1) delivered (B4, 2026-12-13); d4 on the slab lane L5S: K (B6a, 2026-12-15); reverse `l5rWhy`: j + 1 callbacks, HEAD at start + j, FULL until terminate(), RETIRED after it (2026-12-15) |
+| L6 | mb-stamp.mjs (its own worker entry, mode `stamp`), mb-entry.mjs | main + 1 worker (M5: 4+4) | stamp, in every callback (tier M6, B6a, 2026-12-15; `slabRestOk` is M5's) |
+| L7 | mailbox-respawn.mjs, mb-entry.mjs, mb-layout.mjs | main + 3 generations x 1 worker on ONE WorkerHandle; retention: 4096 cycles, in-process mock Worker | per-drain oracle per generation, REST accepted === delivered by the sealed drain, then 0; byes by end; RETIRED after the end; late messages reach no handler (tier M7, 2026-12-15) |
 | L8 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | `oracleOk`, `windowBad`, `handshakeWhy` (B4, 2026-12-13) |
-| L9 | mailbox-alloc.mjs | main + 4 workers | one judged reading of 100,000 ops <= 8 B/op, per isolate (T-04) |
-| GC lane | mailbox-alloc.mjs, mb-layout.mjs | main, worker 1 | 0 GC events in 4M ops, 7 branches |
+| L9 | mailbox-alloc.mjs | main + 4 workers | one judged reading of 100,000 ops <= 8 B/op, per isolate, on a fixed lane (windows 1-3) and a slab lane (windows 4-6: pushSlab() of len 0..4, slot 4) (T-04) |
+| GC lane | mailbox-alloc.mjs, mb-layout.mjs | main, worker 1 | 0 GC events in 4M ops, 7 branches (9 since B5a: slab-i32, slab-f64) |
 | L10 | mailbox.mjs | main + 1 worker (Q5: decided) | `oracleOk`, `wakeOk`, arms |
 | MP | parity-trace.mjs, golden | main + 1 worker | deep-equal trace |
 
@@ -139,6 +149,8 @@ Rows changed 2026-12-13 (a24d22d): L2 was "mailbox.mjs, mb-entry.mjs" with
 mailbox-fan.mjs imports `oracleOk` and `floorOk` from mailbox.mjs.
 Changed 2026-12-14: L9's row said "one reading"; a shrunk window is now read
 again (T-04).
+Changed 2026-12-15 (c5aa2c2, 03bbb99): L5 gained d4 and the reverse direction, L9 the
+slab windows; the files of L6 and L7 were planned as mailbox.mjs.
 
 - **L1 uncontended.** 1 worker, 4 lanes (worker -> main and main -> worker,
   each i32 and f64), 1e5 records per lane. The f64 values include -0, +-Inf,
@@ -153,13 +165,29 @@ again (T-04).
   4 x CAP records and the test checks TAIL went negative (so the wrap was
   crossed, not merely approached). Deterministic: the start state is written
   while idle, the oracle is exact.
+  Slab leg (B6a, 2026-12-15, tier M3 "L3s"): lane id 17, CAP 8, words 2, slotWords 3, f64, a real
+  worker producing by pushSlab(); main sets HEAD = TAIL = 2^31 - 4 while idle, 4 rounds of (push to
+  FULL, drain): delivered 32, FULL 4, TAIL = HEAD = -2147483620, fixed words, length and slot payload
+  checked. Control noWrap (start 0) fails "TAIL 32 never went negative". Planted engine faults (on a
+  copy): the slab cache compare made `| 0) === cap` -> "oracle accepted=36 delivered=0"; the slot copy
+  writing 0 past the wrap -> 19 payload mismatches; the length element written 0 past the wrap -> 19
+  length mismatches. One run each, Node v26.8.2.
 - **L4 slow consumer.** Single thread. CAP accepted, then FULL;
   `fullAcctOk` holds (accepted + FULL = attempted, accepted = delivered).
   Superseded for SPSC lanes 2026-12-15 (B5a, Q-S1): on a slab lane 1e5 mixed ops return
   SLAB_EXHAUSTED 0 times and SLOT_TOO_SMALL at least once. (There is no SLOTS = CAP - 1 leg: SLOTS is
   CAP and code 2 is never returned.) `len` greater than the slot size returns SLOT_TOO_SMALL.
-  Deterministic: one thread, no interleaving. The 1e5-op slab leg is B6's; B5a's unit tests give the
-  codes (test/mailbox-slab.test.js "A3:").
+  Deterministic: one thread, no interleaving. B5a's unit tests give the codes
+  (test/mailbox-slab.test.js "A3:").
+  The 1e5-op slab leg is tier M4 "L4s" (B6a, 2026-12-15): CAP 8, words 1, slotWords 4, i32, one thread;
+  0.80 push (len 0..4), 0.05 push with len 5..7, 0.15 drain. Seed 0x1a2b3c4d: OK 59,361, FULL 20,773,
+  SLOT_TOO_SMALL 4,980 (= the bad pushes), SLAB_EXHAUSTED 0, delivered 59,361, 0 mismatches. A code-3
+  push counts in attempted, never in accepted or FULL, and keeps its record staged. Controls (MC,
+  against an importText twin): noLenSab (the slab length check removed) fails "SLOT_TOO_SMALL 0 times";
+  full2 (FULL returned as 2) fails "SLAB_EXHAUSTED returned 20773 times" = the twin's FULL count.
+  Cannot see: once codes 2 and "other" are ruled out, `accepted + FULL = attempted - SLOT_TOO_SMALL`
+  holds by counting, so only accepted = delivered can fail; a code-3 push that writes ring or slab
+  words without storing TAIL.
   (Old text: with SLOTS = CAP + 1, 1e5 mixed ops return SLAB_EXHAUSTED 0 times; with SLOTS = CAP - 1 it
   must be returned at least once.)
 - **L5 death between write and publish.** See T-03.
@@ -168,7 +196,13 @@ again (T-04).
   record id and checked all-equal (the T3 shape, `torture.mjs:368`).
   `slabRestOk` (popcount at rest) has nothing to count on an SPSC lane and is kept for M5's bitmap, if M5
   builds one. M5 adds the MPMC CAP 4 queue with 4 x 4 threads. Built here (B5a): the thread legs of
-  test/mailbox-slab-copy.test.js "B5a A1" (36 cells, a producer on a thread); the L6 tier lane is B6. Deterministic: stamp equality and the
+  test/mailbox-slab-copy.test.js "B5a A1" (36 cells, a producer on a thread); the L6 tier lane is tier M6
+  (B6a, 2026-12-15, test/torture/mb-stamp.mjs): id 18, CAP 32, words 2, slotWords 16, i32; record k carries k in every
+  word, len 1 + k % 16. A: 32,768 records free-running. B: the worker fills to FULL, main holds the first
+  slot inside onRecord while the worker's one push must be FULL. C: the worker fills, main seals as
+  terminate() does, 4 attempts must be RETIRED, the sealed lane drains 32. Cannot see: a stale copy of
+  the same record (one value per record), word order, f64 / other shapes, the wrap, the fallback; phase A
+  shows a fault only as far as scheduling exposes it. Deterministic: stamp equality and the
   rest popcount hold for every interleaving of a correct build.
 - **L7 respawn.** 3 generations of 1 worker each. After retire, the test
   writes into the tapped old SAB through `mb-layout` and stores TAIL: 0
@@ -178,6 +212,15 @@ again (T-04).
   `tracker.size() === 0` after 3 settles (2 until 2026-12-14), plus a
   pinned-lane control (T9 shape, `torture.mjs:685`) that keeps size >= 1.
   Deterministic: retire is a state transition, not a race.
+  Built (2026-12-15) as tier M7, test/torture/mailbox-respawn.mjs. Ends, one per generation: g1
+  terminate() (no bye), g2 the worker disposes its ends and closes its port (one bye, gen 2; main's next
+  push is RETIRED BEFORE terminate(), with the ring empty: what B3b-2 changed), g3 destroy() (judged as
+  g1). The worker's producer is gen 1 in every generation (a fresh transport), so for worker -> main
+  messages only the handle's `w.onmessage = null` keeps generations apart: control C-late splices it out.
+  Retention: tracker.size() 0 and collected === tracked (lite-leak's onLeak fires once per collected
+  object that was never untracked, so "0 leaks" is the wrong rule). It sees main's consumers (onRecord
+  and SAB) and the lw:mb listeners only: retire() drops the producer's SAB, so a retired producer that
+  stays held is not seen (engine mutant "retireLanes keeps every retired producer" passes M7).
 - **L8 transfer fallback.** Transfer mode forced, and auto mode without COI.
   FULL at CAP + 1 until the drain ack returns credit. Carries C8, the
   rejected-SAB cases (T-07), and the pre-verdict rule: pushes before the ack
@@ -192,6 +235,11 @@ again (T-04).
   burst's last push, `Atomics.notify(i32, TAIL_WORD, 1) === 0` (no stranded
   waiter, `wakeOk`). Deterministic: arms follow bursts, not messages, and
   the stranded count is exact.
+  (2026-12-15, B5b) Planned as R + 1, gated by lane P's L10; no lane has run yet. On one
+  thread R bursts, each waited out, give R + 1 waitAsync calls: the first is `watch()`
+  itself (unit test "B5b A3": 51 calls for 50 bursts). The per-frame path is the option
+  `wake: "manual"`. `wakeOk` is read in the turn of the burst's last push: a turn later a
+  healthy watched lane is armed again, and the notify returns 1.
 - **MP parity.** `frameChannel`, `post`, `call` and the export keys against
   `git show HEAD:Worker.js` (T-08). Deterministic: a recorded trace compared
   deep-equal.
@@ -213,9 +261,29 @@ again (T-04).
   forever. (B3b-1, 2026-12-13: only once main has called `terminate()` on
   the handle, as the 'exit' step above does. A worker that exits stores no
   STATE, so without that call `push` stays at FULL.)
+  Built (2026-12-15) in tier M5 as lane L5R, mb-entry mode `inject`. Main's producer (id 15, CAP 8,
+  W 4, i32) on a real WorkerHandle (ThreadWorker of mailbox-respawn.mjs under `h.spawn()`) fills the
+  ring while the worker waits; the worker's consumer stores its callback count in ctl and then calls
+  `process.exit(0)` inside onRecord of record j. Cases: j = 0, 3, CAP - 1; j = 3 on a lane started at
+  2^31 - 4; j = 3 on the fallback (mode `transfer`, both ends; the drain starts once all CAP records are
+  there, so it is one pass); j = 3 with room left and no refill. The wrapped case starts at
+  HEAD = TAIL = 2^31 - 4: TAIL and the producer's distance cross 2^31, while HEAD stops at 2^31 - 1.
+  After 'exit': j + 1 callbacks, HEAD = start + j (the record in flight is not counted; on the fallback
+  no ack at all, the pass never completed), STATE 0, no bye, exit code 0, every delivered record the
+  generator's. Before `terminate()`: push() gives OK j times (fallback: none), then FULL, and FULL again
+  on each of the next three event-loop turns -- the known state above, not a fault. After
+  `h.terminate()`: RETIRED, TAIL unmoved, STATE 1, no lane id left on the handle; the room case (3 free
+  slots) is RETIRED too. The checks before `terminate()` pin this known state: an engine that ends the
+  lane by itself (STATE 1, or RETIRED from the first of those pushes on) fails them on purpose with
+  "known-state pin moved: ..." and what to update. Controls, each with its exact reason: variant `after`
+  (the worker exits after drain() returned, j = CAP - 1): "HEAD start + 8 != start + 7"; SPLICE noHook
+  (`terminate()` without its `retireLanes` call): "the push after terminate() gave FULL, not RETIRED".
+  What it cannot see: a thread killed by the host (a crash, `worker.terminate()`) rather than
+  `process.exit()` inside the callback; a death inside a slab record; a `full()` that never reads STATE
+  (a dead thread stores no STATE 1; B3b A3 and its control fullAlways1 hold that); a browser's Worker.
 - MPMC (M5): CAS TAIL then exit; a consumer that CASes HEAD then exits. The
   layout is D5.
-- Built (B4, 2026-12-13) as tier M5, forward direction only. The worker keeps
+- Built (B4, 2026-12-13) as tier M5, forward direction first. The worker keeps
   the SAB of its own outgoing `lw:mb:sab` in a local variable (it wraps its
   transport's `post`); there is no `self.__mbTap`. The raw record holds the
   words 0x5a5a0000 + i, and the test fails closed if that equals the
@@ -223,8 +291,19 @@ again (T-04).
   so an injector that writes nothing fails. Control for d1 and d2: main makes
   the TAIL store the worker never made; the record then arrives and the
   predicate must fail with "delivered K+1 != K". What M5 cannot see: a push()
-  that publishes early (unit test "push order: copy before TAIL store"). Still
-  open: d4 (slab, B5) and the reverse direction.
+  that publishes early (unit test "push order: copy before TAIL store").
+  d4 built (B6a, 2026-12-15) on the slab lane L5S (id 16, CAP 8, words 3, slotWords 5, i32): the worker
+  pushes K records by pushSlab(), then writes record K + 1's ring words (rawWord(i)), its length element
+  (5) and its slot words (rawWord(0x100 + j)), and exits without the TAIL store. Main checks the ring
+  words, the length element and the slot words, each on its own, before its first drain. Exactly K
+  records arrive (K = 0, 1, CAP - 1, CAP - 1 wrapped). Control: main makes the late TAIL store; the
+  record arrives and the d4 predicate must fail with "delivered K+1 != K", and the same trace judged as
+  d3s (d3 on the slab) must be clean. d4 cannot see a pushSlab() that publishes early (the worker writes
+  record K + 1 by hand); test/mailbox-slab-copy.test.js "B5a A4 control: publishFirst" and tier MO
+  control sPublishFirst (row sSteady2) cover that. At K = 0 it cannot tell a wrong ring stride (position
+  0 is element 0 for any stride); K = 1 catches one (review mutant sharedRingStride).
+  The reverse direction is built too (2026-12-15, the bullet above). Still open: a death inside a slab
+  record on the consumer side (reverse d4).
 
 Deterministic: the publish (TAIL store) is the commit point (decisions/0002
 M-09), so an unpublished partial write is invisible for every interleaving.
@@ -272,8 +351,8 @@ M-09), so an unpublished partial write is invisible for every interleaving.
     `.handoff/lanes-w3d/E/prof/logs/s3/series-t6.jsonl`), so a steady leak
     under about 11 B/op can read under the limit. T9 keeps 12 B/op on T6's
     window and must fail.
-- GC lane (F-07): GC events between two forced GCs, 4,000,000 ops, 7 branches,
-  main + worker 1; clean 0, the box and object controls >= 3 minor GCs each.
+- GC lane (F-07): GC events between two forced GCs, 4,000,000 ops, 7 branches
+  (9 since B5a), main + worker 1; clean 0, the box and object controls >= 3 minor GCs each.
 - Reports over a dedicated MessageChannel port: `{ isolate, window, ran, gcFn,
   ops, moved, bytesPerOp, verdict, err }`. (2026-12-13: the old shape was
   `{ isolate, ran, gcFn, ops, bytesPerOp, verdict, gc }`; `gc` is dropped.
@@ -289,6 +368,19 @@ M-09), so an unpublished partial write is invisible for every interleaving.
   a `stabilize: true` gate) must not pass. L2 needs 5 reports and 5 C9w
   failures. (2026-12-13: "L2" there was a slip for L9; the kept window is the
   third of three, and all 5 isolates must fail it.)
+- (2026-12-15, B6a) Slab legs. Each worker transport also carries a slab lane each way (id 3 main ->
+  worker, id 4 worker -> main; capacity 64, words 4, slotWords 4; i32 to isolates 1-2, f64 to 3-4).
+  Windows 4-6 are windows 1-3 on it, so the kept windows are 3 and 6: an op is one pushSlab() of len
+  i % 5 (moving to the next lane on FULL; after its own reading an isolate keeps the lane moving with len
+  cycling 0..4) or one drain() that delivers. Same method as the fixed windows; 30 judged reports (was
+  15). Teeth (one run each, 2026-12-15, M4 Pro, Node v26.8.2, host PRELIMINARY): an engine mutant
+  keeping one Set entry per pushSlab() fails window 4 isolate 0 and window 5 isolates 1-4; one per slab
+  onRecord call, and five per slab drain of a len-2 record only (one per record on average), fail window
+  4 isolates 1-4 and window 5 isolate 0; fixed windows 1-2 pass under all three. A Set entry on
+  pushSlab()'s FULL return failed windows 4-5 in 3 of 3 runs on the first version of the windows (two of
+  them host PRELIMINARY; the file before B6a is blind to it); it is seen only as far as FULL happens,
+  which depends on scheduling, so it is not claimed as gated. Cannot see: the payload values (the tally
+  counts records), slots other than 4, len outside 0..4.
 - Zero-box: probe counters live in an Int32Array or in local `|0` variables.
 
 Deterministic: the 30 s limit is a no-report timeout, which is a FAIL, not a
@@ -316,7 +408,7 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C5-s | MODEL (M5) | racy MPMC claim interleaving | `oracleOk` (exactly-once results) | DETERMINISTIC |
 | C5-r | SPLICE (M5) | load + store claim in L6, 4 x 4 | `oracleOk` dup / missing | after G4 |
 | C6-s | MODEL | writer loads the bitmap word, the real drain frees a slot, the writer stores word\|bit; popcount ends at 1 | `slabRestOk` | DETERMINISTIC. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. |
-| C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. Their place on the slab lane: two splices, headFirst (HEAD stored before the callback) and sealFrees (the seal moves HEAD up to TAIL). headFirst: tier MO row sSteady1, control sHeadFirst; sealFrees: test/mailbox-slab.test.js "A2 row 2". L6's stamp check on them is B6. |
+| C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. Their place on the slab lane: two splices, headFirst (HEAD stored before the callback) and sealFrees (the seal moves HEAD up to TAIL). headFirst: tier MO row sSteady1, control sHeadFirst; sealFrees: test/mailbox-slab.test.js "A2 row 2". L6's stamp check on them: tier M6 (B6a, 2026-12-15), the consumer on main spliced, N 2,048: headFirst fails on the stamp with the held record bad and hold code 0 ("stamp: record 2048 carries id 2080" in 6 of 6 runs; the phase-A race never fired); sealFrees fails with exactly "stamp: record 2080 carries id 2112", seal codes 0,0,0,0. |
 | C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC |
 | C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, `torture.mjs:745-770` | mode === "transfer" | DETERMINISTIC |
 | C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `torture.mjs:645-659`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
@@ -523,10 +615,13 @@ proposed; none is code yet.
   words][BITMAP words], then roundUp128 + 128 GAP, then the slots (`SLOT_BYTES % 8 === 0`), then 128 GAP.
 - **D4.** `typeof Atomics.waitAsync` is checked at construction. Each arm
   reads `Atomics.waitAsync` as a live property, never a cached reference.
+  (Built so, B5b, 2026-12-15; `watch()` reads it once more at the call. See T-00 D4.)
 - **Q5.** The L10 arm count stays single-thread (exactly R arms). Two
   variants are added: a worker producer and a worker consumer (waitAsync).
   Both gate `oracleOk` and `wakeOk`; their arm counts are REPORTED. L4 has
-  no worker variant.
+  no worker variant. (2026-12-15, B5b: "exactly R arms" is planned as R + 1
+  waitAsync calls, the first being `watch()` itself, gated by lane P's L10; no
+  lane has run yet. See T-02 L10.)
 - **Q6.** `push` returns a Smi: OK 0, FULL 1, SLAB_EXHAUSTED 2,
   SLOT_TOO_SMALL 3, RETIRED 4, REJECTED 5. The codes are statics on
   `mailbox`, not new exports. Zero-box: `push(src, off)` takes a typed
@@ -941,6 +1036,7 @@ time and walks the orders depth first, up to a bound on forced switches (2, or 1
 where the row says so). At each post() it may also make that post() throw, before
 or after sending, within the row's throw budget. An Atomics method the shim does
 not know is an error: B5b has to add `waitAsync` there, with its own rows.
+(Done in B5b, 2026-12-15: "Watched rows" below.)
 
 | Row kind | Rows | Must hold |
 |---|---|---|
@@ -994,6 +1090,25 @@ lanes-w3d/D/mo/fix/tier.log, orders.log). The tier has 24 rows.
   byeLoud, noHas, noState; `noNak7Kill` now cuts valid code), one per verdict at least: each must be bad as its named verdict, and a
   replay on fresh threads must agree. `capped` is the one that must be refused.
 
+Watched rows (B5b, ac52340, 2026-12-15). The shim knows `waitAsync`: it compares and sleeps in one step,
+a notify() makes a wake, and that wake is an event of its own (`Cw`), in any order with messages; the
+consumer's task to itself is another (`Ct`). 13 rows have a watched consumer that nobody drains by hand
+at the end, but for the two with terminate(), wSeal and wSealA (one drain() after it; a record it finds
+is "asleep"): wArm, wArmEnd, wAsleep, wRun2, wRepl, wStop, wTwice, wDrain, wSeal, wSealA, wSlab, wSlab2 and
+wtRef (a refused SAB, so no waiter). Each is walked under both wakes, a task of its own as in Node and
+"at once" inside the notify, wtRef under one: 0 bad in every walk. Two verdicts are new: "stranded", a
+waiter asleep on a SAB that has ended, and "asleep", all is quiet and an accepted record was not
+delivered, judged at every rest (wSeal, wSealA: by that drain()). Controls: docOrder and dropNoNotify
+(stranded), armLate and dropped (asleep), noRetry (full), jobThrows (threw). wHand, wtHand and wSealFb
+are long; noRecPoke fails only there, 7,601 bad orders on wHand. With the five slab rows of B5a the tier
+has 42 rows, 37 throws at post sites and 39 controls (b5/b5b/b2/torture.log, engine 38a6aff9). The walk
+itself had a fault: a thread that ran on alone did not stop after the producer's notify() inside an
+operation, so the consumer's wake was never offered before the producer's next atomic call. A second
+enumerator found it (H-13); the thread body now ends the run there. The walk is checked on four watched
+texts too: wakeMsg 490 orders, inPush 1,220, task 380 (at once), taskW 150, the same sets as the
+enumerator's; the old walk gives 487 on wakeMsg and fails (b5/b5b/h3/enum-final.log). Not seen: weak
+memory, browsers, real wake timing.
+
 Anchors, each exactly once in `Worker.js`, else "source drifted": see CONTROLS in
 `mb-orders.mjs`. The build before PR-1 (894371c) fails `replace` in every order;
 in the tier the splice `prePR1` stands in for it.
@@ -1003,14 +1118,16 @@ LEDGER F6, is one); a record torn inside its own copy; real postMessage timing; 
 post() that delivers before it returns, and so a post() inside another (directed
 tests in test/mailbox.test.js have those: "PR-1 A16", "PR-1b A23", "PR-1b A26"; the
 re-entrant fuzz is a review script, not in the repo); more than two threads, two
-transports, the slab, waiting.
+transports. (The slab is walked since B5a and waiting since B5b, 2026-12-15, on the
+rows named above.)
 
 ## Open items (the plan is silent; not decided here)
 
 Q5-Q8 are decided: see "M3 decisions" above. The original text is kept.
 
 - **Q5.** Thread count for L10's wake-up bursts beyond "single thread" for
-  the arm count; and whether L4 / L10 each need a worker variant.
+  the arm count; and whether L4 / L10 each need a worker variant. (The count is
+  planned as R + 1 since B5b, 2026-12-15: T-02 L10.)
 - **Q6.** The numeric encoding of REJECTED and the nak / ack payloads (T-07).
   Decided: REJECTED 5; nak `{id, gen, why}`, ack `{id, gen, delivered,
   attached}` (B3a-3; was credit; see Q6 above and the B3a note).

@@ -24,7 +24,8 @@ lossless path in the package today is `postMessage`. The pool measured that
 transport at ~1.1 KB/job on Node 26 and ~1.4 KB/job on Node 22
 (LiteWorkerPool `research/worker-set.md` E10, disclosed at
 `WorkerPool.js:397-398`). `Worker.js` contains no `Atomics.wait`,
-`Atomics.notify` or `Atomics.waitAsync` anywhere.
+`Atomics.notify` or `Atomics.waitAsync` anywhere. (True on 2026-10-18. The lane's
+notify came with B1, waitAsync with B5b; there is still no `Atomics.wait`.)
 
 Track M adds a lossless, bounded, allocation-free mailbox. The research is
 `RESEARCH.md`; the maintainer settled the design on 2026-10-18:
@@ -100,7 +101,7 @@ names that package as the home of a SAB SPSC ring).
   ARMED each time it arms and clears it, and STATE goes to 1 on
   retirement by either side. STATE writers (B3b-1, 2026-12-13; each one is a
   retirement, and STATE never goes back to 0): on the producer, its teardown
-  (`dispose()`, a nak, a constructor failure, a corrupt distance found at
+  (`dispose()`, a nak, B3b-2: a bye that ends the lane, a constructor failure, a corrupt distance found at
   FULL, and `terminate()` on main); on the consumer, its fail-closed kill,
   `dispose()`, `terminate()` on main, a constructor failure after it
   attached, and (PR-1, 2026-12-13) letting go of the SAB to serve a newer
@@ -108,7 +109,8 @@ names that package as the home of a SAB SPSC ring).
   the producer's generation, a positive Int32. It counts the producers that
   have ended on the transport, plus one; see Amendment PR-1.) The B3-L build
   ships no ARMED writer yet (the waiter is B5); the wake-up cost was measured
-  with a synthetic waiter.
+  with a synthetic waiter. (B5b, 2026-12-15: `watch()` writes ARMED, M-07 and
+  Amendment B5b.)
 - **Slab lane (B5a, 2026-12-15).** `layout.slotWords` makes a slab lane. W (word 67) is the caller's
   `words` + 1: the last element of a ring record is the payload length in elements. SLOTS (word 69) is
   CAP and SLOT_BYTES (word 70) is exactly slotWords x element size, not rounded, so two ends with
@@ -225,22 +227,26 @@ since the load.
 ## M-07 -- Wake-up (M-D3, M-D3a, G2)
 
 **Main** never calls `Atomics.wait` (it throws on the browser main thread).
-If `typeof Atomics.waitAsync === "function"`, main arms one waitAsync on TAIL
-with the last-seen value; otherwise the caller drives `drain()` once per
-frame. waitAsync's expected-value check makes the wake race-free only in this
-order: the consumer stores ARMED (`Atomics.store`) BEFORE it calls
-waitAsync, and the producer loads ARMED (`Atomics.load`) AFTER its TAIL
-store, never using a value loaded before it (a read before the TAIL store
-can lose the wake for a burst's last record). With sequentially consistent
-Atomics, either the waiter's check sees the new TAIL or the producer sees
-ARMED and notifies. ARMED only lets the producer skip `Atomics.notify`.
+Corrected 2026-12-15 (B5b, as built): `watch()` on the consumer, on main or in
+a worker, queues a pass, a microtask later, that runs `drain()` and then arms
+one waitAsync on TAIL, with the value of HEAD and no timeout. Where waitAsync is
+missing, or with the option `wake: "manual"`, `watch()` returns false and the
+caller drives `drain()` once per frame. The wake is race-free only in this order: the consumer stores ARMED
+(`Atomics.store`), loads TAIL, calls waitAsync, and only THEN loads STATE; the
+producer loads ARMED (`Atomics.load`) AFTER its TAIL store, never using a value
+loaded before it (a read before the TAIL store can lose the wake for a burst's
+last record). With sequentially consistent Atomics, either the waiter's check
+sees the new TAIL or the producer sees ARMED and notifies. ARMED only lets the
+producer skip `Atomics.notify`. STATE comes last because a producer that ends
+does not move TAIL, so waitAsync's value check cannot see it (LEDGER A3); if
+STATE is 1 the consumer ends its own wait.
 Since B3-L (2026-12-13) ARMED is no longer in HEAD's line. As before, `push`
 loads it once per record, after the TAIL store: `Atomics.load(i32, 72)`. It
 reads a line of its own (the cold line, word 72) that only the waiting
 consumer writes while the lane runs; STATE shares that line and changes once,
 on retirement, and GEN never changes after construction. The producer reads
-HEAD's line only on the cold FULL re-read. An option forces the per-frame path
-so both paths are gated.
+HEAD's line only on the cold FULL re-read. The option `wake: "manual"` forces
+the per-frame path, so both paths can be gated.
 
 **A worker** never blocks in `Atomics.wait`. A blocked worker stops its event
 loop: `post` / `call` replies, `lw:fc:*`, `lw:canvas*`, pool `lwp:ctl`, and the
@@ -263,7 +269,10 @@ way a renderer drives `read()` from its rAF. Rejected for M-D3a: a library
 **Allocation disclosure.** waitAsync allocates its result object and a
 Promise per arm (engine memory), disclosed the way the pool discloses
 MessagePort (`WorkerPool.js:397-398`). Under load that is one arm per
-empty -> non-empty edge, not one per message.
+empty -> non-empty edge, not one per message. (B5b, 2026-12-15: plus the first
+arm, by `watch()` itself, and the extra waits of `rewait()` when records came
+while it was arming. Bursts that are each waited out: 50 bursts give 51
+waitAsync calls at 1, 10 and 1000 records per burst, test "B5b A3".)
 
 ## M-08 -- Fallback (M-D6)
 
@@ -354,13 +363,15 @@ reused.
     listener's `sealed` check), 160 generations of spawn / terminate / respawn
     on one handle: 0 corrupt records, 0 records outside the snapshot; that run
     produced 0 gap rounds, so it shows nothing about the gap.
-  - Out of scope, and not gated: `ctx.close()` in the worker; a worker that
-    dies without main calling `terminate()` (it stores no STATE and posts no
-    bye, so a producer's `push` stays at FULL; main must call `terminate()` on
-    the worker's exit. B3b-2: a worker that calls `dispose()` first posts its
-    bye, and a real worker that then calls `self.close()` still delivers it,
-    see Amendment B3b-2); a custom transport (the retire function is not exported,
-    so there is no public retire call). A throwing `off()` that leaves its
+  - Out of scope, not handled by the engine: `ctx.close()` in the worker (not
+    gated); a worker that dies without main calling `terminate()` (it stores no
+    STATE and posts no bye, so a producer's `push` stays at FULL; main must call
+    `terminate()` on the worker's exit; tier M5 L5R (decisions/0003 T-03,
+    Reverse direction) pins the FULL before terminate() and the RETIRED after it.
+    B3b-2: a worker that calls `dispose()` first posts its bye, and a real worker
+    that then calls `self.close()` still delivers it, see Amendment B3b-2); a
+    custom transport (not gated: the retire function is not exported, so there is
+    no public retire call). A throwing `off()` that leaves its
     listener in place cannot reach a sealed lane: the listeners ignore every
     message once the lane is sealed.
 - The pool side: retirement goes in `_down` (`WorkerPool.js:653-681`, gen bump
@@ -425,7 +436,8 @@ Lanes:
 - **L3** wrap: positions start at `2^31 - small`. DETERMINISTIC.
 - **L4** slow consumer: FULL and slab results are returned;
   accepted + FULL = attempted; exhaustion unreachable at `SLOTS >= CAP + 1`.
-  DETERMINISTIC. (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's L4 is B6, not built.)
+  DETERMINISTIC. (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's
+  L4 is built since: L4s in tier M4, B6a, 2026-12-15.)
 - **L5** (G5) death between write and publish: the test worker writes a
   payload through the documented layout (M-03) and exits itself
   (`process.exit` / `self.close()`) without storing TAIL. MPMC: CAS TAIL then
@@ -433,7 +445,8 @@ Lanes:
   timing; shipped code carries no test hooks. DETERMINISTIC.
 - **L6** contended: an MPMC tiny ring (N x N) and a 32-slot slab (every slot
   in one bitmap word, `RESEARCH.md` 4.4). DETERMINISTIC.
-  (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's L6 is B6, not built.)
+  (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's
+  L6 is built since: tier M6, B6a, 2026-12-15.)
 - **L7** respawn: fresh generation, old-gen writes ignored, push after retire
   returns RETIRED, 0 silent drops. DETERMINISTIC.
   (B3b-1, 2026-12-13, checked against the built `terminate()`.) Holds at
@@ -451,6 +464,8 @@ Lanes:
   ignores an offer at or below the generation it has answered, and a producer
   takes an ack or nak only with its own gen. Unit
   tests "PR-1 A1" to "PR-1 A19" hold this; the torture tier still does not.
+  (2026-12-15: the L7 tier is built, M7 in test/torture/mailbox-respawn.mjs, real
+  generations and the 4096-cycle retention included; decisions/0003 T-02.)
 - **L8** transfer fallback under the same oracle, including FULL via the
   credit window, plus the spoof control (C8). DETERMINISTIC.
 - **L9** (G6) allocation: the T6 retention gate (`maxBytesPerOp: 8`,
@@ -461,7 +476,8 @@ Lanes:
 - **L10** wake-up: the per-frame and waitAsync paths each run the oracle
   (DETERMINISTIC); waitAsync counts R arms over M messages; bytes per arm are
   REPORTED; the gate is "allocations follow arms, not messages"
-  (DETERMINISTIC).
+  (DETERMINISTIC). (B5b, 2026-12-15: R bursts give R + 1 waitAsync calls, the
+  first is `watch()` itself; decisions/0003 T-02 L10. The tier lane is not built.)
 - **Parity:** `frameChannel` / `post` / `call` against
   `git show HEAD:Worker.js`. DETERMINISTIC.
 
@@ -1032,7 +1048,7 @@ AD20; no cure is proposed here.
 
 ## Amendment B5a (2026-12-15)
 
-B5a, wave 4, in the working tree (no commit id yet). Rulings: Q-S1, Q-S2, Q-S3, Q-R4, Q-R7, Q-R7a of
+B5a, wave 4, landed as c411d10. Rulings: Q-S1, Q-S2, Q-S3, Q-R4, Q-R7, Q-R7a of
 2026-12-13 / 12-14 (`.handoff/b5/RULINGS-w3b.md`, `-w3e.md`), Q-I1, Q-I2 and Q-I3 of 2026-12-15 (`RULINGS-w4.md`).
 The in-place amendments are in M-D5b, M-03, M-04, M-05, M-06 and M-12 above. The rest:
 
@@ -1062,4 +1078,75 @@ The in-place amendments are in M-D5b, M-03, M-04, M-05, M-06 and M-12 above. The
   lane alike). The landed gate pins the first-read case on the SAB and the credit case on the fallback
   (tests "B5a A4" in test/mailbox-slab-copy.test.js); the mix and the drain are not gated.
 - **Not unlocked here.** L4, L6, C6-s, C6-r, L10, C10, wakeOk: see decisions/0003. `watch()` and
-  `unwatch()` are B5b; ARMED is still set by hand.
+  `unwatch()` are B5b; ARMED is still set by hand. (2026-12-15: B6a, 03bbb99, built L4 and L6 on the
+  slab lane. B5b, ac52340, built `watch()` and `unwatch()`, which write ARMED: next amendment.)
+
+## Amendment B5b (2026-12-15)
+
+`watch()` / `unwatch()`, landed as ac52340. "B5b B2" (comments, and one change in `defer()`) is in the
+working tree, no commit id yet. The tokens of `push()` and `pushSlab()` and every delivery loop are as
+before B5b (b5/b5b/b1/t3.log). M-03, M-07, M-12 and Amendment B5a are corrected in place. Logs below
+are under `.handoff/`; tests are the "B5b ..." titles in test/mailbox.test.js, DETERMINISTIC.
+
+- **Surface** (Q-W1, Q-W2, Q-W4). The consumer has `watch(): boolean`, `unwatch()` and a `watching`
+  getter, and the option `wake`: "auto" (default) or "manual"; any other value throws, and so does
+  `wake` on a producer. `watch()` never calls `onRecord` itself: the first pass is a microtask. It
+  returns false after `dispose()`, `terminate()` or a fail-closed stop, with "manual", and where
+  waitAsync is missing now or was missing at construction, on a fallback lane too (tests A8, R1 1, R1
+  5). It works on the fallback: a record's message schedules the pass, never inside the producer's
+  `push()` (A5).
+- **One pass** runs the lane's own `drain()`, then arms. It does not arm without a SAB, on a SAB whose
+  STATE was 1 before the drain, while fewer than FBN fallback records are delivered, or beside a
+  waiter that still sleeps (A1, A3, A4). One pass at most is queued.
+- **Arming order.** As in M-07. With STATE read before the wait, a producer that ends in between
+  leaves the consumer asleep (A2, control `docOrder`). Every wait is without a timeout (LEDGER D5).
+  Whoever stores STATE 1 wakes the waiter: the producer's `drop()` notifies TAIL whatever ARMED says;
+  the consumer ends its own wait in `terminate()`, a fail-closed stop, `dispose()` and at a
+  replacement.
+- **More came while arming** (Q-W11): `rewait()` stores ARMED 0, waits on the current TAIL and
+  notifies itself, so the next pass runs in a later turn. Where that wake comes at once, the pass
+  would starve timers; `defer()` then gives it a task of its own (a new MessageChannel, else
+  setTimeout, else at once). Browsers, self-notify, 20 of 20 on the page and 20 of 20 in a worker
+  each: Safari 27.2 and Chrome 158 wake in a task of their own (2026-12-14); Playwright's Firefox
+  153.0 build (headless, patched) at once (2026-12-15); stock Firefox not run. In that Firefox, a
+  producer that never pauses, 600 ms, 3 runs per prototype build, PRELIMINARY: 15 to 46 timer runs and
+  a longest gap of 50 to 153 ms without the deferral, 100 to 103 and 6.0 to 7.3 ms with it, 0 lost in
+  both (research/browsers-2026-12-14/). The tests emulate the at-once wake (A5, controls `neverSet`,
+  `clearFirst`, `dropped`). B5b B2 (Q-O1): when `postMessage` throws, `defer()` closes port1, which
+  kept a Node process alive (A5, control `deferNoClose`).
+- **Replacement** (Q-W5). A producer that ends does not end the watch: `watching` stays true with no
+  waiter, and the next producer's offer or record starts the next pass (A6, control `stopOnState`).
+- **A throwing `onRecord`** always ends the watch, also in a `drain()` called by hand (Q-W7, Q-W8):
+  `watching` false, no waiter, the record stays for `drain()`. From a pass the error is an unhandled
+  rejection, from a `drain()` by hand it reaches the caller (A9).
+- **A throwing `post()`** does not end it. The records are delivered and counted; only the answer is
+  owed. An ack that fails in a pass is tried again in one more pass. An answer that fails in the offer
+  listener, or in a `drain()` by hand with a pass queued, is followed by that pass and its retry:
+  three posts in all (lanes-w6/O/rv/probes/probe.log, P2a to P2c). After that the lane waits for the
+  next event; it arms on the current TAIL, here also while FBN records are missing. A pass that
+  completes gives the retry back, and so does `watch()` outside a pass, not inside one (Q-W9, Q-W12,
+  Q-W13; A10 (f), R1 3, R1 4). Limit (Q-W9): if both tries fail while the window is spent, no event
+  comes and the producer stays at FULL until `watch()` or `drain()` is called (A10 (f), CAP 4,
+  "transfer").
+- **waitAsync gone or throwing at a later arm** ends the watch, not the lane (Q-W10): ARMED 0, one
+  rejection, the records stay for `drain()` (A8, control `armNoReset`).
+- **`terminate()`** (Q-W3, Q-W7). One last pass, a microtask later (inside a pass: a second `drain()`
+  of that pass), delivers what M-09 lets a sealed lane deliver, unless `onRecord` throws; then the
+  watch is over (A7). `unwatch()` in the same turn cancels it: 0 delivered (b5/b5b/b2/facts.log).
+- **A producer thread that dies with no teardown** wakes nobody (LEDGER E12). The consumer sleeps on
+  with `watching` true, and a record published without its notify waits. `drain()` delivers it and the
+  watch goes on; `terminate()` on the handle delivers it and ends the watch (A11); `watch()` delivers
+  it too (b5/b5b/dead.txt, the prototype, one run, host QUIET).
+- **Parity.** A lane nobody watches makes no waitAsync call and writes no ARMED. Its Atomics calls and
+  posts are those of c411d10's engine plus one notify per producer teardown on a SAB: 4 shared lanes
+  with that one difference, 4 "transfer" lanes with none (b5/b5b/b1/golden.log, a run log, not a
+  gate).
+- **Rulings**: Q-W1 to Q-W4 (PROPOSAL-b5.md section 6), Q-W5 to Q-W10 (b5/RULINGS-w3b.md), Q-W11 and
+  Q-W12 (-w3d), Q-W13 (-w3e), Q-L1 (-w5: A10 (b) has no control that fails it), Q-O1 (-w6).
+- **What it does not do.** No timer poll and no frame loop drives it (setTimeout is only defer()'s
+  fallback). A sleeping consumer does not keep a Node process alive (b5/b5b/b2/facts.log). It does
+  not report a dead producer. What waitAsync allocates per wait is not measured. A `port1.close()`
+  that throws when the deferred task comes leaves the pass undone until `watch()` is called (LEDGER
+  F18, open). Where the wake comes at once, a producer on the consumer's own thread that pushes from
+  a promise job for every record still keeps the turn: 0 setImmediate turns in 200 records
+  (emulated, prototype, b5/review4/out/b2.log).
