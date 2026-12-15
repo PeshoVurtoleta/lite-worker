@@ -150,9 +150,8 @@ From `RESEARCH.md` section 3:
   22 / 24 / 26; the shipped-API tests alone on Node 18. Of three quick pushes to
   `main` the middle one may not run: GitHub keeps one waiting run per group.
 - `.github/workflows/nightly.yml`: the long lanes, each night and by hand, never a
-  required check. Firing rates of C1-r and C2-r (REPORTED), and 20 passes of
-  torture tier FT on macOS (arm64). `npm run orders` runs there by hand only,
-  until it has been timed once on each runner.
+  required check. Firing rates of C1-r, C2-r and C10-r (REPORTED), 20 passes of
+  torture tier FT on macOS (arm64), and `npm run orders` on both runners.
 - Neither gates a STATISTICAL claim. Which timing claims hosted CI gates, if any,
   is to be decided before the release; until then they are REPORTED only.
 
@@ -198,7 +197,7 @@ M-12; design in decisions/0003:
   DIRTY). Node 24 / 26 / 27 only; NO-VERDICT is a FAIL.
 - Size: `npm run gate`, a script of its own, fails when `Worker.js` is over 128 KiB
   as shipped (maintainer, 2026-12-15; it was 40 KiB, set before the mailbox). Hosted
-  CI does not run it.
+  CI does not run it (LEDGER C3 says why).
 
 STATISTICAL tier, once per release, under `quiet-lock.mjs`:
 

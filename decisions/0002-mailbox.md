@@ -477,7 +477,8 @@ Lanes:
   (DETERMINISTIC); waitAsync counts R arms over M messages; bytes per arm are
   REPORTED; the gate is "allocations follow arms, not messages"
   (DETERMINISTIC). (B5b, 2026-12-15: R bursts give R + 1 waitAsync calls, the
-  first is `watch()` itself; decisions/0003 T-02 L10. The tier lane is not built.)
+  first is `watch()` itself; decisions/0003 T-02 L10. The tier lane is built: M10,
+  033870d, 2026-12-15.)
 - **Parity:** `frameChannel` / `post` / `call` against
   `git show HEAD:Worker.js`. DETERMINISTIC.
 
@@ -534,7 +535,8 @@ rounds, a HOST verdict that exits 2).
 - Order: M2 (torture design, controls proven failing) -> M3 (SPSC lanes, slab,
   both wake-up paths, retire, fallback; needs approval and E2) -> M4
   (STATISTICAL gate, browser measurement, docs crediting Vyukov) -> M5 (MPMC
-  and its recovery).
+  and its recovery). (2026-12-15, ruled by the maintainer: the credit to Vyukov
+  moves from M4 to M5, with his queue; the SPSC text credits Lamport.)
 
 ## Amendments (M2, 2026-10-18)
 
@@ -1079,12 +1081,13 @@ The in-place amendments are in M-D5b, M-03, M-04, M-05, M-06 and M-12 above. The
   (tests "B5a A4" in test/mailbox-slab-copy.test.js); the mix and the drain are not gated.
 - **Not unlocked here.** L4, L6, C6-s, C6-r, L10, C10, wakeOk: see decisions/0003. `watch()` and
   `unwatch()` are B5b; ARMED is still set by hand. (2026-12-15: B6a, 03bbb99, built L4 and L6 on the
-  slab lane. B5b, ac52340, built `watch()` and `unwatch()`, which write ARMED: next amendment.)
+  slab lane. B5b, ac52340, built `watch()` and `unwatch()`, which write ARMED: next amendment. B6b,
+  033870d, built L10, C10-s, C10-r and `wakeOk`.)
 
 ## Amendment B5b (2026-12-15)
 
-`watch()` / `unwatch()`, landed as ac52340. "B5b B2" (comments, and one change in `defer()`) is in the
-working tree, no commit id yet. The tokens of `push()` and `pushSlab()` and every delivery loop are as
+`watch()` / `unwatch()`, landed as ac52340. "B5b B2" (comments, and one change in `defer()`) landed as
+cbc2f4b. The tokens of `push()` and `pushSlab()` and every delivery loop are as
 before B5b (b5/b5b/b1/t3.log). M-03, M-07, M-12 and Amendment B5a are corrected in place. Logs below
 are under `.handoff/`; tests are the "B5b ..." titles in test/mailbox.test.js, DETERMINISTIC.
 

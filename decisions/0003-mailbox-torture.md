@@ -106,14 +106,18 @@ needs it is blocked and M3 must say so.
   WorkerHandle over real threads that the reverse direction of L5 uses.
 - `test/torture/mb-stamp.mjs` (2026-12-15, B6a): tier M6 = L6 on a slab lane, its
   twin and the headFirst / sealFrees splices. Its own worker entry, mode `stamp`.
+- `test/torture/mb-wake.mjs` (2026-12-15, 033870d, B6b): tier M10 = L10 on both
+  wake paths and C10-s. Its own worker entry, mode `wake`. `wakeOk` is in
+  mailbox.mjs.
 - `test/torture/mb-firing.mjs` (2026-12-13, a24d22d): the G4 runner (T-06) for
-  C1-r and C2-r. NOT part of `npm run torture`. It refuses C6-r (void for an SPSC slab lane, which has no free bits; kept for M5)
-  and C10-r (needs waitAsync, B5b) with exit 64. Before every set it
+  C1-r and C2-r, and since 2026-12-15 (B6b) C10-r. NOT part of `npm run torture`.
+  It refuses C6-r (void for an SPSC slab lane, which has no free bits; kept for M5)
+  with exit 64. Before every set it
   checks itself: the fault forced by hand on one thread, canned reports, a
   silent, a crashed and a hung child, and the correct build in the mutant's
   slot.
-- `npm run torture` has 19 tiers at a24d22d (was 17), and 23 at ac52340
-  (2026-12-15).
+- `npm run torture` has 19 tiers at a24d22d (was 17), 23 at ac52340 and 24 at
+  033870d (2026-12-15).
 - `test/torture/mb-orders.mjs` and `test/torture/mb-orders-thread.mjs`
   (2026-12-13, wave 3c): tier MO, the thread-order checker, see the wave 3c note
   under "M3 decisions".
@@ -140,7 +144,7 @@ the verdict.
 | L8 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | `oracleOk`, `windowBad`, `handshakeWhy` (B4, 2026-12-13) |
 | L9 | mailbox-alloc.mjs | main + 4 workers | one judged reading of 100,000 ops <= 8 B/op, per isolate, on a fixed lane (windows 1-3) and a slab lane (windows 4-6: pushSlab() of len 0..4, slot 4) (T-04) |
 | GC lane | mailbox-alloc.mjs, mb-layout.mjs | main, worker 1 | 0 GC events in 4M ops, 7 branches (9 since B5a: slab-i32, slab-f64) |
-| L10 | mailbox.mjs | main + 1 worker (Q5: decided) | `oracleOk`, `wakeOk`, arms |
+| L10 | mb-wake.mjs, mailbox.mjs (wakeOk), mb-entry.mjs, mb-layout.mjs | main; main + 1 worker (WP, WC) | `oracleOk`, `wakeOk`; one thread: exactly R + 1 waitAsync calls (manual: 0); threads: no lost wake, no stuck pass, calls REPORTED (tier M10, 2026-12-15) |
 | MP | parity-trace.mjs, golden | main + 1 worker | deep-equal trace |
 
 Rows changed 2026-12-13 (a24d22d): L2 was "mailbox.mjs, mb-entry.mjs" with
@@ -150,7 +154,8 @@ mailbox-fan.mjs imports `oracleOk` and `floorOk` from mailbox.mjs.
 Changed 2026-12-14: L9's row said "one reading"; a shrunk window is now read
 again (T-04).
 Changed 2026-12-15 (c5aa2c2, 03bbb99): L5 gained d4 and the reverse direction, L9 the
-slab windows; the files of L6 and L7 were planned as mailbox.mjs.
+slab windows; the files of L6 and L7 were planned as mailbox.mjs. (033870d): L10's row
+said "mailbox.mjs" and "arms".
 
 - **L1 uncontended.** 1 worker, 4 lanes (worker -> main and main -> worker,
   each i32 and f64), 1e5 records per lane. The f64 values include -0, +-Inf,
@@ -235,11 +240,28 @@ slab windows; the files of L6 and L7 were planned as mailbox.mjs.
   burst's last push, `Atomics.notify(i32, TAIL_WORD, 1) === 0` (no stranded
   waiter, `wakeOk`). Deterministic: arms follow bursts, not messages, and
   the stranded count is exact.
-  (2026-12-15, B5b) Planned as R + 1, gated by lane P's L10; no lane has run yet. On one
+  (2026-12-15, B5b) R + 1 arms, not R; gated by tier M10 since 033870d. On one
   thread R bursts, each waited out, give R + 1 waitAsync calls: the first is `watch()`
   itself (unit test "B5b A3": 51 calls for 50 bursts). The per-frame path is the option
   `wake: "manual"`. `wakeOk` is read in the turn of the burst's last push: a turn later a
   healthy watched lane is armed again, and the notify returns 1.
+  Built (2026-12-15, B6b) as tier M10, test/torture/mb-wake.mjs. One thread: R = 100
+  bursts of 1000, CAP 1024, start 2^31 - 50,500 so that a burst crosses the wrap. Paths:
+  watched (push()), slab (pushSlab()) and manual (drain() on setImmediate): 101 / 101 / 0
+  waitAsync calls, 100,000 of 100,000 records each, probe 0 in every burst's own turn.
+  Controls: noNotify, noNotifySlab, oneRecPerWake, shift, two cross-judges. On the manual
+  path `wakeOk` is decorative (nobody arms); its gates are the oracle, 0 calls and ARMED 0.
+  Threads: WP (the worker produces, f64) and WC (the worker consumes, i32), CAP 64. A
+  producer-side probe is exact only while the consumer's thread cannot run, so there are two
+  phases. Held: 20 rounds with the consumer's thread blocked in Atomics.wait: 64 OK, 1 FULL,
+  probe 0. Free: 2000 bursts of 1 to 128 records, the consumer only ever woken. When HEAD
+  stands still the producer asks; the consumer runs 64 turns of its own event loop and reads
+  the lane: unread with a waiter asleep = lost wake, unread without one = stuck pass, nothing
+  unread = a slow host. Controls, both variants: noNotify (both phases), deafWake (stuck
+  pass), shift (the oracle). Retention (<= 8 B per message) is test/mailbox.test.js "B5b
+  A12", not rebuilt here. Cannot see: C10-r's fault in the free phase (caught in 0 of 10
+  runs; mb-firing.mjs is its gate), a lost wake that a later push of the same burst heals,
+  and the list in the file's header.
 - **MP parity.** `frameChannel`, `post`, `call` and the export keys against
   `git show HEAD:Worker.js` (T-08). Deterministic: a recorded trace compared
   deep-equal.
@@ -281,6 +303,14 @@ slab windows; the files of L6 and L7 were planned as mailbox.mjs.
   What it cannot see: a thread killed by the host (a crash, `worker.terminate()`) rather than
   `process.exit()` inside the callback; a death inside a slab record; a `full()` that never reads STATE
   (a dead thread stores no STATE 1; B3b A3 and its control fullAlways1 hold that); a browser's Worker.
+- d3w (2026-12-15, 033870d, B6b, mailbox-death.mjs): d3 with no notify under a watched
+  consumer, the producer on a real thread behind a real WorkerHandle; K = 0, 1, 7 and 7
+  wrapped, each ended by drain() and by terminate(). The consumer sleeps on at K (known
+  state, LEDGER E12); drain() gives record K and keeps watching; terminate() delivers it and
+  ends the watch. The consumer first comes to rest (64 turns): without that, the last push()'s own
+  late notify can deliver the raw record (LEDGER D20). 18 controls: 16 test the judge; d3n
+  (the notify sent) and sealNeither have a cause of their own. test/mailbox.test.js "B5b A11"
+  has K = 5, not wrapped, by counts.
 - MPMC (M5): CAS TAIL then exit; a consumer that CASes HEAD then exits. The
   layout is D5.
 - Built (B4, 2026-12-13) as tier M5, forward direction first. The worker keeps
@@ -412,8 +442,8 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC |
 | C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, `torture.mjs:745-770` | mode === "transfer" | DETERMINISTIC |
 | C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `torture.mjs:645-659`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
-| C10-s | MODEL | writer reads ARMED before the real consumer arms, stores TAIL and skips notify; the stranded probe returns 1. Positive half: re-load after the TAIL store; probe returns 0 | `wakeOk` | DETERMINISTIC |
-| C10-r | SPLICE | producer loads ARMED before the TAIL store and reuses it (B3-L, 2026-12-13: ARMED is no longer in the line the FULL read loads, so the splice moves the ARMED load above A_PUBLISH; it was "reuses the ARMED value from its FULL read"); bursts of 1000, gated by an ack counter in the SAB | rescued wake: delivered < M at the 2 s deadline, === M after a rescue notify | after G4 |
+| C10-s | MODEL | writer reads ARMED before the real consumer arms, stores TAIL and skips notify; the stranded probe returns 1. Positive half: re-load after the TAIL store; probe returns 0 (built in tier M10, 2026-12-15: stale 1, reload 0, and `early`, ARMED read before the store but after the arm, 0; without a probe 0 / 1 / 1 of 1 delivered after 64 turns, and a notify by the test then delivers the stale one) | `wakeOk` | DETERMINISTIC |
+| C10-r | SPLICE | producer loads ARMED above the copy (above A_PUBLISH) and reuses it for the notify after the TAIL store (B6b, 2026-12-15; B3-L, 2026-12-13, had moved it off the FULL read); the consumer is woken by watch() only; bursts of 1000, gated by an ack counter in the ctl SAB (at CAP 1 FULL already gates every record); lane shape CAP 1, W 1024 | rescued wake: delivered < M at the 2 s deadline, one notify finds 1 waiter, then delivered === M | DETERMINISTIC (T-06, 2026-12-15; was "after G4"); run by mb-firing.mjs, not by `npm run torture` |
 | C11 | MODEL | the trace M-08 used to allow (CAP accepted, then FULL forever, no nak) | `handshakeOk` | DETERMINISTIC |
 
 - C1-s (2026-12-13, a24d22d, tier M2): 3 rounds on one lane (serial, raced,
@@ -466,13 +496,32 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   (HOST, inconclusive), 0 fired fails.
 - Expected (not measured): C1-r and C5-r fire 100/100; C2-r and C10-r do not
   (nanosecond windows); C6-r is uncertain (one allocator against one freer).
+  (2026-12-15: for C10-r this was a guess about the plain shape, CAP 16 / W 3 with
+  the ARMED load right before the TAIL store, and a trial of 10 agrees, 0/10.
+  C10-r's own shape, below, opens the window on purpose: 100/100.)
 - Measured 2026-12-13, C1-r and C2-r only: N = 100, 3e5 ops, one set each on
   the reference host (Apple M4 Pro, Node v26.8.2, QUIET at the start, load1
   2.34 and 2.40), `Worker.js` 81ce2778, runner 7819ed79. Both fired 100/100 on
   the mutant and 0/100 on the correct build, 0 INVALID: DETERMINISTIC. The
-  guess above was wrong for C2-r. C5-r, C6-r and C10-r are still not measured.
+  guess above was wrong for C2-r. C5-r and C6-r are still not measured.
+- Measured again 2026-12-15, after the "retired" outcome (2026-12-14) and on the
+  engine of cbc2f4b: C1-r and C2-r, N = 100, 3e5 ops, one set each on a private copy
+  of bd2134c (Apple M4 Pro, Node v26.8.2, host QUIET at the start, load1 1.21 and
+  1.67, one other node process listed at 16.7% and 10.0% CPU), `Worker.js` 4ff6aa47,
+  runner 7560865e. Both fired 100/100, retired 0, correct build 0/100, 0 INVALID:
+  DETERMINISTIC, as before. Hosted on ac52340 (512435bb), nightly 49449006844, 2026-12-15, N = 100
+  per cell, REPORTED: C1-r fired 99, retired 1 on Linux and fired 88, retired 12 on
+  macOS; C2-r fired 100 on both; correct build 0/100 in all four, 0 INVALID.
+  A retired run on the reference host would make C1-r's set REPORTED; on 2026-12-13
+  it had 3 in 300 (C1-r stop rule, below), so one set with none does not say never.
+- Measured 2026-12-15, C10-r: N = 100, 3e5 ops, one set, on a private copy of
+  033870d (Apple M4 Pro, Node v26.8.2, host QUIET at the start, load1 2.12, one
+  other node process listed at 14.7% CPU), `Worker.js` 512435bb, runner 7560865e.
+  Mutant fired 100/100, each within the first 5 records; correct build 0/100,
+  300,000 ops each, 1050 to 1602 ms; 0 INVALID: DETERMINISTIC. It gates with the
+  same parameters (CAP 1, W 1024).
 - Runner, built (2026-12-13, a24d22d): `test/torture/mb-firing.mjs`, C1-r and
-  C2-r only; C6-r and C10-r are refused with exit 64.
+  C2-r; C10-r since 2026-12-15 (B6b). C6-r is refused with exit 64.
   - Lane shape: CAP 16, W 3, i32 (L2's CAP and W), not tuned. C1-r: 2 writers,
     ops / 2 each, both on lane 0; the correct twin runs the same 2 writers on
     two lanes of the same build, and main drains both lanes in both variants.
@@ -492,6 +541,42 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
     ops / 2, nothing missing, doubled or torn, delivered === accepted. It is not
     a fire and still blocks DETERMINISTIC. The same report on the correct build
     stays INVALID: there it would be a fault.
+  - C10-r (2026-12-15, B6b): 1 writer, 1 watched consumer on main, CAP 1, W 1024, i32
+    (ruled by the maintainer, 2026-12-15).
+    At CAP >= 2 a later push of the same burst sees ARMED and heals a lost wake, so only the
+    last record of a burst can strand. At CAP 1 the next push is FULL and returns before its
+    notify, so every record can. The wide record puts a copy between the mutant's ARMED load
+    and its TAIL store, long enough for the consumer to arm in it.
+    - After watch() main runs timers only; it never drains, which would heal the fault.
+      Deadline: 40 timer ticks of 50 ms in a row and at least 2 s with no delivery while a
+      record waits. The writer is then stopped, and judged only once it is done, so every
+      push() has returned, its notify included.
+    - Fired: fewer delivered than published (M), one notify finds a waiter asleep, then all M
+      arrive. A run ends at its first fire, so its op count is M, not --ops. A lane that was
+      only late, or had no waiter asleep, is INVALID.
+    - Trial, N = 10, 3e5 ops (Apple M4 Pro, Node v26.8.2, QUIET at the start, load1 2.05,
+      `Worker.js` 512435bb, runner 38a2b7e3): mutant fired 10/10, each time within the first
+      4 records; correct 0/10; 0 INVALID. Correct rows 1052 to 1102 ms, in steps of one tick.
+    - Trial of the plain shape, N = 10, same host and engine, load1 1.83, from a scratch copy
+      (CAP 16, W 3, the ARMED load between the copy and the TAIL store): mutant fired 0/10,
+      correct 0/10, 0 INVALID. With that shape the control is decorative on this host.
+    - How often the consumer slept, 3 probe runs per shape, correct build: 300,000 or 300,001
+      times per 300,000 records at CAP 1 / W 1024, and 18,907 to 18,913 times at CAP 16 / W 3.
+    - Other shapes, 5 runs each, the load above the copy, PRELIMINARY (load1 35.77 at the
+      start): CAP 16 / W 1024 fired 0/5, CAP 1 / W 3 4/5, CAP 1 / W 64 5/5; correct 0/5 each.
+      At W 3 the fires came at records 31 to 8678, at W 64 at records 2 to 4.
+    - Not only a cold start: with the fault switched on after 100,000 good records it fired
+      4/4, 45 to 303 records later (same log, PRELIMINARY).
+    - Sensitive to load: every record needs a wake of main's event loop. Correct build, 3e5 ops,
+      12 cores, self-check taken out, PRELIMINARY: beside 4 busy processes 1.3 to 1.6 s, beside 12 13.7 to 16.2 s
+      (clean 3/3 each), beside 36 6/6 INVALID, "cap: not done in 20000 ms". C2-r beside 36:
+      at most 0.10 s (5 correct rows). In these runs load gave INVALID rows, never a fire.
+    - The correct build fires when the consumer's own order is broken: ARMED stored after the
+      wait 5/5, no second look at TAIL 3/3. Its STATE check stays unseen: docOrder 0/5
+      (test/mailbox.test.js, B5b A2 has it).
+    - What it cannot see: how often the race was entered; the rate of other shapes; a late wake
+      that still arrives; pushSlab()'s own notify line; a consumer in a worker; the consumer's
+      STATE check; a producer that dies before its notify (B5b A11).
   - Exit codes: 0 measured with 0 INVALID, whatever fired; 1 self-check, source
     drift or runner error; 2 at least one INVALID; 64 usage or a refused id.
     (2026-12-14) A retired run is not INVALID: exit 0. The last stderr line and
@@ -619,9 +704,11 @@ proposed; none is code yet.
 - **Q5.** The L10 arm count stays single-thread (exactly R arms). Two
   variants are added: a worker producer and a worker consumer (waitAsync).
   Both gate `oracleOk` and `wakeOk`; their arm counts are REPORTED. L4 has
-  no worker variant. (2026-12-15, B5b: "exactly R arms" is planned as R + 1
-  waitAsync calls, the first being `watch()` itself, gated by lane P's L10; no
-  lane has run yet. See T-02 L10.)
+  no worker variant. (2026-12-15, B5b: "exactly R arms" became R + 1
+  waitAsync calls, the first being `watch()` itself. Built the same day as tier
+  M10, 033870d: exactly R + 1 calls. Thread variants: calls REPORTED, 17,749 to
+  27,720 per run of 2,020 bursts (M4 Pro, Node v26.8.2, some runs under load).
+  See T-02 L10.)
 - **Q6.** `push` returns a Smi: OK 0, FULL 1, SLAB_EXHAUSTED 2,
   SLOT_TOO_SMALL 3, RETIRED 4, REJECTED 5. The codes are statics on
   `mailbox`, not new exports. Zero-box: `push(src, off)` takes a typed
@@ -1127,7 +1214,7 @@ Q5-Q8 are decided: see "M3 decisions" above. The original text is kept.
 
 - **Q5.** Thread count for L10's wake-up bursts beyond "single thread" for
   the arm count; and whether L4 / L10 each need a worker variant. (The count is
-  planned as R + 1 since B5b, 2026-12-15: T-02 L10.)
+  R + 1, built in tier M10, 2026-12-15: T-02 L10.)
 - **Q6.** The numeric encoding of REJECTED and the nak / ack payloads (T-07).
   Decided: REJECTED 5; nak `{id, gen, why}`, ack `{id, gen, delivered,
   attached}` (B3a-3; was credit; see Q6 above and the B3a note).

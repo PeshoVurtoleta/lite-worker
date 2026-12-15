@@ -22,8 +22,10 @@ Wave 5 lane N folded these in (2026-12-15).
 Wave 5, three commits of 2026-12-15: 1237b7a (this file, lane N), 03bbb99 (B6a, lane M: the slab legs of L3 to L6
 and L9) and ac52340 (B5b, lane L: watch(), unwatch(), waitAsync). B13, C13 to C16, E12, F18, the B5b updates of A3,
 A14, A15, C9 and C11, the updates of B4 and E11, and F17's closing come from them and from wave 6 lane O, folded in
-on 2026-12-15. "B5b B2" is lane O's engine unit: comments and one fix in defer(), Worker.js 4ff6aa47, in the working
-tree with no commit id yet. M5 (MPMC) is a design, not code.
+on 2026-12-15. "B5b B2" is lane O's engine unit: comments and one fix in defer(), Worker.js 4ff6aa47, cbc2f4b.
+C17, C18, D19, D20, the closing of C3 (2), the updates of C16, D11, D12 and E12 come from wave 6 (2026-12-15): 033870d (B6b,
+lane P: tier M10, L5 d3 under a watched consumer, C10-r), ea1b8cd (the ci fix), bd2134c (the size budget) and the
+hosted nightly and ci on ac52340; folded in by lane S. M5 (MPMC) is a design, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -595,7 +597,7 @@ setTimeout and left port1 open: the record came, but an open port keeps a Node p
 **Evidence.** 2026-12-15, M4 Pro, Node v26.8.2, one run per engine, at-once wake emulated. On ac52340 the two new
 tests fail for that reason: port1 closed 0 times where 1 is wanted, and a child whose work was done was killed at
 its 20 s limit. With the fix both pass.
-**Verdict.** FIXED in B5b B2 (no commit id yet): the catch closes port1 in a try of its own, then setTimeout runs
+**Verdict.** FIXED in cbc2f4b (B5b B2): the catch closes port1 in a try of its own, then setTimeout runs
 the turn. Tests "B5b A5: defer() with a MessageChannel that fails ..." and "B5b A5: after defer()'s fallback the
 process ends by itself"; controls deferNoClose (port1 stays open; the child is still there 5 s after its last
 line), deferBareClose (record 2 not delivered) and dropReturn (the record comes before the timer). npm test 552 of
@@ -647,7 +649,7 @@ later gaps are closed by tier M8 (2026-12-13): FBN -> 35 (cases 30, 31) and orac
 **Reopen only if:** an anchor's text changes: re-record it in `decisions/0003` and in
 `mailbox.mjs` in the same unit, with the mutant shown failing.
 
-### C3. The release gate: it once never ran, and its bundle guard is red now
+### C3. The release gate: it once never ran, and its bundle guard was red until bd2134c
 
 **Found.** (1) 1.3.1: `bench/gc-gate.mjs` imported `Worker.d.ts`, so `npm run gate` threw
 SyntaxError and had never printed a number. (2) The guard allows 40 KiB and fails. `gate` is a
@@ -656,8 +658,15 @@ separate script: `npm test` and `npm run torture` do not run it, so their green 
 (`git show <sha>:Worker.js | wc -c`): f6b35ba 34,678 bytes, 51c3260 51,223, ba40d8d 64,939. So it
 has been red since the mailbox landed. The gate also has no mailbox lane, and `npm run check` exits
 127 here because tsc is not installed.
-**Verdict.** (1) FIXED in 73ee9e6. (2) OPEN (F-04): the maintainer sets the budget.
-**Source.** `CHANGELOG.md` [1.3.1]; `AV/findings/gate.txt`, `check.txt`; `AV/VERDICTS.md` F-04.
+**Verdict.** (1) FIXED in 73ee9e6. (2) RULED 2026-12-15 (maintainer), bd2134c: 128 KiB, the raw size of the file as
+shipped. Reason: about two thirds of it is comments and whitespace (110.3 KiB at ac52340; minified 29.0 KiB). On
+bd2134c's files the whole gate passes (2026-12-15, one run, correctness only).
+**Not in hosted ci, on purpose (by reading).** Its two retention readings are 10,000 ops, read once. torture left that
+shape: one 256 KB page reads as 26 B/op (D9), and 1.16.0 gives no number when the heap shrank (D11), which fails here at
+once. T6 holds the same 8 B line there. So the size, the file list and the empty `dependencies` are checked only when
+somebody runs `npm run gate`.
+**Source.** `CHANGELOG.md` [1.3.1]; `AV/findings/gate.txt`, `check.txt`; `AV/VERDICTS.md` F-04;
+`.handoff/lanes-w6/Q/NEXT-Q.md` D4; `.handoff/lanes-w6/main/gate/`.
 **Reopen only if:** the number is raised without a stated reason, or `gate` is still outside every
 routine run at release.
 
@@ -841,9 +850,46 @@ with 3 records of the old producer left; the next producer must get 0 from push(
 **Evidence.** noRetry, adoptNoPoke and both together pass it as the engine does: push 0, 6 of 6, with the throw
 before and after the send (`.handoff/b5/b5b/r1fix/probe.log`, one run, host QUIET, Node v26.8.2).
 **Verdict.** Decorative, ruled Q-L1: kept as a reference check, never counted as a gate. A schedule a mutant can
-fail is B6b's. The two mutants fail elsewhere: noRetry in A5 and A10 (a), adoptNoPoke in A6 (c).
+fail was left to B6b, which landed without one (033870d; plan.md H-14 stays open). The two mutants fail elsewhere:
+noRetry in A5 and A10 (a), adoptNoPoke in A6 (c).
 **Source.** test "B5b A10 (b)"; `.handoff/b5/RULINGS-w5.md` Q-L1; `.handoff/b5/plan.md` H-14.
 **Reopen only if:** a mutant fails the leg: it is a gate from then on.
+
+### C17. A lost-wake control needs a ring that cannot heal it
+
+**Found.** 2026-12-15, wave 6 lane P (C10-r). With CAP 16 / W 3 the engine that loads ARMED before its TAIL store fired in
+0 of 10 runs of 3e5 records. At CAP >= 2 a later push of the burst sees ARMED and heals a lost wake, so only a burst's
+last record can strand; the run cannot tell "never entered the race" from "healed". M10's free phase caught it in 0 of 10
+too.
+**Evidence.** CAP 1 and W 1024 (maintainer, Q-P1): 10 of 10, correct build 0 of 10; then the full set, 100 of 100 and 0 of
+100, 0 INVALID (decisions/0003 T-06). At CAP 1 the next push is FULL and returns before its notify, so every record can
+strand. The width makes it reliable: CAP 1 / W 3 fired 4 of 5, CAP 16 / W 1024 0 of 5 (PRELIMINARY). M4 Pro, Node v26.8.2,
+512435bb; trials and set host QUIET at the start.
+**Verdict.** Gated by mb-firing.mjs with that shape since 033870d. "0 fired" never proves that an engine is right. Laws 4
+and 5.
+**Source.** `.handoff/lanes-w6/P/evidence/firing/trial-*.log`, `night/C10-r.jsonl`; `.handoff/lanes-w6/P/rvwB/logs/b2.log`;
+`.handoff/lanes-w6/P/logs/A1/t4-mutants.log`.
+**Reopen only if:** push() gets a wake path on its FULL return.
+
+### C18. An exact loop count read inside a fixed time window
+
+**Found.** 2026-12-15, hosted ci. Two controls of "B5b A10 (f)", armOnHead and failArmNoState, run a broken engine that must
+retry exactly 1001 times, one waitAsync task each, and the test read the count after a fixed 20 ms. Local runs passed.
+**Evidence.** ci red on ac52340 (49448946576, 49448990998), 033870d (49463539720) and 91105e3 (49467839479): 161 to 987
+attempts where 1001 are wanted, on Linux and macOS, and no other npm test failure. Throttled on one M4 Pro the old text
+failed both controls in 3 of 3 runs.
+**Beside it, not this fault.** One job of 49448946576 (macOS, Node 22) was also red in torture: M9 "L9 slab push/drain",
+isolate 2, no number in 3 readings. That is the n=3 red D11 warns of; not explained, open.
+**Verdict.** FIXED in ea1b8cd: the leg a control reads waits until the count passes 1000 (30 s at most), then 20 ms more.
+Throttled, 10 of 10 runs pass; with one attempt too many planted all three controls fail in 10 of 10 ("1002 !== 1001");
+with the real engine in place of the mutant they fail too. The window is for the attempt too many only. On the first
+hosted run with the fix (49467888107, bd2134c) both controls passed in all 8 jobs that run npm test.
+**Same class, open.** That run was red in 1 of 9 jobs (Linux, Node 26.8.2) by another test, "B5b A8": drain() gave 0 of 5
+records after a fixed 5 ms wait for the attach. By reading: the pushes went out over the fallback. Not proved by a run.
+The next run on the same commit (49468540965) was green in all 9 jobs: it fails now and then.
+**Source.** `.handoff/lanes-w6/main/a10f/logs/run2.out`, `logs1/run.out`; `.handoff/lanes-w6/S/ci/`.
+**Reopen only if:** a test reads, after a fixed number of ms, an exact count that needs one event-loop task per step, or
+expects an attached lane then. (The control retryAlways may: it loops in microtasks.)
 
 ---
 
@@ -1022,6 +1068,8 @@ windows; the second needed n=3); macOS Node 26.8.2, M9 "L9 push/drain" n=2 on it
 reading the rule allows: one more shrunk window in that row is a false red. So "none twice" and "never in 75 natural
 repeats" above speak of the M4 Pro only; on hosted macOS Node 22 a row reached n=3 in its first run. A hosted red with
 n=3 there: this risk first, then the engine.
+**Hosted, 2026-12-15** (ci 49448946576 on ac52340): it happened, macOS Node 22, M9 "L9 slab push/drain", isolate 2, n=3;
+see C18.
 **Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`; `.handoff/lanes-w3e/G/evidence/2/`, `evidence/rvw2/`;
 hosted: `.handoff/research/ci-2026-12-14/ci-readings.txt`, `.handoff/lanes-w5/N/evidence/ci-49230746533.log`.
 **Reopen only if:** a lockfile is committed, or the rule needs a fourth reading.
@@ -1043,8 +1091,10 @@ or torn. Exit 0, not a fire, blocks DETERMINISTIC. Shown with a forced retiremen
 87, retired 13, correct fired 0, INVALID 0 (REPORTED). C1-r Linux and C2-r on both: fired 100, retired 0, correct fired
 0, INVALID 0. So 13 of 100 hosted macOS rows came out "retired" by themselves, none INVALID: the open point is closed.
 It supports the cause found above for the earlier 9 and 6; those rows were never read and stay unread.
+**Hosted, 2026-12-15** (nightly 49449006844 on ac52340, N = 100 per cell). C1-r Linux fired 99, retired 1 (the first seen
+there), macOS fired 88, retired 12; C2-r 100 on both; correct build 0 of 100 in all four, INVALID 0.
 **Source.** `.handoff/research/ci-red-2026-12-13/c1r-*.jsonl`, `run.log`; hosted:
-`.handoff/research/ci-2026-12-14/nightly-summary.txt`, `RESULT.md`.
+`.handoff/research/ci-2026-12-14/nightly-summary.txt`, `RESULT.md`, `.handoff/lanes-w6/S/ci/nightly-49449006844.log`.
 **Reopen only if:** the correct build retires, or an INVALID row has another reason.
 
 ### D13. A suspended async frame keeps the last loop variable alive (Node 22; Node 26 too, see the update)
@@ -1115,6 +1165,28 @@ of 10 runs (`.handoff/lanes-w4/J/evidence/m7-alone-10.log`, 2026-12-15, M4 Pro, 
 **Verdict.** The rule is size 0 and collected (the onLeak count) === tracked, plus 0 findings and 0 warnings.
 **Source.** `test/torture/mailbox-respawn.mjs`; `.handoff/lanes-w4/J/evidence/m7-alone-10.log`, `.handoff/lanes-w4/J/DRAFTS.md`.
 **Reopen only if:** lite-leak changes what onLeak reports.
+
+### D19. A waiter count after dispose() is masked by the consumer's own bye
+
+**Trap.** A dispose() that leaves its waiter asleep can pass "0 waiters after dispose()": the bye reaches the producer, whose
+teardown notifies TAIL and wakes it.
+**Evidence.** 2026-12-15, wave 6 lane P (B6b), M4 Pro, Node v26.8.2, one run each, host PRELIMINARY. Engine mutant settle()
+without its notify: with the bye delivered M10 passes (t02), with the bye dropped it fails, "1 waiters" (e12).
+**Verdict.** Drop (or hold) the bye before counting. Same trap in test "B5b A12" (control disposeNoSettle: at least 1 waiter
+while the bye is queued, 0 once it arrived).
+**Source.** `.handoff/lanes-w6/P/rvwA1/logs/mut.log` (t02, e12), `.handoff/lanes-w6/P/logs/A1/m10-extra.log`.
+**Reopen only if:** the producer's teardown stops notifying.
+
+### D20. The wake of the last push can deliver a record written raw after it
+
+**Trap.** A test that writes a record and TAIL by hand, with no notify, must first let the consumer come to rest: the last
+push()'s own notify can still be queued, and its pass then takes the raw record too.
+**Evidence.** 2026-12-15, wave 6 lane P (M5 d3w), M4 Pro, Node v26.8.2. Without the rest: 20 of 20 runs green on an idle main
+thread (host PRELIMINARY), 5 of 5 red ("delivered 8 != 7") with main kept busy. With it: 5 of 5 green under the same load.
+**Verdict.** Count turns of the consumer's event loop, not ms. A notify, from either thread, was followed by the pass within
+1 turn in 25,000 of 25,000 rounds per row, 5 rows (one run, host QUIET); the tests allow 64.
+**Source.** `.handoff/lanes-w6/P/logs/A2/m5-mutants.log`, `m5-mutants2.log`; `.handoff/lanes-w6/P/logs/A1/t0-turns.log`.
+**Reopen only if:** a host needs more than 16 turns (the probe's stop gate; the tests' 64 leave room above it).
 
 ---
 
@@ -1272,7 +1344,8 @@ written raw with no notify, then exit: delivered 5, pending 1; then drain() give
 watch() delivers 6, terminate() delivers 6 with watching false and 0 waiters. With both wakes taken out of seal(),
 terminate() leaves 5 and 1 waiter.
 **Verdict.** KNOWN limit (plan.md of B5b, rule C13); the remedy is the owner's, terminate() as in E11. Gated on
-ac52340 by test "B5b A11" (exit, drain(), terminate(); control sealNeither). Its watch() leg is in the run only.
+ac52340 by test "B5b A11" (exit, drain(), terminate(); control sealNeither), and since 033870d by tier M5's d3w at K = 0,
+1, 7 and 7 wrapped. The watch() leg is in the run only.
 **Source.** `.handoff/b5/b5b/dead.txt`; test "B5b A11"; `.handoff/lanes-w5/main/gate/npm-test.log`.
 **Reopen only if:** the engine learns of a dead peer by itself.
 
@@ -1292,7 +1365,7 @@ Moved to B10 (41ea17a, 2026-12-14).
 
 | Finding | State at ba40d8d | Evidence | Full entry |
 |---|---|---|---|
-| F-04 gate red, no mailbox lane, no tsc | OPEN, budget is the maintainer's | run | C3 |
+| F-04 gate red, no mailbox lane, no tsc | budget RULED 2026-12-15, 128 KiB raw (bd2134c), gate green; no mailbox lane in it, no tsc: OPEN | run | C3 |
 | F-05 i32 / f64 lanes share feedback | PLANNED after B5b, conditional | run, two threads | A5 |
 | F-06 drain() check can be one compare | OPEN, optional | below | - |
 | F-07 gate blind to transient allocation | CLOSED by tier M9 (a24d22d) | run | D1 |

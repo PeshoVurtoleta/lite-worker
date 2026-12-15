@@ -121,7 +121,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `npm run torture` has 24 tiers. New: FT (`readInto()` against a real producer
   thread; a build with no re-check must tear on every CPU, the old text must
   tear on arm64) and twelve tiers for the mailbox (M1 to M10, MC, MO).
-  MO is a thread-order checker; `npm run orders` adds its long rows.
+  MO is a thread-order checker; `npm run orders` adds its long rows. M10 is the
+  wake-up lane: both paths, and a worker as producer and as consumer. M5 also
+  kills a producer thread under a watched consumer. The firing-rate runner,
+  `test/torture/mb-firing.mjs`, has a third control, C10-r (a lost wake).
 - T6, and the real-thread copy of its gate in T3, judge one reading of 100,000
   ops (was 10,000); T9 has a control that keeps one Set entry per op.
 - `@zakkster/lite-gc-profiler` is pinned to 1.16.0, which gives no number when the
