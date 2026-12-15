@@ -146,7 +146,8 @@ From `RESEARCH.md` section 3:
 
 - `.github/workflows/ci.yml`: the DETERMINISTIC tier below, on every push to
   `main`, on every pull request, and by hand. x64 Linux and arm64 macOS, Node
-  22 / 24 / 26; the shipped-API tests alone on Node 18.
+  22 / 24 / 26; the shipped-API tests alone on Node 18. Of three quick pushes to
+  `main` the middle one may not run: GitHub keeps one waiting run per group.
 - `.github/workflows/nightly.yml`: the long lanes, each night and by hand, never a
   required check. Firing rates of C1-r and C2-r (REPORTED), and 20 passes of
   torture tier FT on macOS (arm64). `npm run orders` runs there by hand only,

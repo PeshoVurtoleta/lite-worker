@@ -15,7 +15,10 @@ thread-order checker".
 A19, A20, B9, D12, E8 and F10 to F15 come from wave 3d (B3b-2, 9ce3052) and the first hosted CI runs.
 A21, B10 to B12, D13 to D15, E9 and F16 come from wave 3e, two commits of 2026-12-14: 41ea17a (the handle
 and the runtime) and W3E-G "test: the two hosted reds, and lite-gc-profiler 1.16.0".
-B5a (slab lane, wave 4, 2026-12-15) is code in the working tree, not committed; A2, C9, C11, D16, E4, E10 and F17 carry it.
+B5a (slab lane, wave 4 lane I, c411d10, 2026-12-15): A2, C9, C11, D16, E4, E10 and F17 carry it.
+C12, D17, D18, E11 and the D13 update come from wave 4 lane J (c5aa2c2: tier M7 and the reverse direction of L5). The
+B7, D11 and D12 updates come from the hosted runs of 2026-12-14 on 723a789 (ci 49230746533, nightly 49230761520).
+Wave 5 lane N folded these in (2026-12-15).
 B5b (watch, waitAsync) and M5 (MPMC) are designs, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -44,7 +47,8 @@ RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section
 - Numbers are copied from the source with date, host and run count. Where the source gives none,
   the entry says "no provenance in the source". "By reading" means nothing was run.
 - Unless an entry says otherwise the host is one Apple M4 Pro with Node v26.8.2. No mailbox number
-  here covers a browser, Node 22 / 24, or another CPU. Timings are REPORTED: they gate nothing.
+  here covers a browser. A number from Node 22 / 24 or another CPU appears only where its entry names
+  that host (e.g. the "Hosted, 2026-12-14" paragraphs of B7, D11 and D12). Timings are REPORTED: they gate nothing.
   Correctness only: the three test files passed at ba40d8d on Linux arm64 with Node v22.23.5 and
   v24.23.0 (140 of 140 on each, two runs each, 2026-12-13).
 
@@ -61,13 +65,13 @@ RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section
 1. **No path loses a record silently.** A push that cannot be kept returns a code; a state that
    cannot be trusted retires the lane and writes nothing. *(A1, A2, B1, B3, B4, E1)*
 2. **A limit is accepted from a run, never from a prose trace.** The one time it was not, the
-   "limit" was record loss. *(B1, B4, E1, E2)*
+   "limit" was record loss. *(B1, B4, E1, E2, E11)*
 3. **Publish, then look; arm, then look again.** Every lost-wake and lost-record protocol here
    read a word on the wrong side of a store. *(A3, A4, B4)*
 4. **A gate is tested by its mutants.** A control must fail for its own reason, and a control that
    passes is reported as decorative. *(C1, C2, C3, A6)*
 5. **Say what the gate cannot see.** Retention is not allocation, SAME covers only code that ran,
-   a check that reads 0 proves nothing about the word. *(D1, D3, C2, C3)*
+   a check that reads 0 proves nothing about the word. *(D1, D3, C2, C3, D17)*
 6. **Bytes are not time, and a ratio without an A/A copy and a slow control is not a result.**
    *(A5, A10, D2, D4)*
 7. **Check the proposed fix as hard as the finding.** Several confirmed findings came with a fix
@@ -482,10 +486,18 @@ run, at the latest at good read 55,087, and so did a build with no re-check.
 consumer uses (one 256-byte SharedArrayBuffer per attach, made before the attach). It rests on ARM's
 rules and V8's code, not on the JS spec: the copy still races with the fill. Never write "tear-free"
 without that. Cost per call, host PRELIMINARY: x1.53 at 16 floats under a producer with no pause,
-x1.04 at 4,096; there `false` goes from 13.8% to 29.2% of the calls at 16 floats. x86 not run.
+x1.04 at 4,096; there `false` goes from 13.8% to 29.2% of the calls at 16 floats. The cost was not measured
+on x86; the tear run has run there since (Hosted, below).
 mailbox() is not affected, by reading: its payload reads sit between two atomics.
+**Hosted, 2026-12-14** (ci 49230746533 on 723a789, GitHub runners, one run per job). "At the latest at good read
+55,087" holds for the M4 Pro only: on the 4 macOS arm64 jobs the old text tore first at good read 103,917 / 326,404 /
+11,042 / 372,146 (Node 24 / 26 / 22 / 26.8.2). The control runs up to 20,000,000 good reads on arm64 (2,000,000 on x64;
+`frame-tear.mjs:207`, same at 723a789 and f05e336), so the latest hosted tear came at about 1/54 of it. On the 4 ubuntu
+x64 jobs the old text tore 0 times in 2,000,000 good reads each (FT prints "not provable here (x64)"). Live: 0 torn in
+10,000,000 good reads on all 8 jobs.
 **Source.** `test/torture/frame-tear.mjs`; `test/Worker.test.js` 32 to 34; `.handoff/lanes-w3c/A/`
-plan-P1.md, `p1/time.log`, `evidence/fc2.log`; `.handoff/research/resources-2026-12-13/RESULT.md` P1, P2.
+plan-P1.md, `p1/time.log`, `evidence/fc2.log`; `.handoff/research/resources-2026-12-13/RESULT.md` P1, P2; hosted:
+`.handoff/lanes-w5/N/evidence/ci-49230746533.log` (`gh run view --log`).
 **Reopen only if:** FT's live build tears, or its old-text control stops tearing on arm64.
 
 ### B8. Mailbox fallback: records lost when foreign code runs inside push() (was F5 and F8)
@@ -705,6 +717,20 @@ plainHeadStore each rc 1 with the named test; the reference rc 0, 64 of 64 on th
 **Source.** `.handoff/lanes-w4/I/rvw1b/`; `.handoff/b5/RULINGS-w4.md` Q-I1, Q-I2.
 **Reopen only if:** a slab check is added with no mutant that fails it.
 
+### C12. A respawned worker's messages are told apart by the handle, not by the gen
+
+**Found.** 2026-12-15, wave 4 lane J, building tier M7. Every new worker builds a fresh transport, so its producer is gen
+1 in every generation, and a record's own gen is not compared. For worker -> main messages the only line between
+generation g and g + 1 is `w.onmessage = null` in terminate().
+**Evidence.** Tier M7 control C-late (SPLICE: terminate() without that line) fails twice for its own reasons, "a late
+lw:mb:hello of g1 ran a handler" and "M7 g2 mixed lane 72: record 0 is not the generator's" (`evidence/m7-x10.log`,
+10 runs, host QUIET). Engine mutant a (terminate() keeps onmessage) fails M7 with the first text (`evidence/mutants.txt`,
+`mutant-a-terminate-keeps-onmessage.log`, one run, host PRELIMINARY). M4 Pro, Node v26.8.2, 2026-12-15.
+**Verdict.** Gated by M7. Main's own producer does count up (1, 2, 3): the handle keeps its registry, and engine mutant k
+(retire leaves the gen) fails M7 with "gen of main's producer 1 != 2" (`mutant-k-retire-gen-stays.log`, one run, host QUIET).
+**Source.** `test/torture/mailbox-respawn.mjs`; `.handoff/lanes-w4/J/evidence/` (paths above).
+**Reopen only if:** a worker transport ever outlives its worker, or terminate() stops nulling the handler.
+
 ---
 
 ## D. Measurement and harness traps
@@ -876,7 +902,14 @@ on 1.16.0 were red in 2 of 5.
 window (the largest seen) a planted leak of 10 B/op passed 5 of 5, one of 11.5 failed 5 of 5.
 **A false red** can come from three shrunk windows in a row: never in 75 natural repeats, but 2 of 5 clean T6
 cases did it after a forced first shrink. A red with n=3 in T6 or M9: look here first.
-**Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`; `.handoff/lanes-w3e/G/evidence/2/`, `evidence/rvw2/`.
+**Hosted, 2026-12-14** (ci 49230746533 on 723a789, one run per job, all green). A reading was repeated in 3 of the 8
+torture jobs: ubuntu Node 22, T6 shared n=2; macOS Node 22, T6 shared n=2 and M9 "GC box under L9's gate" n=2/3 (two
+windows; the second needed n=3); macOS Node 26.8.2, M9 "L9 push/drain" n=2 on its first window. The n=3 is the last
+reading the rule allows: one more shrunk window in that row is a false red. So "none twice" and "never in 75 natural
+repeats" above speak of the M4 Pro only; on hosted macOS Node 22 a row reached n=3 in its first run. A hosted red with
+n=3 there: this risk first, then the engine.
+**Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`; `.handoff/lanes-w3e/G/evidence/2/`, `evidence/rvw2/`;
+hosted: `.handoff/research/ci-2026-12-14/ci-readings.txt`, `.handoff/lanes-w5/N/evidence/ci-49230746533.log`.
 **Reopen only if:** a lockfile is committed, or the rule needs a fourth reading.
 
 ### D12. A control the engine stops in time reads as a broken run
@@ -891,11 +924,16 @@ lost. decisions/0003 had it "possible by reading, not seen so far". The mutant n
 it, and an INVALID row must print its reason; on the correct build it stays red.
 **Fixed, 2026-12-14 (W3E-G).** The outcome "retired": C1-r mutant only, a writer stopped by code 4, nothing lost, doubled
 or torn. Exit 0, not a fire, blocks DETERMINISTIC. Shown with a forced retirement (N = 100: fired 99, retired
-1, exit 0; on the correct build exit 2). Not shown: one that came by itself, and a hosted run.
-**Source.** `.handoff/research/ci-red-2026-12-13/c1r-*.jsonl`, `run.log`.
+1, exit 0; on the correct build exit 2). Not shown then: one that came by itself, and a hosted run (both since, below).
+**Hosted, 2026-12-14** (nightly 49230761520 on 723a789, one run per job, 4 of 4 jobs green, N = 100 per cell). C1-r macOS: mutant fired
+87, retired 13, correct fired 0, INVALID 0 (REPORTED). C1-r Linux and C2-r on both: fired 100, retired 0, correct fired
+0, INVALID 0. So 13 of 100 hosted macOS rows came out "retired" by themselves, none INVALID: the open point is closed.
+It supports the cause found above for the earlier 9 and 6; those rows were never read and stay unread.
+**Source.** `.handoff/research/ci-red-2026-12-13/c1r-*.jsonl`, `run.log`; hosted:
+`.handoff/research/ci-2026-12-14/nightly-summary.txt`, `RESULT.md`.
 **Reopen only if:** the correct build retires, or an INVALID row has another reason.
 
-### D13. A suspended async frame keeps the last loop variable alive on Node 22
+### D13. A suspended async frame keeps the last loop variable alive (Node 22; Node 26 too, see the update)
 
 **Trap.** A retention gate that awaits in a loop read 1 object alive: the last payload.
 **Evidence.** 2026-12-14, 4 of 4 runs on Node v22.23.5, Linux arm64; Node 24 and 26 read 0. A loop that never
@@ -903,6 +941,12 @@ calls the engine gives the same 1.
 **Verdict.** A harness trap, not a leak. Build the payload in a function of its own and await that. Never raise the
 limit to 1: that hides a real one.
 **Source.** `.handoff/lanes-w3e/F/rvw1/` probe13, `probe22*`; test A13.
+**Update, 2026-12-15 (wave 4 lane J): not Node 22 only.** In M7's cycle loop `const c = await retainCycle(...)` kept the
+last cycle's consumer alive on Node v26.8.2: lane J reports the pinned control read 4 where 2 were pinned. No run log of
+that reading was kept; the number is lane J's report (`.handoff/lanes-w4/J/DRAFTS.md`). The cure is the one above: no
+cycle returns anything, the pin is kept inside the cycle. After it the pinned control reads size=2 of 192 tracked in 10
+of 10 runs (`.handoff/lanes-w4/J/evidence/m7-alone-10.log`, 8 runs host QUIET, 2 PRELIMINARY, Node v26.8.2). So the title's "on Node 22" is
+too narrow (renamed in wave 5): treat any awaited loop variable as possibly alive.
 **Reopen only if:** the payload has its own function and one still stays alive.
 
 ### D14. A WeakRef probe that keeps its own target alive
@@ -931,6 +975,32 @@ them, and 0 for the four clean ends.
 **Verdict.** Judge M4 retention by the alive count (law 5). The gate does.
 **Source.** `.handoff/lanes-w4/I/H2/logs/b1.log`.
 **Reopen only if:** the gate stops reading the alive count.
+
+### D17. A retention gate that tracks the SAB cannot see a retired producer
+
+**Trap.** M7's retention tracks main's onRecord functions and both SABs. retire() drops the producer's SAB (723a789
+Worker.js:797) and the lane holds no other object of the test's, so a retired producer that stays held leaves nothing
+tracked behind.
+**Evidence.** 2026-12-15, wave 4 lane J, review 1: engine mutant R2 (retireLanes keeps every retired producer on hold)
+read size=0 collected=12288, and M7 passed. Test mutants T1 (pin p beside c: the pinned control still reads 2 of 192)
+and T2 (track {} as the M2W SAB) passed too. The numbers are the reviewer's report: no run log was kept, and the review gives no host, Node version
+or run count (no provenance in the source).
+**Verdict.** Named as a limit in M7's header ("What M7 cannot see"). By reading, the same holds for unit B3b A4 (it
+tracks SABs and onRecord functions). A producer control needs an object the producer keeps after retire: the offer it
+posts (`meta`) is one candidate, untested. Laws 4 and 5; D15.
+**Source.** `.handoff/lanes-w4/J/rvw1/REVIEW.md` blocker 1; `.handoff/lanes-w4/J/NEXT-J.md` Leftovers.
+**Reopen only if:** a retention gate gains a producer control that a held retired producer fails.
+
+### D18. lite-leak counts a collected, never-untracked object as a leak
+
+**Trap.** With no untrack (the B3b A4 shape), onLeak fires once for every tracked object that is collected, so "0
+leaks" fails on a clean run. Lane J reports the first M7 run read leaks=12288 with size=0; no log of that run was kept.
+By reading, lite-leak 1.8.1 `Leak.js` onCollect calls onLeak for every collected record it still holds.
+**Evidence.** Under the rule below M7's retention read tracked=12288 size=0 collected=12288 findings=0 warnings=0 in 10
+of 10 runs (`.handoff/lanes-w4/J/evidence/m7-alone-10.log`, 2026-12-15, M4 Pro, Node v26.8.2, 8 runs host QUIET, 2 PRELIMINARY).
+**Verdict.** The rule is size 0 and collected (the onLeak count) === tracked, plus 0 findings and 0 warnings.
+**Source.** `test/torture/mailbox-respawn.mjs`; `.handoff/lanes-w4/J/evidence/m7-alone-10.log`, `.handoff/lanes-w4/J/DRAFTS.md`.
+**Reopen only if:** lite-leak changes what onLeak reports.
 
 ---
 
@@ -1057,6 +1127,24 @@ would have condemned 26 (A19). Firefox and Safari not run.
 with a 1 MB semi space, no scavenge line between the marks (`rvw1a/logs/al-i32neg.txt`, `al-f64neg.txt`). One run each, 2026-12-15, M4 Pro, Node 26.8.2.
 **Verdict.** ACCEPTED limits, ruled by the maintainer 2026-12-15 (.handoff/b5/RULINGS-w4.md Q-I3); the docs state all four.
 **Reopen only if:** a run shows loss or a throw outside (a).
+
+### E11. A consumer thread that dies inside onRecord leaves its producer at FULL until terminate()
+
+**Limit.** process.exit(0) in a worker does not return, and no finally runs (probe: before=1 after-exit-call=0
+finally=0 exit-handler=1). The record in flight is not counted: HEAD stays at start + j. No STATE store, no bye: main's
+producer gives OK for the j free slots, then FULL, and stays FULL until terminate() on the handle; then RETIRED.
+**The run.** Tier M5 reverse (L5R), 2026-12-15, M4 Pro, Node v26.8.2: cases j = 0 / 3 / 7 / 3 wrapped / 3 fallback / 3
+room gave callbacks 1/4/8/4/4/4, HEAD start +0/+3/+7/+3/-/+3, OK before terminate() 0/3/7/3/0/-, RETIRED after it on
+all six, 0 byes. The same line in 24 of 24 runs over four logs (21 host QUIET, 3 PRELIMINARY). Fallback: no ack, 0 OK
+before terminate(). Controls fail for their own reasons in every run: `after` "HEAD start + 8 != start + 7", noHook "the
+push after terminate() gave FULL, not RETIRED".
+**Verdict.** Known since B3b-1 (decisions/0003 T-03 note); now gated. Lane J's text that names the pin in decisions/0002
+"Out of scope" and decisions/0003 T-02 / T-03 has not landed at f05e336 (`.handoff/lanes-w4/J/DRAFTS.md`).
+A full() that ignores STATE is not seen here (a dead thread never stores STATE 1); unit B3b A3 holds it. Not seen
+either: a thread the host kills, a death inside a slab record, a browser's Worker.
+**Source.** `test/torture/mailbox-death.mjs` m5Reverse; `.handoff/lanes-w4/J/evidence/exit-probe.log` (host QUIET),
+`m5-first.log`, `m5-fix-alone-3.log`, `m5-alone-10.log`, `m5-x10.log`.
+**Reopen only if:** the engine learns of a dead peer by itself, or a host's worker exit runs JS after the call.
 
 ---
 

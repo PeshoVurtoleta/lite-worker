@@ -35,9 +35,11 @@ function gateOps(name, result, rules) {
   const report = checkOps(result, rules);
   if (report.verdict === "pass") { console.log(`  PASS  ${name}`); return; }
   failures++;
-  const why = report.verdict === "inconclusive"
-    ? "inconclusive (metric unavailable on this source)"
-    : report.violations.map((v) => `${v.metric} ${v.actual} > ${v.limit}`).join("; ");
+  const why = report.verdict !== "inconclusive"
+    ? report.violations.map((v) => `${v.metric} ${v.actual} > ${v.limit}`).join("; ")
+    : report.reason === "bracket_inverted"
+      ? "inconclusive (bracket_inverted: the heap ended the window below its start)"
+      : `inconclusive (${report.reason || "metric unavailable on this source"})`;
   console.log(`  FAIL  ${name}\n        ${why}`);
 }
 

@@ -63,3 +63,23 @@ bodies are byte-for-byte unchanged and the retention gate is unmoved.
   shared memory it did not allocate.
 - Torture T4 (backpressure) and T8 (LAYOUT conformance) fill the two W2 tiers,
   each with a T9 control that must fail if the real code regresses.
+
+## Amendment, 2026-12-13 -- readInto() on ARM, and what read() promises
+
+- **W-06 overstated two things.** (1) `readInto` was described as a snapshot that
+  cannot change underneath the caller. On ARM it could be torn when it was taken:
+  the last `SEQ` load could run before the copy's loads. `readInto()` now stores to
+  a word of its own between the two (one 256-byte `SharedArrayBuffer` per attach).
+  The result is tear-free by ARM's rules (x86: its load order) and V8's code, not
+  by the JS spec. (2) "Valid for exactly `count - 1` further `produce()` calls" in both
+  modes holds only for a transport that does not transfer, or where the consumer
+  can count the produces. Over a real worker a transfer view detaches at the next
+  arrival; in shared mode nothing tells the consumer that its slot is being refilled.
+- **Kept:** no `count`-aware validity helper: the pool cannot stop a slot's reuse,
+  a validity query invites holding the view and polling, and it adds no surface.
+- The store goes to the consumer's own word, not to the reserved header word [3]:
+  the producer writes that line on every publish.
+- Gate: `test/torture/frame-tear.mjs` (tier FT): its control without the store
+  must tear on arm64, or the tier fails as decorative; elsewhere a control that
+  does not tear is logged "not provable here". `test/Worker.test.js` 32 to 34 pin
+  the place of the store, its word, its cost and the failed allocation.

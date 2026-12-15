@@ -69,7 +69,7 @@ lite-worker 1.4.0 has two cross-thread paths:
 
 | Path | Semantics | Where |
 |---|---|---|
-| `frameChannel` | single producer, **latest-wins**: intermediate frames drop by design | `Worker.js:148-425`; shared mode (SAB + `Atomics` seqlock) since 1.3.0 |
+| `frameChannel` | single producer, **latest-wins**: intermediate frames drop by design | `makeFrameChannel` in `Worker.js`; shared mode (SAB + `Atomics` seqlock) since 1.3.0 |
 | `post` / `call` / `on` | lossless, but every message is a `postMessage`: structured clone + `MessageEvent` + an event-loop task | `WorkerHandle` |
 
 Latest-wins is right for rendering and wrong for streams where every item
@@ -269,11 +269,12 @@ field guide is `../Research/BITWISE_RESEARCH.md` section 8.
 ### 4.8 Cross-origin isolation is a hard prerequisite
 
 `SharedArrayBuffer` requires COOP/COEP in browsers. lite-worker already
-negotiates this for `frameChannel` (`Worker.js:187-211`): `"auto"` falls back
-to transfer, `"shared"` throws without isolation, and only a real SAB earns
-the upgrade (`Worker.js:327-328`). A lossless channel must reuse that
-negotiation, and its transfer fallback must keep the lossless contract
-(postMessage is lossless, just slower and allocating).
+negotiates this for `frameChannel` (the mode negotiation in
+`makeFrameChannel`): `"auto"` falls back to transfer, `"shared"` throws
+without isolation, and only a real SAB earns the upgrade (the
+`m.sab instanceof SharedArrayBuffer` guard in `makeFrameChannel`). A lossless
+channel must reuse that negotiation, and its transfer fallback must keep the
+lossless contract (postMessage is lossless, just slower and allocating).
 
 ### 4.9 Payload encoding can eat the win
 

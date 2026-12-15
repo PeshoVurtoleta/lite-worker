@@ -89,7 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hosted CI (`.github/workflows/`): `ci.yml` runs `npm test` and torture on x64
   Linux and arm64 macOS, Node 22 / 24 / 26, import-audit there on Node 24 and 26
   only, and the shipped-API tests on Node 18 (x64 Linux), for every push to main
-  and every pull request.
+  and every pull request. Of three quick pushes to main the middle one may not
+  run: GitHub keeps one waiting run per group.
   `nightly.yml` runs the long lanes; it is never a required check.
 - Repo-only tooling on the exact-pinned devDependency
   `@zakkster/lite-utils` 1.5.2: `npm run import-audit` (importing `Worker.js`
