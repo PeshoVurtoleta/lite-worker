@@ -177,8 +177,12 @@ export declare class WorkerHandle {
    * layout and `id`. The push codes are on the {@link mailbox} export, not here.
    */
   mailbox(layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;
-  mailbox(layout: MailboxSlabLayout, options: MailboxProducerOptions): MailboxSlabProducer;
+  mailbox<W extends number = 0>(layout: MailboxSlabLayout & { words?: W }, options: MailboxProducerOptions): MailboxSlabProducer<W>;
+  mailbox<T extends MailboxType>(layout: MailboxLayout & { type: T }, options: MailboxConsumerOptions<T>): MailboxConsumer;
+  mailbox(layout: MailboxLayout & { type?: undefined }, options: MailboxConsumerOptions<"i32">): MailboxConsumer;
   mailbox(layout: MailboxLayout, options: MailboxConsumerOptions): MailboxConsumer;
+  mailbox<T extends MailboxType>(layout: MailboxSlabLayout & { type: T }, options: MailboxSlabConsumerOptions<T>): MailboxConsumer;
+  mailbox(layout: MailboxSlabLayout & { type?: undefined }, options: MailboxSlabConsumerOptions<"i32">): MailboxConsumer;
   mailbox(layout: MailboxSlabLayout, options: MailboxSlabConsumerOptions): MailboxConsumer;
 
   /**
@@ -340,28 +344,36 @@ export interface MailboxTransport {
   on(type: string, handler: (data: any) => void): () => void;
 }
 
-/** The arrays a mailbox lane hands to `onRecord`: Int32Array for `"i32"`, Float64Array for `"f64"`. */
-export type MailboxView = Int32Array | Float64Array;
+/** Element type of a mailbox lane. */
+export type MailboxType = "i32" | "f64";
+
+/**
+ * The arrays a mailbox lane hands to `onRecord`: Int32Array for `"i32"`, Float64Array
+ * for `"f64"`. `MailboxView` alone is either of them: the type of the view on a lane
+ * whose `type` is not known at compile time.
+ */
+export type MailboxView<T extends MailboxType = MailboxType> =
+  { i32: Int32Array; f64: Float64Array }[T];
 
 /** Layout of a lane with fixed-size records. Both ends must pass the same one. */
 export interface MailboxLayout {
-  /** Records the lane can hold: a power of two in [1, 2^29]. */
+  /** Records the lane can hold: a power of two in [1, 2^28], within the size limit of `words`. */
   capacity: number;
   /** Elements per record, an integer >= 1. `capacity * words` elements take at most 2^30 bytes. */
   words: number;
   /** Element type. Default `"i32"`; an i32 lane stores ToInt32 of each value, unchecked. */
-  type?: "i32" | "f64";
+  type?: MailboxType;
   slotWords?: undefined;
 }
 
 /** Layout of a slab lane: each record also carries 0 to `slotWords` payload elements. Both ends must pass the same one. */
 export interface MailboxSlabLayout {
-  /** Records the lane can hold: a power of two in [1, 2^29]. */
+  /** Records the lane can hold: a power of two in [1, 2^27], within the size limit of `slotWords`. */
   capacity: number;
   /** Fixed elements per record beside the payload, an integer >= 0. Default 0. */
   words?: number;
   /** Element type of the fixed elements and the payload. Default `"i32"`. */
-  type?: "i32" | "f64";
+  type?: MailboxType;
   /**
    * Longest payload of one record, in elements, an integer >= 1.
    * `capacity * (words + 1 + slotWords)` elements take at most 2^30 bytes.
@@ -401,18 +413,18 @@ interface MailboxConsumerBaseOptions extends MailboxBaseOptions {
   wake?: "auto" | "manual";
 }
 
-/** Options for the consumer end of a fixed lane. */
-export interface MailboxConsumerOptions extends MailboxConsumerBaseOptions {
+/** Options for the consumer end of a fixed lane. `T` is the lane's `type`. */
+export interface MailboxConsumerOptions<T extends MailboxType = MailboxType> extends MailboxConsumerBaseOptions {
   /**
    * Called once per record, in push order. The record is
    * `view[offset .. offset + words)`, valid only inside the call: copy what you
    * keep. If it throws, the record is delivered again by the next `drain()`.
    */
-  onRecord: (view: MailboxView, offset: number) => void;
+  onRecord: (view: MailboxView<T>, offset: number) => void;
 }
 
-/** Options for the consumer end of a slab lane. */
-export interface MailboxSlabConsumerOptions extends MailboxConsumerBaseOptions {
+/** Options for the consumer end of a slab lane. `T` is the lane's `type`. */
+export interface MailboxSlabConsumerOptions<T extends MailboxType = MailboxType> extends MailboxConsumerBaseOptions {
   /**
    * Called once per record, in push order. The payload is
    * `view[offset .. offset + length)`, the fixed elements are
@@ -421,10 +433,10 @@ export interface MailboxSlabConsumerOptions extends MailboxConsumerBaseOptions {
    * next `drain()`.
    */
   onRecord: (
-    view: MailboxView,
+    view: MailboxView<T>,
     offset: number,
     length: number,
-    meta: MailboxView,
+    meta: MailboxView<T>,
     metaOffset: number
   ) => void;
 }
@@ -436,7 +448,7 @@ interface MailboxEnd {
   readonly words: number;
   /** Longest payload in elements; 0 on a fixed lane (0 is not valid in a layout). */
   readonly slotWords: number;
-  readonly type: "i32" | "f64";
+  readonly type: MailboxType;
   /** Size of the lane's SharedArrayBuffer in bytes (also reported on the fallback, which has none). */
   readonly byteLength: number;
   /**
@@ -482,8 +494,19 @@ export interface MailboxProducer extends MailboxEnd {
   push(src: ArrayLike<number>, offset: number): 0 | 1 | 4 | 5;
 }
 
-/** Producer end of a slab lane. One producer per lane at a time. */
-export interface MailboxSlabProducer extends MailboxEnd {
+/**
+ * The last two arguments of {@link MailboxSlabProducer.pushSlab}: required when `words`
+ * is known to be 1 or more, optional as a pair when it is 0 or only known as `number`.
+ */
+export type MailboxMeta<W extends number = number> =
+  0 extends W ? [] | [meta: ArrayLike<number>, metaOffset: number] :
+  [meta: ArrayLike<number>, metaOffset: number];
+
+/**
+ * Producer end of a slab lane. One producer per lane at a time. `W` is the lane's
+ * `words`, where the layout gives it as a literal.
+ */
+export interface MailboxSlabProducer<W extends number = number> extends MailboxEnd {
   readonly role: "producer";
   /**
    * Copy `length` payload elements of `src` from `offset`, and `words` fixed
@@ -491,16 +514,17 @@ export interface MailboxSlabProducer extends MailboxEnd {
    * codes of {@link MailboxProducer.push}, plus 3 SLOT_TOO_SMALL: `length` is not
    * an integer in [0, slotWords], nothing changed. A BigInt or Symbol `length`
    * throws a TypeError. The rules for `src` hold for `meta` too.
+   *
+   * `meta` and `metaOffset` may be left out only on a lane with `words` 0. On any
+   * other lane that call throws a TypeError and the lane is unchanged; it does not
+   * compile where `words` is a literal in the layout.
    */
   pushSlab(
     src: ArrayLike<number>,
     offset: number,
     length: number,
-    meta: ArrayLike<number>,
-    metaOffset: number
+    ...meta: MailboxMeta<W>
   ): 0 | 1 | 3 | 4 | 5;
-  /** Without `meta`: only on a lane with `words` 0. */
-  pushSlab(src: ArrayLike<number>, offset: number, length: number): 0 | 1 | 3 | 4 | 5;
 }
 
 /** Consumer end of a lane, fixed or slab. One consumer per lane at a time. */
@@ -526,7 +550,11 @@ export interface MailboxConsumer extends MailboxEnd {
    * a Node process alive.
    */
   watch(): boolean;
-  /** Stop watching. Records stay for `drain()` or the next `watch()`. */
+  /**
+   * Stop watching. A delivery that is running finishes first: called inside
+   * `onRecord`, the records that were there when it began still arrive. Later ones
+   * stay for `drain()` or the next `watch()`.
+   */
   unwatch(): void;
   /** True between `watch()` and whatever ended it. */
   readonly watching: boolean;
@@ -551,8 +579,12 @@ export interface MailboxCodes {
 /** Type of {@link WorkerContext.mailbox}. */
 export interface ContextMailbox extends MailboxCodes {
   (layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;
-  (layout: MailboxSlabLayout, options: MailboxProducerOptions): MailboxSlabProducer;
+  <W extends number = 0>(layout: MailboxSlabLayout & { words?: W }, options: MailboxProducerOptions): MailboxSlabProducer<W>;
+  <T extends MailboxType>(layout: MailboxLayout & { type: T }, options: MailboxConsumerOptions<T>): MailboxConsumer;
+  (layout: MailboxLayout & { type?: undefined }, options: MailboxConsumerOptions<"i32">): MailboxConsumer;
   (layout: MailboxLayout, options: MailboxConsumerOptions): MailboxConsumer;
+  <T extends MailboxType>(layout: MailboxSlabLayout & { type: T }, options: MailboxSlabConsumerOptions<T>): MailboxConsumer;
+  (layout: MailboxSlabLayout & { type?: undefined }, options: MailboxSlabConsumerOptions<"i32">): MailboxConsumer;
   (layout: MailboxSlabLayout, options: MailboxSlabConsumerOptions): MailboxConsumer;
 }
 
@@ -569,8 +601,12 @@ export interface ContextMailbox extends MailboxCodes {
  */
 export declare const mailbox: MailboxCodes & {
   (transport: MailboxTransport, layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;
-  (transport: MailboxTransport, layout: MailboxSlabLayout, options: MailboxProducerOptions): MailboxSlabProducer;
+  <W extends number = 0>(transport: MailboxTransport, layout: MailboxSlabLayout & { words?: W }, options: MailboxProducerOptions): MailboxSlabProducer<W>;
+  <T extends MailboxType>(transport: MailboxTransport, layout: MailboxLayout & { type: T }, options: MailboxConsumerOptions<T>): MailboxConsumer;
+  (transport: MailboxTransport, layout: MailboxLayout & { type?: undefined }, options: MailboxConsumerOptions<"i32">): MailboxConsumer;
   (transport: MailboxTransport, layout: MailboxLayout, options: MailboxConsumerOptions): MailboxConsumer;
+  <T extends MailboxType>(transport: MailboxTransport, layout: MailboxSlabLayout & { type: T }, options: MailboxSlabConsumerOptions<T>): MailboxConsumer;
+  (transport: MailboxTransport, layout: MailboxSlabLayout & { type?: undefined }, options: MailboxSlabConsumerOptions<"i32">): MailboxConsumer;
   (transport: MailboxTransport, layout: MailboxSlabLayout, options: MailboxSlabConsumerOptions): MailboxConsumer;
 };
 

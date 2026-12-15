@@ -44,8 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     failed closed. After 1 to 6 a `"shared"` producer gets `REJECTED` and an
     `"auto"` one goes on over messages; after 7 it gets `RETIRED`.
   - Allocation on the shared path: none in `push()`, `pushSlab()` and `drain()`
-    (torture tier M9: 0 GC events in 4,000,000 calls). `watch()` allocates per wait,
-    and 50 bursts of 1,000 records take 51 waits.
+    (torture tier M9: 0 GC events in 4,000,000 calls). `watch()` allocates per wait:
+    with both ends on one thread 50 bursts of 1,000 records take 51 waits; a
+    producer on a thread of its own can cause more.
+  - **Typings.** The view that `onRecord` gets follows `layout.type`: `Float64Array`
+    on an `"f64"` lane, `Int32Array` on an `"i32"` lane, either where the type is not
+    known at compile time. `pushSlab()` without its last two arguments does not
+    compile where the layout gives `words` as a literal of 1 or more.
   - The limits are listed in `README.md`. No speed claim is made yet.
 
 ### Fixed
@@ -117,7 +122,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `test/mailbox-slab-copy.test.js` do the same for the slab lane.
 - `test/Worker.test.js`: 3 tests for the `readInto()` fix and 33 for the handle
   and runtime fixes above, some on real threads or in a child process. 22 of
-  the 33 fail on the engine before those fixes. `npm test` runs 554 tests.
+  the 33 fail on the engine before those fixes. `npm test` runs 555 tests.
+- `npm run check` compiles `test/types/` under `tsc --strict`: correct mailbox
+  programs, and wrong ones under `@ts-expect-error`. `typescript` 7.0.2 is a new dev
+  dependency, pinned exactly.
 - `npm run torture` has 24 tiers. New: FT (`readInto()` against a real producer
   thread; a build with no re-check must tear on every CPU, the old text must
   tear on arm64) and twelve tiers for the mailbox (M1 to M10, MC, MO).

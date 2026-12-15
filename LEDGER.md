@@ -30,6 +30,8 @@ D21, the closing of D17 and the 2026-12-15 updates of C18, D10, D11, D15 and D18
 gates).
 B14, C19, the closing of F18, the 2026-12-15 update of A5 and the end of C18 come from wave 6 lane R: 2032085 (test waits)
 and 3c2fd5b (the F18 fix). The hybrid push() of A5 (c) was declined; no code came of it.
+F19 and the 2026-12-15 updates of C3 and F3 (F-04) come from wave 6c lane V (typings and texts after the prerelease
+audit, `.handoff/audit-w6b/`).
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -694,6 +696,9 @@ bd2134c's files the whole gate passes (2026-12-15, one run, correctness only).
 shape: one 256 KB page reads as 26 B/op (D9), and 1.16.0 gives no number when the heap shrank (D11), which fails here at
 once. T6 holds the same 8 B line there. So the size, the file list and the empty `dependencies` are checked only when
 somebody runs `npm run gate`.
+**Update, 2026-12-15 (wave 6c lane V).** `npm run check` has its compiler now: `typescript` 7.0.2, pinned (D11), and a ci
+step on every leg but Node 18. It compiles `test/types/` too: the old command saw Worker.d.ts only, so it could not see a
+correct program that is refused, or a wrong one that is not.
 **Source.** `CHANGELOG.md` [1.3.1]; `AV/findings/gate.txt`, `check.txt`; `AV/VERDICTS.md` F-04;
 `.handoff/lanes-w6/Q/NEXT-Q.md` D4; `.handoff/lanes-w6/main/gate/`.
 **Reopen only if:** the number is raised without a stated reason, or `gate` is still outside every
@@ -1451,7 +1456,7 @@ Moved to B10 (41ea17a, 2026-12-14).
 
 | Finding | State at ba40d8d | Evidence | Full entry |
 |---|---|---|---|
-| F-04 gate red, no mailbox lane, no tsc | budget RULED 2026-12-15, 128 KiB raw (bd2134c), gate green; no mailbox lane in it, no tsc: OPEN | run | C3 |
+| F-04 gate red, no mailbox lane, no tsc | budget RULED 2026-12-15, 128 KiB raw (bd2134c), gate green; tsc: CLOSED (wave 6c); no mailbox lane in it: OPEN | run | C3 |
 | F-05 i32 / f64 lanes share feedback | DECLINED 2026-12-15: the branch costs drain() its inlining | run, two threads; inlining counts | A5 |
 | F-06 drain() check can be one compare | OPEN, optional | below | - |
 | F-07 gate blind to transient allocation | CLOSED by tier M9 (a24d22d) | run | D1 |
@@ -1579,3 +1584,47 @@ B5b B2 (38a6aff9, the same code tokens as 4ff6aa47).
 **Source.** `.handoff/lanes-w6/O/rv/REVIEW-b2.md` round 1, NITS and answer 1;
 `.handoff/lanes-w6/O/rv/probes/probe2.log`.
 **Reopen only if:** fixed without this schedule as a gate.
+
+### F19. The prerelease audit's rows left for a later release
+
+**Found.** 2026-12-15: 40 rows, all confirmed. The ones here are not in the release that brings the mailbox (Q-A6). All
+are in the released 1.4.0 too, except that V29 was not run there.
+**The high one, V05: the producer goes shared alone, and the channel is dead with no error.** On an isolated page, with
+`count` 3 on one end only, or `mode: "transfer"` on the consumer only, the producer takes shared memory when it is built
+and waits for no answer. produce() returns true, no frame ever arrives, and nobody is told.
+**Evidence.** 0 frames: `cases/V05-producer-shared-alone.mjs` on Node 22, 24 and 26 (about 1,400 produce() calls),
+`cases/V06-frames-in-browsers.mjs` in Chromium 151 and Firefox 153 (calls not counted). The quiet half is V14: a
+`"shared"` consumer reads a `"transfer"` producer's frames and does not throw (`cases/V14-shared-consumer-degrades.mjs`,
+Node only).
+README says that both ends must pass the same `count` and `mode`. Q-A3 is not ruled: the consumer answers a refused
+offer and an "auto" producer goes back to the ring (a design, not tried), or the README sentence is all there is.
+**The others.** Case files, here and above: `.handoff/audit-w6b/verify/cases/`.
+
+| Row | What | Case file |
+|---|---|---|
+| V07 | adoptCanvas() before spawn(): the canvas is transferred and lost | V07-canvas-before-spawn.mjs |
+| V08 | onCanvas() called after an await never runs | V08-canvas-late-oncanvas.mjs |
+| V09 | a second adoptCanvas() loses the new canvas | V09-canvas-second.mjs |
+| V11 | a pause() is undone when the tab is hidden and shown | V11-canvas-manual-pause.mjs |
+| V12 | `fps` / `interval` given to onCanvas() are ignored | V12-canvas-fps-option.mjs |
+| V13 | the first `dt` of a loop can be negative (browsers only) | V13-canvas-negative-dt.mjs |
+| V15 | destroy() leaves the listeners of adoptCanvas() | V15-canvas-destroy-listeners.mjs |
+| V23 | a listener that removes itself skips the next one | V23-canvas-self-off.mjs |
+| V24 | an old stop function stops the new loop | V24-canvas-old-stop.mjs |
+| V17 | typings: `ctl.canvas` is null before the adoption | V17-types-ctl-canvas.mjs |
+| V28 | typings: WorkerHandle is declared as an exported class | V28-types-workerhandle.mjs |
+| V29 | typings: the README quick start does not compile under strict | V29-types-quickstart.mjs |
+| V40 | typings: frameChannel(8, { role }) compiles and throws | V40-types-capacity.mjs |
+| V18 | README: the quick start copies each buffer | V18-quickstart-copies.mjs |
+| V19 | README: esbuild --keep-names breaks the worker helpers | V19-keep-names.mjs |
+| V27 | README: the quick start's snapshot works once | V27-snapshot-twice.mjs |
+| V32 | README: `dpr` is cut at 2 and the text does not say so | V32-canvas-dpr3.mjs |
+| V34 | "timer-driven" in the README and a comment, where it is requestAnimationFrame | none, by reading |
+| V35 | README and llms.txt name a demo that is not in the package | none, by reading |
+
+**State.** OPEN. The canvas rows (the first nine) are one unit and wait for Q-A4: what a second adoptCanvas() on a live
+worker should do. The fixes tried for them, and the ones not tried, are in section 7 of VERDICTS.md. Law 7: four of that
+section's fixes for other rows were wrong or incomplete when tested.
+**Source.** `.handoff/audit-w6b/verify/VERDICTS.md` sections 3, 5, 7 and 8.
+**Reopen only if:** a row is closed without its case, or a test after it, as the gate; for V05 that is both of its
+programs, with produce() in shared mode still at 0 allocations.

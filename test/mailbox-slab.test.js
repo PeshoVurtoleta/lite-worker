@@ -446,3 +446,17 @@ test("A7 control noGate: the seeded lanes see it (a wrong consumer count); noSta
   const R = walk(await mutant("noGate"), 2000);
   assert.ok(R.cWrong >= 1, "noGate wrong reads " + R.cWrong);
 });
+
+// V31 (wave 6c): the texts said 2^29, and the 2^30-byte limit makes that impossible. Built on "transfer", where a
+// producer holds no buffer, so nothing near 1 GiB is allocated. It does not see whether a host can give the memory.
+test("capacity: 2^28 builds on an i32 lane of 1 word, 2^29 on no lane, and the three texts say so", T, () => {
+  const build = (e, l) => REF({ post() {}, on: () => () => {} }, { capacity: 2 ** e, ...l }, { role: "producer", mode: "transfer" });
+  const top = (l) => { for (let e = 29; e >= 0; e--) { try { build(e, l).dispose(); return e; } catch (x) { assert.match(x.message, /^lite-worker: mailbox /); } } return -1; };
+  assert.deepEqual([{ words: 1 }, { words: 1, type: "f64" }, { slotWords: 1 }, { slotWords: 1, type: "f64" }].map(top), [28, 27, 27, 26]);
+  assert.equal(build(28, { words: 1 }).byteLength, 384 + 2 ** 30 + 128);
+  const text = (f) => readFileSync(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, f), "utf8"); // URL is a mock in this file
+  const said = (f, re) => [...text(f).matchAll(re)].map((m) => Number(m[1]));
+  assert.deepEqual(said("README.md", /records the lane holds, a power of two up to 2\^(\d+)/g), [28]);
+  assert.deepEqual(said("llms.txt", /capacity \(power of two, 1 to 2\^(\d+)\)/g), [28]);
+  assert.deepEqual(said("Worker.d.ts", /a power of two in \[1, 2\^(\d+)\]/g), [28, 27]); // fixed lane, slab lane
+});

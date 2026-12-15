@@ -165,7 +165,7 @@ requestAnimationFrame(draw);
 
 **`{ bytes }` alignment.** A byte channel uses `Uint8Array` views, which need no alignment, so *any* positive byte length is legal -- including odd, non-multiple-of-4 lengths like `{ bytes: 7 }`. In shared mode the Int32 seqlock header is aligned at offset 0 and the slot views stay byte-addressable, so an odd byte length is legal there too. Stride (`f32`) layouts are `capacity * stride * 4` bytes by construction and are always 4-aligned.
 
-**Pool size.** `count` (default 2) is the number of buffers that ping-pong. Two is a double buffer (one drawn, one filled); three gives the producer a deeper pipeline before it starts dropping. Memory is exactly `count` buffers, forever.
+**Pool size.** `count` (default 2) is the number of buffers that ping-pong. Two is a double buffer (one drawn, one filled); three gives the producer a deeper pipeline before it starts dropping. Memory is exactly `count` buffers, forever. Both ends must pass the same `count` and the same `mode`: when they differ, the producer can settle on shared memory alone, and then `produce()` returns `true`, no frame arrives and there is no error.
 
 **API.** Producer: `produce(fill) -> boolean` (false = dropped), `free`, `published` (shared), `dispose()`. Consumer: `read() -> view | null`, `readInto(dst) -> boolean`, `hasNew`, `dropped`, `torn` (shared), `received`, `lastFrame`, `dispose()`. Both expose `stride`, `capacity`, `byteLength`, `count`, `kind`, `role`.
 
@@ -261,7 +261,7 @@ requestAnimationFrame(frame);
 
 | `layout` | | |
 |---|---|---|
-| `capacity` | required | records the lane holds, a power of two up to 2^29 |
+| `capacity` | required | records the lane holds, a power of two up to 2^28, within the size limit below |
 | `words` | required (slab lane: default 0) | elements per record |
 | `type` | `"i32"` | or `"f64"`. An i32 lane stores `ToInt32` of each value, unchecked |
 | `slotWords` | none | makes it a [slab lane](#records-of-different-sizes-the-slab-lane) |
@@ -299,7 +299,7 @@ The same constants are on `ctx.mailbox`. They are not on `handle.mailbox`.
 - `onRecord(view, offset)` -- the record is `view[offset]` to `view[offset + words - 1]`, valid only inside the call. Copy what you keep.
 - `drain() -> count` -- delivers every record that is here now. It never waits.
 - `watch() -> boolean` -- delivers records as they arrive, with no `drain()` calls of your own.
-- `unwatch()`, `watching` -- stop, and whether it is on. Records stay for `drain()` or the next `watch()`.
+- `unwatch()`, `watching` -- stop, and whether it is on. A delivery that is running finishes first: called inside `onRecord`, the records that were there when it began still arrive. Later ones stay for `drain()` or the next `watch()`.
 - `dispose()` -- ends this side; nothing more is delivered.
 
 Use `drain()` when you already have a loop: a render frame, a simulation step. Use `watch()` when you do not, and check what it returns:
@@ -314,7 +314,7 @@ if (!results.watch()) {
 
 - `watch()` returns `false` when there is no `Atomics.waitAsync` (on the message path too), with `wake: "manual"`, and on a lane that was disposed, terminated or has failed closed.
 - It never calls `onRecord` before it returns: the first delivery comes in a microtask.
-- It sleeps while the lane is empty: no timer, no frame loop. On shared memory a burst wakes it once, not once per record; on the fallback it runs about once per record. While records keep coming it gives the event loop a turn between passes.
+- It sleeps while the lane is empty: no timer, no frame loop. On shared memory it sleeps again as soon as the lane is empty: a burst that is all there when it wakes costs one wake, and one that a producer thread is still writing can cost several. On the fallback it runs about once per record. While records keep coming it gives the event loop a turn between passes.
 - It stays on when a producer is disposed, and serves the next one. `terminate()` ends it.
 - A sleeping consumer does not by itself keep a Node process alive.
 
@@ -373,7 +373,7 @@ Offsets and lengths are in elements of the lane's type. Each record owns one slo
 - **Both ends need the same layout.** When they differ, a `"shared"` lane is `REJECTED`, and an `"auto"` lane goes to the fallback. On either, a record of the wrong shape that was accepted as a message fails the consumer closed, and up to `capacity` accepted records are lost. Ends that differ only in `capacity` are not told apart on the fallback; a producer with the larger one can then overflow the consumer, which fails closed.
 - **Do not push from inside the source.** A getter or `Proxy` as `src` that pushes on the same lane during the copy can lose or mix records.
 - **The transport must deliver every message, once and in order**, and its `post()` must throw only when it did not send. A real `Worker` does; a transport of your own has to.
-- **Slab lanes**: two ends that differ only in `capacity` are refused as a size mismatch; a `BigInt` or `Symbol` length throws a `TypeError` with the lane unchanged; `words: -0` is taken as 0 and reported as `-0`; a fixed lane reports `slotWords` 0, which is not valid as input.
+- **Slab lanes**: two ends that differ only in `capacity` are refused (`REJECTED`) only when the producer's `mode` is `"shared"`, as on a fixed lane; a `BigInt` or `Symbol` length throws a `TypeError` with the lane unchanged; `words: -0` is taken as 0 and reported as `-0`; a fixed lane reports `slotWords` 0, which is not valid as input.
 - `lw:mb:*` typed message types are reserved -- don't send those yourself. The raw plane stays free.
 
 <details>
@@ -386,7 +386,7 @@ Offsets and lengths are in elements of the lane's type. Each record owns one slo
 | `watch()` | one `Atomics.waitAsync` result and promise per wait, not per record | one microtask and about one message per record |
 
 - "Nothing" is gated on every torture run: 4,000,000 calls each of `push()`, `pushSlab()` and `drain()`, on the main thread and on a worker, with 0 GC events between the two forced collections (tier M9, Node, records of 4 elements, after a warm-up). A control that drops one boxed number per call beside `push()` must fail it.
-- The number of waits is gated too: 50 bursts of 1,000 records take 51 `waitAsync` calls.
+- The number of waits is gated with both ends on one thread: 50 bursts of 1,000 records take 51 `waitAsync` calls. With the producer on a thread of its own the consumer can empty the lane in the middle of a burst and wait again. Reported, not gated: 386 to 697 calls for the same bursts on Node 22 and 3,978 to 4,418 on Node 24 and 26 (two runs each, Apple M4 Pro, 2026-12-15).
 - If garbage matters more than wake-up time, call `drain()` from your own loop.
 - The two positions, one written by each thread, sit 128 bytes apart, and `push()` reads the consumer's position only when its own copy of it shows no free slot.
 
@@ -445,11 +445,11 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt
 
 ## Testing
 
-**554 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**555 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 554 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
-npm run check         # node --check Worker.js + tsc --noEmit --strict Worker.d.ts
+npm test              # 555 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
+npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
 npm run torture       # 24-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)
 npm run import-audit  # importing Worker.js has no side effects (Node 24 / 26 / 27)
