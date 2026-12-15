@@ -19,6 +19,31 @@
 //       At K = 0, d4 cannot tell a wrong ring stride from the right one (position
 //       0 is element 0 for any stride); K = 1 catches it (reviewer mutant
 //       sharedRingStride).
+//       d3w is d3 under a watched consumer (L5W) on a real WorkerHandle: the
+//       worker dies between push()'s TAIL store and its notify. The consumer
+//       sleeps on at K (0, 1, 7, 7 wrapped) with ARMED 1 and the record in its
+//       slot; nothing reports the death. That is a known state, not a fault, and
+//       an engine that wakes by itself within the 64 turns after the exit trips
+//       "known state (watched, dead producer)" on purpose. Then drain() gives the
+//       record and keeps watching, or h.terminate() delivers it and ends the watch.
+//       Controls, 18: each of the 8 cases judged as d3 while it sleeps and as d2 at
+//       the end (16 times one condition, the count line of l5Why(): they test the
+//       judge). Two have a cause of their own, in the producer or the engine: d3n
+//       (the worker makes the notify and then dies: 2 != 1, so it is the missing
+//       notify that keeps the lane asleep, not the death); and SPLICE sealNeither
+//       (terminate() wakes nobody: 7 != 8). Pins with no control of
+//       their own: HEAD, TAIL, ARMED, watching, STATE, the waiter count, the 1,0
+//       of two drain() calls and the content of records 0 .. K - 1.
+//       What d3w cannot see: a pushSlab() notify (a fixed lane only), a race
+//       between the raw TAIL store and arm() (the consumer is at rest first), a
+//       thread killed by the host rather than by process.exit(), an engine that
+//       wakes by a timer later than those turns (a 20 ms poll passes), and whether
+//       terminate() delivers from the private header copy or from the live SAB
+//       (test/mailbox.test.js B3b A2' holds that).
+//       test/mailbox.test.js B5b A11 has the same death at K = 5 of 8, not wrapped,
+//       by counts only, with the same sealNeither control. New here: K = 0, 1,
+//       CAP - 1 and a wrapped lane, the content of every record, HEAD / TAIL /
+//       STATE, a rest counted in turns, and d3n.
 //       M5 covers both directions. Reverse (L5R): main's producer on a real
 //       WorkerHandle fills a ring of CAP 8, and the worker's consumer calls
 //       process.exit(0) inside onRecord of record j, before drain() stores HEAD:
@@ -85,6 +110,8 @@ const WORKER_JS = fileURLToPath(import.meta.resolve("../../Worker.js"));
 const LIVE = { defineWorker, mailbox };
 // SPLICE anchor, exactly once in Worker.js: terminate() retires the lanes.
 const A_RETIRE = "if (this.__lwMb !== undefined) retireLanes(this.__lwMb);";
+// The same for seal(): terminate() wakes the sleeping waiter and queues the last pass.
+const A_SEAL = "    if (disposed || sealed) return;\n    settle();\n    poke();\n";
 
 const log = (s) => process.stderr.write(s + "\n");
 const SEED = process.env.TORTURE_SEED ? (parseInt(process.env.TORTURE_SEED, 10) | 0) : 0x1a2b3c4d;
@@ -269,6 +296,148 @@ async function l5Case(variant, K, start) {
 }
 
 // ---------------------------------------------------------------------------
+// M5 watched -- L5W: the producer thread dies between its TAIL store and its
+// notify, and main's consumer sleeps in watch().
+// ---------------------------------------------------------------------------
+// The waits count turns of this thread's event loop, not ms: the wake they wait for
+// is a task of this thread. The line m5Watched() prints the last turn on which a record
+// or ARMED had changed; a late wake that finds nothing changes neither and is not in it.
+const L5W_TURNS = 64;
+const L5W_ENDS = ["drain()", "terminate()"];
+const L5W_CASES = [...L5.KS.map((K) => ({ K, start: 0 })), { K: L5.WRAP_K, start: L5.WRAP_START }];
+
+/** "" when the lane sleeps on the raw record: K delivered and nothing has moved. Positions are relative to the start. */
+function l5wAsleepWhy(x) {
+  const why = x.judge("d2"), { K, s } = x;
+  if (why !== "") return why;
+  if (s.head !== K) return "HEAD start + " + s.head + " != start + " + K;
+  if (s.tail !== K + 1) return "TAIL start + " + s.tail + " != start + " + (K + 1);
+  if (s.armed !== 1) return "ARMED " + s.armed + " != 1";
+  return s.watching ? "" : "the watch ended by itself";
+}
+
+/** "" when `end` delivered the raw record and left the lane as it must: drain() a watched one, terminate() a retired one. */
+function l5wEndWhy(x) {
+  const why = x.judge("d3"), { e } = x, drain = x.end === "drain()";
+  if (why !== "") return why;
+  if (drain && e.n !== "1,0") return "drain() twice gave " + e.n + ", not 1,0";
+  if (e.watching !== drain) return "watching " + e.watching + " after " + x.end;
+  if (e.state !== (drain ? 0 : 1)) return "STATE " + e.state + " after " + x.end;
+  return e.waiters === (drain ? 1 : 0) ? "" : e.waiters + " waiters after " + x.end;
+}
+
+/**
+ * One handle, one thread, one death under a watched consumer. `asleep` judges the
+ * lane before `end` and `after` judges it behind it; returns the trace.
+ */
+async function l5wCase(lib, { variant, K, start, end }, asleep, after) {
+  const { ID, CAP, W, TYPE } = L5;
+  const tag = "M5 " + variant + " K=" + K + (start ? " wrapped" : "") + " " + end;
+  const must = (what, got, want) => { if (got !== want) throw fail(tag + ": " + what + " " + got + " != " + want); };
+  const got = [], x = { K, end, judge: null, s: null, e: null, last: 0 };
+  await withHandle(tag, lib, async (run) => {
+    const { h } = run, w = run.spawn({ mode: "inject", lane: "L5", variant, k: K }), { ctl } = w;
+    const lane = lib.mailbox(h, { capacity: CAP, words: W, type: TYPE },
+      { role: "consumer", mode: "shared", id: ID, onRecord: (v, off) => { got.push(v.slice(off, off + W)); } });
+    run.lanes.push(lane);
+    await run.until(() => lane.attached && Atomics.load(ctl, CTL.W_STAGE) >= 1, tag + " attach");
+    const sab = w.sent("main", "lw:mb:sab", ID)[0].d.sab, hd = L.hdr(sab);
+    const go = (v) => { Atomics.store(ctl, CTL.M_STAGE, v); Atomics.notify(ctl, CTL.M_STAGE); };
+    // n turns; x.last keeps the number of the last one on which a record or ARMED had changed.
+    const turns = async (n) => {
+      for (let i = 1, seen = got.length, armed = Atomics.load(hd, L.ARMED); i <= n; i++) {
+        await turn();
+        const a = Atomics.load(hd, L.ARMED);
+        if (got.length !== seen || a !== armed) { seen = got.length; armed = a; x.last = Math.max(x.last, i); }
+      }
+    };
+    if (start !== 0) L.setPositions(hd, start);   // both sides idle: the worker waits on M_STAGE
+    must("watch()", lane.watch(), true);
+    await run.until(() => Atomics.load(hd, L.ARMED) === 1, tag + " arm");
+    go(1);
+    await run.until(() => Atomics.load(ctl, CTL.W_STAGE) >= 2, tag + " pushes");
+    // At rest BEFORE the raw record: the wake of push K may still be queued here, and
+    // its pass would read TAIL late and deliver the raw record with no notify at all.
+    await turns(L5W_TURNS);
+    must("delivered at rest", got.length, K);
+    must("ARMED at rest", Atomics.load(hd, L.ARMED), 1);
+    w.expectExit = true;
+    go(2);
+    await run.until(() => w.exitCode !== null, tag + " exit");
+    await turns(L5W_TURNS);
+
+    must("exit code", w.exitCode, 0);
+    must("W_STAGE", Atomics.load(ctl, CTL.W_STAGE), W_DONE);
+    must("accepted", Atomics.load(ctl, CTL.ACCEPTED), K);
+    must("FULL", Atomics.load(ctl, CTL.FULL), 0);
+    const tail = Atomics.load(hd, L.TAIL), at = L.elemOf((start + K) | 0, CAP, W);
+    if (start !== 0 && !(tail < 0)) throw fail(tag + ": TAIL " + tail + " never went negative (the wrap was not crossed)");
+    must("raw words in the slot", new Int32Array(sab, L.PAYLOAD, CAP * W).slice(at, at + W).join(), RAW.join());
+    const gen = makeGen(SEED ^ SALT.L5_KEY, W, TYPE);
+    const exp = Array.from({ length: K + 1 }, () => { const r = new Float64Array(W); gen.fill(r); return r; });
+    x.judge = (v) => l5Why(v, K, got, exp, RAW);
+    x.s = { n: got.length, head: (Atomics.load(hd, L.HEAD) - start) | 0, tail: (tail - start) | 0,
+      armed: Atomics.load(hd, L.ARMED), watching: lane.watching };
+    asleep(tag, x);
+
+    const n = end === "drain()" ? lane.drain() + "," + lane.drain() : "";
+    if (end === "terminate()") h.terminate();
+    await turns(2);
+    x.e = { n, got: got.length, watching: lane.watching, state: Atomics.load(hd, L.STATE), waiters: 0 };
+    x.e.waiters = Atomics.notify(hd, L.TAIL, Infinity);   // last: the count wakes whoever it counts
+    after(tag, x);
+  });
+  return x;
+}
+
+/** The watched cases, each ended both ways, then d3n and sealNeither. */
+async function m5Watched() {
+  const xs = [];
+  let failed = 0;
+  const control = (tag, what, got, want) => {
+    const bad = controlWhy(got, want);
+    if (bad !== "") throw fail(tag + " control (" + what + "): " + bad);
+    failed++;
+  };
+  const known = (tag, x) => {
+    const why = l5wAsleepWhy(x);
+    if (why !== "") throw fail(tag + ": known state (watched, dead producer) moved: " + why);
+    control(tag, "judged as d3", x.judge("d3"), "delivered " + x.K + " != " + (x.K + 1));
+  };
+  const ended = (tag, x) => {
+    const why = l5wEndWhy(x);
+    if (why !== "") throw fail(tag + ": " + why);
+    control(tag, "judged as d2", x.judge("d2"), "delivered " + (x.K + 1) + " != " + x.K);
+  };
+  for (const end of L5W_ENDS) {
+    for (const c of L5W_CASES) xs.push(await l5wCase(LIVE, { ...c, variant: "d3w", end }, known, ended));
+  }
+  // The worker makes the notify: the same death, and the record arrives by itself.
+  xs.push(await l5wCase(LIVE, { variant: "d3n", K: 1, start: 0, end: "drain()" }, (tag, x) => {
+    const got = l5wAsleepWhy(x), clean = x.judge("d3");
+    log("    M5 watched control d3n: " + got);
+    control(tag, "d3n", got, "delivered 2 != 1");
+    if (clean !== "") throw fail(tag + ": the trace judged as d3: " + clean);
+  }, () => {}));
+  // seal() without settle() and poke(): terminate() leaves the record behind and the waiter asleep.
+  const lib = await spliced(A_SEAL, A_SEAL.slice(0, A_SEAL.indexOf("\n") + 1));
+  xs.push(await l5wCase(lib, { variant: "d3w", K: L5.WRAP_K, start: L5.WRAP_START, end: "terminate()" }, (tag, x) => {
+    const why = l5wAsleepWhy(x);
+    if (why !== "") throw fail(tag + " sealNeither: " + why + ", must sleep as the live engine does");
+  }, (tag, x) => {
+    const got = l5wEndWhy(x);
+    log("    M5 watched control sealNeither: " + got + ", waiters " + x.e.waiters);
+    control(tag, "sealNeither", got, "delivered 7 != 8");
+    if (x.e.waiters !== 1) throw fail(tag + " sealNeither: " + x.e.waiters + " waiters != 1");
+  }));
+  const col = (end, f) => xs.slice(0, 8).filter((x) => x.end === end).map(f).join("/");
+  log("    M5 d3w: K=" + L5.KS.join("/") + "/" + L5.WRAP_K + "(wrapped) " + L5W_ENDS.map((end) => "asleep=" + col(end, (x) => x.s.n) +
+    " after " + end + "=" + col(end, (x) => x.e.got)).join(" ") + " controls failed=" + failed + "/18 last change on turn " +
+    Math.max(...xs.map((x) => x.last)) + " of " + L5W_TURNS);
+  if (failed !== 18) throw fail("M5 d3w: " + failed + " controls failed, not 18");
+}
+
+// ---------------------------------------------------------------------------
 // M5 reverse -- L5R: the consumer thread dies inside a record.
 // ---------------------------------------------------------------------------
 const L5R_CASES = [
@@ -404,6 +573,7 @@ export async function m5Tier() {
       (variant === "d4" ? " slab lane ids left=" + r.map((x) => x[2]).join("/") : ""));
     if (failed !== want) throw fail("M5 " + variant + ": " + failed + " controls failed, not " + want);
   }
+  await m5Watched();
   await m5Reverse();
 }
 

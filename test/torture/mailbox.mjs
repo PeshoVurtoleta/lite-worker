@@ -63,6 +63,8 @@ export const oracleOk = (accepted, delivered, mismatches) => accepted === delive
 export const fullAcctOk = (accepted, full, attempted, delivered) => accepted + full === attempted && accepted === delivered;
 /** Q7 coverage floor: every op kind >= 1000 per run, every outcome >= 1. */
 export const floorOk = (ops, outcomes) => ops.every((n) => n >= 1000) && outcomes.every((n) => n >= 1);
+/** No stranded waiter (L10): `stranded` is what a raw notify at TAIL woke in the turn of the last push, summed over the bursts. */
+export const wakeOk = (stranded) => stranded === 0;
 
 function fail(msg, op) {
   const e = new Error(msg);

@@ -9,7 +9,8 @@
 //   mode "run"     L1, L3, L3S (the slab wrap); L2 (one of four workers); L7 (one of three threads in turn on one WorkerHandle);
 //                  L8 (the fallback, l8Side on both threads); L8R (the consumers of the refused-offer cases)
 //   mode "inject"  L5 (K pushes, a raw half-done write, then process.exit; variant d4: the same on the
-//                  slab lane L5S, by pushSlab); L5R (a consumer on main's
+//                  slab lane L5S, by pushSlab; variants d3w / d3n: the raw record goes in once main's
+//                  watched consumer is at rest, without / with the notify); L5R (a consumer on main's
 //                  producer of a real WorkerHandle that calls process.exit inside onRecord of record j)
 //
 // Lockstep: `ctl` is a test-side Int32Array(CTL_WORDS) on its own SAB. The
@@ -33,10 +34,12 @@ export const CTL_WORDS = 16;
 export const CTL = Object.freeze({
   W_STAGE: 0,     // worker progress: 1 ready, 2 prologue done (L1) / 1 + round (L3), DONE at the end;
                   // L2: 1 attached, 2 its ring is full, 3 its producer is at N; L7: 1 attached, 2 REST published;
-                  // L5R: 1 the offer is answered, DONE after a drain() that returned (variant "after")
+                  // L5R: 1 the offer is answered, DONE after a drain() that returned (variant "after");
+                  // L5 d3w / d3n: 1 attached, 2 the K pushes are made
   M_STAGE: 1,     // main progress: 1 prologue done (L1) / positions set (L3), then 1 + round (L3);
                   // L2: 1 all 8 rings are full, 2 main's producer for this worker is at N;
-                  // L7: 1 N records drained, 2 (end "bye") dispose both ends and leave; L5R: 1 the ring is full
+                  // L7: 1 N records drained, 2 (end "bye") dispose both ends and leave; L5R: 1 the ring is full;
+                  // L5 d3w / d3n: 1 the watch is armed, 2 the consumer is at rest
   PRO_OK: 2,      // producer prologue OK count
   PRO_FULL: 4,    // producer prologue FULL count
   FULL: 6,        // producer FULL total (prologue included)
@@ -669,10 +672,17 @@ async function runL3S(ctl, seed) {
   signal(ctl, CTL.W_STAGE, W_DONE);
 }
 
-/** L5: K real pushes, then one record written past push(), then a real exit. d4 is the slab lane: runL5S. */
+/**
+ * L5: K real pushes, then one record written past push(), then a real exit. d4 is
+ * the slab lane: runL5S. d3w and d3n are d3 under a watched consumer: the raw
+ * record waits until main says that consumer is at rest (M_STAGE 2). d3w dies
+ * between push()'s TAIL store and its notify; d3n (a control) makes the ARMED
+ * load and the notify too.
+ */
 async function runL5(ctl, seed, variant, k) {
   if (variant === "d4") return runL5S(ctl, seed, k);
-  if (variant !== "d1" && variant !== "d2" && variant !== "d3") throw new Error("mb-entry L5: unknown variant '" + variant + "' (known: d1, d2, d3, d4)");
+  const watched = variant === "d3w" || variant === "d3n";
+  if (variant !== "d1" && variant !== "d2" && variant !== "d3" && !watched) throw new Error("mb-entry L5: unknown variant '" + variant + "' (known: d1, d2, d3, d4, d3w, d3n)");
   const { ID, CAP, W, TYPE } = L5;
   const t = nodeThreadTransport(parentPort), post = t.post;
   let sab = null;
@@ -687,12 +697,17 @@ async function runL5(ctl, seed, variant, k) {
   }
   Atomics.store(ctl, CTL.ACCEPTED, P.accepted);
   Atomics.store(ctl, CTL.FULL, P.full);
+  if (watched) {
+    signal(ctl, CTL.W_STAGE, 2);
+    waitWord(ctl, CTL.M_STAGE, 2, "L5 rest");
+  }
   // push() up to the point of death: d1 half the words, d2 all of them, d3 the
   // TAIL store too.
   const h = L.hdr(sab), pos = Atomics.load(h, L.TAIL), e = L.elemOf(pos, CAP, W);
   const pv = new Int32Array(sab, L.PAYLOAD, CAP * W);
   for (let i = 0; i < (variant === "d1" ? W / 2 : W); i++) pv[e + i] = rawWord(i);
-  if (variant === "d3") Atomics.store(h, L.TAIL, (pos + 1) | 0);
+  if (variant === "d3" || watched) Atomics.store(h, L.TAIL, (pos + 1) | 0);
+  if (variant === "d3n" && Atomics.load(h, L.ARMED) !== 0) Atomics.notify(h, L.TAIL, 1);
   signal(ctl, CTL.W_STAGE, W_DONE);
   process.exit(0);
 }
