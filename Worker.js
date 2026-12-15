@@ -1157,7 +1157,7 @@ function makeMailbox(transport, layout, options) {
     hop = true;
     try {
       var ch = new MessageChannel();
-      ch.port1.onmessage = function () { ch.port1.close(); turn(); };
+      ch.port1.onmessage = function () { try { ch.port1.close(); } catch (e) { /* the turn must run */ } turn(); };
       ch.port2.postMessage(0);
       return;
     } catch (e) { try { ch.port1.close(); } catch (e2) { /* no channel, or close() threw */ } }

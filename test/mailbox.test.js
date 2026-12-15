@@ -4894,6 +4894,8 @@ const B5B_MUT = {
   dropped: [["function turn() { hop = false; poke(); }", "function turn() { hop = false; }"]],
   noCancel: [["function turn() { hop = false; poke(); }", "function turn() { hop = false; P0.then(pass); }"]],
   noHop: [["    if (hop) return;\n", ""]],
+  // 4ff6aa47's handler: a close() that throws skips turn(), so hop stays true.
+  deferBareTurn: [["function () { try { ch.port1.close(); } catch (e) { /* the turn must run */ } turn(); };", "function () { ch.port1.close(); turn(); };"]],
   deferNoClose: [["} catch (e) { try { ch.port1.close(); } catch (e2) { /* no channel, or close() threw */ } }", "} catch (e) {}"]],
   dropReturn: [["try { setTimeout(turn, 0); return; } catch (e) {}", "try { setTimeout(turn, 0); } catch (e) {}"]],
   deferBareClose: [["} catch (e) { try { ch.port1.close(); } catch (e2) { /* no channel, or close() threw */ } }", "} catch (e) { ch.port1.close(); }"]],
@@ -5239,18 +5241,19 @@ const B5B_DEFER_LEG = `
   const b5bWake = ${b5bWake.toString()};
   const legOf = async (how) => {
     const RMC = globalThis.MessageChannel, RST = globalThis.setTimeout, real = []; let made = 0, closed = 0, timers = 0, got = 0, early = -1, p = null;
+    const last = how === "turn" ? 4 : 2;
     globalThis.MessageChannel = class extends RMC {
       constructor() {
         if (how === "ctor") throw new Error("no channel");
         super(); made++;
         const close = this.port1.close.bind(this.port1); real.push(close);
-        this.port1.close = () => { closed++; if (how === "close") { close(); throw new Error("close"); } close(); };
-        this.port2.postMessage = () => { throw new Error("post"); };
+        this.port1.close = () => { closed++; close(); if (how === "close" || how === "turn") throw new Error("close"); };
+        if (how !== "turn") this.port2.postMessage = () => { throw new Error("post"); };
       }
     };
     globalThis.setTimeout = function (f, ms) { timers++; return RST(() => { early = got; f(); }, ms); };
     const unwake = b5bWake(true), w = b5bWire("sync"), L = { capacity: 8, words: 1 };
-    const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { if (++got === 1) p.push([2], 0); } });
+    const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { if (++got < last) p.push([got + 1], 0); } });
     p = mb(w.a, L, { role: "producer", mode: "shared" });
     c.watch(); await b5bTick(); p.push([1], 0);
     for (let k = 0; k < 5; k++) await new Promise((r) => RST(r, 2));
@@ -5279,6 +5282,19 @@ test("B5b A5 control: dropReturn (turn() runs at once beside the timer) -> recor
     ctor: { got: 2, early: 2, made: 0, closed: 0, timers: 1, ports: 0 }, close: { got: 2, early: 2, made: 1, closed: 1, timers: 1, ports: 0 },
     post: { got: 2, early: 2, made: 1, closed: 1, timers: 1, ports: 0 }, rej: 0,
   });
+});
+// LEDGER F18: the channel works and port1.close() throws in its handler, after it closed the real port ("turn"). onRecord
+// pushes the next of 4 records, so each of records 2 to 4 needs a deferred pass: all 4 arrive through 3 channels, every
+// port closed, no timer, nothing uncaught. deferBareTurn (4ff6aa47's handler) skips the first turn(): record 2 never
+// arrives, 1 uncaught error.
+const B5B_DEFER_TURN = B5B_DEFER_LEG + `
+  let uncaught = 0; process.on("uncaughtException", () => { uncaught++; });
+  return { ...await legOf("turn"), uncaught };`;
+test("B5b A5: port1.close() throws in defer()'s handler: 4 of 4 records, every port1 closed, 0 uncaught errors (child)", B5B_T, () => {
+  assert.deepEqual(b5bChild(SRC, B5B_DEFER_TURN), { got: 4, early: -1, made: 3, closed: 3, timers: 0, ports: 0, uncaught: 0, rej: 0 });
+});
+test("B5b A5 control: deferBareTurn (4ff6aa47's handler) -> record 2 not delivered, 1 uncaught error (child)", B5B_T, () => {
+  assert.deepEqual(b5bChild(b5bText("deferBareTurn"), B5B_DEFER_TURN), { got: 1, early: -1, made: 1, closed: 1, timers: 0, ports: 0, uncaught: 1, rej: 0 });
 });
 // The same "post" leg in a child that does not call process.exit(): it ends by itself only if nothing holds it. The
 // deadline runs from its printed line, so a slow start on a loaded host is not read as a hang. Returns the line, and
