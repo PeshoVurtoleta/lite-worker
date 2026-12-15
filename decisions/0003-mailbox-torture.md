@@ -155,7 +155,8 @@ Changed 2026-12-14: L9's row said "one reading"; a shrunk window is now read
 again (T-04).
 Changed 2026-12-15 (c5aa2c2, 03bbb99): L5 gained d4 and the reverse direction, L9 the
 slab windows; the files of L6 and L7 were planned as mailbox.mjs. (033870d): L10's row
-said "mailbox.mjs" and "arms".
+said "mailbox.mjs" and "arms". (Wave 6 lane T): L9 and the GC lane each run in a child
+process of torture.mjs (T-04).
 
 - **L1 uncontended.** 1 worker, 4 lanes (worker -> main and main -> worker,
   each i32 and f64), 1e5 records per lane. The f64 values include -0, +-Inf,
@@ -207,7 +208,8 @@ said "mailbox.mjs" and "arms".
   slot inside onRecord while the worker's one push must be FULL. C: the worker fills, main seals as
   terminate() does, 4 attempts must be RETIRED, the sealed lane drains 32. Cannot see: a stale copy of
   the same record (one value per record), word order, f64 / other shapes, the wrap, the fallback; phase A
-  shows a fault only as far as scheduling exposes it. Deterministic: stamp equality and the
+  shows a fault only as far as scheduling exposes it. A worker that throws fails M6 with its own error,
+  not a 30 s timeout (controls: thrown in A, thrown in B). Deterministic: stamp equality and the
   rest popcount hold for every interleaving of a correct build.
 - **L7 respawn.** 3 generations of 1 worker each. After retire, the test
   writes into the tapped old SAB through `mb-layout` and stores TAIL: 0
@@ -224,8 +226,11 @@ said "mailbox.mjs" and "arms".
   messages only the handle's `w.onmessage = null` keeps generations apart: control C-late splices it out.
   Retention: tracker.size() 0 and collected === tracked (lite-leak's onLeak fires once per collected
   object that was never untracked, so "0 leaks" is the wrong rule). It sees main's consumers (onRecord
-  and SAB) and the lw:mb listeners only: retire() drops the producer's SAB, so a retired producer that
-  stays held is not seen (engine mutant "retireLanes keeps every retired producer" passes M7).
+  and SAB), main's producers and the lw:mb listeners. retire() drops the producer's SAB, so since
+  2026-12-15 the offer it keeps is tracked too, and engine mutant "retireLanes keeps every retired
+  producer" fails M7 (LEDGER D17). Controls: both lanes kept, retireLanes, sealNoOff. A late error event
+  must reach no handler after an end, and destroy(), not terminate(), removes the handle's own on() and
+  onRaw() handlers; controls: terminate() keeps onerror, destroy() keeps on(), destroy() keeps onRaw().
 - **L8 transfer fallback.** Transfer mode forced, and auto mode without COI.
   FULL at CAP + 1 until the drain ack returns credit. Carries C8, the
   rejected-SAB cases (T-07), and the pre-verdict rule: pushes before the ack
@@ -341,7 +346,8 @@ M-09), so an unpublished partial write is invisible for every interleaving.
 ## T-04 -- L9 in-worker probe (each isolate)
 
 - The worker is spawned with no `execArgv` override, so it inherits
-  `--expose-gc`.
+  `--expose-gc` and, since 2026-12-15, the three no-JIT flags of its process
+  (below).
 - Probe op: one push (spinning on FULL) or one drain, while the peer keeps
   the lane moving.
 - Superseded 2026-12-13 (ruled by the maintainer): `measureOps{ ops: 10000,
@@ -376,13 +382,30 @@ M-09), so an unpublished partial write is invisible for every interleaving.
     T6, T9 and M9 beside 24 busy processes green, 1 retry. The old gates the same
     day: 2 of 5 red (M9). Source: `.handoff/lanes-w3e/G/evidence/2/`, B1 to B3,
     C1, C2 and D.
-  - What it cannot see: a shrink that leaves the reading at 0 or more. The
+  - (Until 2026-12-15, see the next point.) What it cannot see: a shrink that
+    leaves the reading at 0 or more. The
     largest shrink seen on 1.16.0 was 2.95 B/op (2026-12-13,
     `.handoff/lanes-w3d/E/prof/logs/s3/series-t6.jsonl`), so a steady leak
     under about 11 B/op can read under the limit. T9 keeps 12 B/op on T6's
     window and must fail.
+- (2026-12-15) Every `retention()` reading (L9, M9's box reading, T6, its copy
+  in T3, T9's three controls) is taken in one child process, `torture.mjs
+  retention`, with `--no-opt --no-maglev --no-sparkplug`; `retention()`
+  refuses to read without them. Why: the shrink comes with the JIT. V8 drops
+  its own compiled code inside the window (seen on Node 24 and 26; on Node 22
+  mostly old space fell). With the JIT 74 of 2,054 clean readings had no
+  number, without it 0 of 1,175 on each of Node 22 / 24 / 26.8.2 (Linux arm64
+  VM, 3 cores; LEDGER D11). The read-again rule stays as it is. Clean readings
+  are at most 0.01 B/op, so the 2.95 and 11 B/op above are history. The child
+  reports 7 gates by name; each tier throws its own gate's reason, and a
+  missing, short or late report, or a gate no tier asked for, is a FAIL. It
+  cannot see what optimized code keeps.
 - GC lane (F-07): GC events between two forced GCs, 4,000,000 ops, 7 branches
   (9 since B5a), main + worker 1; clean 0, the box and object controls >= 3 minor GCs each.
+  (2026-12-15) In a child process of its own, `torture.mjs gc`, JIT on, `--max-semi-space-size=1`: the
+  number of scavenges is the bytes allocated over the size of new space, and earlier tiers can grow that
+  until a window of boxes fits in it (LEDGER D21). The box control must also read >= 41: 1 MB reads 61 or
+  62, 2 MB reads 30. Under 1 MB per window, about 0.26 B/op, reads 0.
 - Reports over a dedicated MessageChannel port: `{ isolate, window, ran, gcFn,
   ops, moved, bytesPerOp, verdict, err }`. (2026-12-13: the old shape was
   `{ isolate, ran, gcFn, ops, bytesPerOp, verdict, gc }`; `gc` is dropped.

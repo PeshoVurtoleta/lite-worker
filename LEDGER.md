@@ -26,6 +26,8 @@ on 2026-12-15. "B5b B2" is lane O's engine unit: comments and one fix in defer()
 C17, C18, D19, D20, the closing of C3 (2), the updates of C16, D11, D12 and E12 come from wave 6 (2026-12-15): 033870d (B6b,
 lane P: tier M10, L5 d3 under a watched consumer, C10-r), ea1b8cd (the ci fix), bd2134c (the size budget) and the
 hosted nightly and ci on ac52340; folded in by lane S. M5 (MPMC) is a design, not code.
+D21, the closing of D17 and the 2026-12-15 updates of C18, D10, D11, D15 and D18 come from wave 6 lane T (the torture
+gates).
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -879,7 +881,8 @@ retry exactly 1001 times, one waitAsync task each, and the test read the count a
 attempts where 1001 are wanted, on Linux and macOS, and no other npm test failure. Throttled on one M4 Pro the old text
 failed both controls in 3 of 3 runs.
 **Beside it, not this fault.** One job of 49448946576 (macOS, Node 22) was also red in torture: M9 "L9 slab push/drain",
-isolate 2, no number in 3 readings. That is the n=3 red D11 warns of; not explained, open.
+isolate 2, no number in 3 readings. That is the n=3 red D11 warns of; cause found the same day,
+see D11; the change has not run on hosted yet.
 **Verdict.** FIXED in ea1b8cd: the leg a control reads waits until the count passes 1000 (30 s at most), then 20 ms more.
 Throttled, 10 of 10 runs pass; with one attempt too many planted all three controls fail in 10 of 10 ("1002 !== 1001");
 with the real engine in place of the mutant they fail too. The window is for the attempt too many only. On the first
@@ -1041,8 +1044,11 @@ load.
 **Evidence.** `pmset -g log`, 2026-12-13: maintenance sleeps from 07:47 to 08:34, one of 688 s. Awake,
 60 of 60 passed.
 **Verdict.** Long batches run under `caffeinate -i`; read that log before blaming load.
+**By reading, 2026-12-15:** a run that is suspended for 30 s (SIGSTOP, a debugger) reads the same way in until() and
+blockOn(), which compare wall-clock times. Left as it is. That log does not show it: ask whether the run was
+stopped.
 **Source.** `.handoff/lanes-w3b/C/evidence/m9-fix1-clean-host-slept.log`, `m9-fix1-clean.log`.
-**Reopen only if:** a 30 s fail shows up with no sleep in that log.
+**Reopen only if:** a 30 s fail shows up with no sleep in that log, and the run was not suspended.
 
 ### D11. A version range on a dev tool changes the gate
 
@@ -1070,8 +1076,19 @@ repeats" above speak of the M4 Pro only; on hosted macOS Node 22 a row reached n
 n=3 there: this risk first, then the engine.
 **Hosted, 2026-12-15** (ci 49448946576 on ac52340): it happened, macOS Node 22, M9 "L9 slab push/drain", isolate 2, n=3;
 see C18.
-**Source.** `.handoff/lanes-w3c/CI/versions.sh`, `versions.out`; `.handoff/lanes-w3e/G/evidence/2/`, `evidence/rvw2/`;
-hosted: `.handoff/research/ci-2026-12-14/ci-readings.txt`, `.handoff/lanes-w5/N/evidence/ci-49230746533.log`.
+**Cause found, 2026-12-15 (wave 6 lane T).** The shrink comes with the JIT, not from the op. On Node 24 and 26 it is mostly
+V8's own compiled code: code or trusted space fell in 42 of the 50 readings below. On Node 22 it fell in 3 of 24; in the
+other 21 old space fell. Readings with no number, clean readings only, Linux arm64 VM, 3 cores, Node 22 / 24 / 26.8.2: 24 of
+684, 27 of 687 and 23 of 683 with the JIT (30 runs each), 0 of 1,175 each without it (47 runs each; their 611 control
+readings had none either). Hosted, 5 ci runs with the JIT, controls included: 14 of 186 on macOS Node 22, 0 to 8 of 175 to
+183 in each of the other 7 jobs. So every retention() reading is now taken in a child process with --no-opt --no-maglev
+--no-sparkplug, and retention() refuses to read without them. The rule above stays. 0 of 1,175 supports a rate under about
+0.3 % per version, not "never". With no shrink, clean readings are at most 0.01 B/op (VM and M4 Pro), so "What it cannot
+see" and "A false red" above are history; what optimized code keeps is not seen now. Not yet run on hosted: an n > 1 there
+is a new finding.
+**Source.** `.handoff/lanes-w6/T/RESULT-why.md`, `.handoff/lanes-w6/T/evidence/`; `.handoff/lanes-w3c/CI/versions.sh`,
+`versions.out`; `.handoff/lanes-w3e/G/evidence/2/`, `evidence/rvw2/`; hosted:
+`.handoff/research/ci-2026-12-14/ci-readings.txt`, `.handoff/lanes-w5/N/evidence/ci-49230746533.log`.
 **Reopen only if:** a lockfile is committed, or the rule needs a fourth reading.
 
 ### D12. A control the engine stops in time reads as a broken run
@@ -1110,7 +1127,8 @@ last cycle's consumer alive on Node v26.8.2: lane J reports the pinned control r
 that reading was kept; the number is lane J's report (`.handoff/lanes-w4/J/DRAFTS.md`). The cure is the one above: no
 cycle returns anything, the pin is kept inside the cycle. After it the pinned control reads size=2 of 192 tracked in 10
 of 10 runs (`.handoff/lanes-w4/J/evidence/m7-alone-10.log`, 8 runs host QUIET, 2 PRELIMINARY, Node v26.8.2). So the title's "on Node 22" is
-too narrow (renamed in wave 5): treat any awaited loop variable as possibly alive.
+too narrow (renamed in wave 5): treat any awaited loop variable as possibly alive. Since wave 6 the pinned control keeps
+both lanes and reads 3 of 256.
 **Reopen only if:** the payload has its own function and one still stays alive.
 
 ### D14. A WeakRef probe that keeps its own target alive
@@ -1152,8 +1170,13 @@ or run count (no provenance in the source).
 **Verdict.** Named as a limit in M7's header ("What M7 cannot see"). By reading, the same holds for unit B3b A4 (it
 tracks SABs and onRecord functions). A producer control needs an object the producer keeps after retire: the offer it
 posts (`meta`) is one candidate, untested. Laws 4 and 5; D15.
-**Source.** `.handoff/lanes-w4/J/rvw1/REVIEW.md` blocker 1; `.handoff/lanes-w4/J/NEXT-J.md` Leftovers.
-**Reopen only if:** a retention gate gains a producer control that a held retired producer fails.
+**Reopened and closed, 2026-12-15 (wave 6 lane T).** M7 now tracks the offer too, the object a producer keeps after
+retire(). An engine whose retireLanes() keeps every retired producer fails M7 with 4096 of 16384 objects still held (M2W
+offer 0, ...), and a control does the same in 64 cycles (64 of 256); one run, M4 Pro, Node v26.8.2. B3b A4 still has
+this limit.
+**Source.** `.handoff/lanes-w6/T/evidence/3-small/a3-live-retireLanes.txt`; `.handoff/lanes-w4/J/rvw1/REVIEW.md` blocker
+1; `.handoff/lanes-w4/J/NEXT-J.md` Leftovers.
+**Reopen only if:** retire() also drops the offer, or the offer is no longer one object per lane.
 
 ### D18. lite-leak counts a collected, never-untracked object as a leak
 
@@ -1162,7 +1185,8 @@ leaks" fails on a clean run. Lane J reports the first M7 run read leaks=12288 wi
 By reading, lite-leak 1.8.1 `Leak.js` onCollect calls onLeak for every collected record it still holds.
 **Evidence.** Under the rule below M7's retention read tracked=12288 size=0 collected=12288 findings=0 warnings=0 in 10
 of 10 runs (`.handoff/lanes-w4/J/evidence/m7-alone-10.log`, 2026-12-15, M4 Pro, Node v26.8.2, 8 runs host QUIET, 2 PRELIMINARY).
-**Verdict.** The rule is size 0 and collected (the onLeak count) === tracked, plus 0 findings and 0 warnings.
+**Verdict.** The rule is size 0 and collected (the onLeak count) === tracked, plus 0 findings and 0 warnings. Since wave 6
+M7 tracks 4 objects per cycle, 16384.
 **Source.** `test/torture/mailbox-respawn.mjs`; `.handoff/lanes-w4/J/evidence/m7-alone-10.log`, `.handoff/lanes-w4/J/DRAFTS.md`.
 **Reopen only if:** lite-leak changes what onLeak reports.
 
@@ -1187,6 +1211,20 @@ thread (host PRELIMINARY), 5 of 5 red ("delivered 8 != 7") with main kept busy. 
 1 turn in 25,000 of 25,000 rounds per row, 5 rows (one run, host QUIET); the tests allow 64.
 **Source.** `.handoff/lanes-w6/P/logs/A2/m5-mutants.log`, `m5-mutants2.log`; `.handoff/lanes-w6/P/logs/A1/t0-turns.log`.
 **Reopen only if:** a host needs more than 16 turns (the probe's stop gate; the tests' 64 leave room above it).
+
+### D21. A GC count is the bytes allocated over the size of new space
+
+**Trap.** M9's GC lane counts scavenges in a window of 4,000,000 ops. One box per op is 64 MB, and new space can be that
+large: then the window has no scavenge, the control goes blind, and "0 events" on a clean row proves nothing.
+**Evidence.** 2026-12-15, wave 6 lane T, Linux arm64 VM, 3 cores, Node 24.23.0, 12 full runs per arm in turn. Earlier
+tiers grow new space past 50 MB in every run (--trace-gc). With L9 moved to a child (D11) it was still 51 to 64 MB at
+the lane in 3 of 12 runs: the box control read 0 on main and the tier went red. HEAD d54c70f: 0 of 12; there L9's forced
+GCs ran on main first, and new space was at 1 MB.
+**Verdict.** The lane runs in a child of its own with --max-semi-space-size=1 and the JIT on. With the pin the box reads 61
+or 62 and the object 122 or 124, on main and the worker, in 96 of 96 runs on Node 22, 24 and 26.8.2. The box must read
+41 or more (2 MB reads 30), so a lost pin fails by its reading too. Arm64 only: hosted x64 is still to be read.
+**Source.** `.handoff/lanes-w6/T/RESULT-gclane.md`; `.handoff/lanes-w6/T/evidence/4-gclane/`, `5-a7/`, `6-r1fix/`.
+**Reopen only if:** the box control reads another count with the pin on.
 
 ---
 

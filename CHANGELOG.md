@@ -128,8 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - T6, and the real-thread copy of its gate in T3, judge one reading of 100,000
   ops (was 10,000); T9 has a control that keeps one Set entry per op.
 - `@zakkster/lite-gc-profiler` is pinned to 1.16.0, which gives no number when the
-  heap ended a window below its start. Torture then reads again, up to 3
-  readings, and fails if none gives a number.
+  heap ended a window below its start. Torture takes its retention readings in a
+  child process with no JIT, where V8 cannot drop compiled code inside the
+  window. It still reads again, up to 3 readings, and fails if none gives a
+  number. M9's GC counts run in a second child with a fixed new-space size.
 - Hosted CI (`.github/workflows/`): `ci.yml` runs `npm test` and torture on x64
   Linux and arm64 macOS, Node 22 / 24 / 26, import-audit there on Node 24 and 26
   only, and the shipped-API tests on Node 18 (x64 Linux), for every push to main
