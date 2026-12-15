@@ -8,6 +8,34 @@
 //       M5 proves the consumer and the commit point. It cannot see a push() that
 //       publishes early, because the worker does the last write itself; the unit
 //       test "push order: copy before TAIL store" covers that.
+//       M5 covers both directions. Reverse (L5R): main's producer on a real
+//       WorkerHandle fills a ring of CAP 8, and the worker's consumer calls
+//       process.exit(0) inside onRecord of record j, before drain() stores HEAD:
+//       j = 0, 3, CAP - 1, j = 3 on a wrapped lane, on the fallback, and with no
+//       refill before terminate(). After the exit: j + 1 callbacks, HEAD at
+//       start + j (the record in flight is not counted; on the fallback no ack
+//       at all), STATE 0, no bye. Until terminate() push() gives OK j times
+//       (fallback: none), then FULL, still FULL three event-loop turns later: a
+//       dead thread stores nothing, so that is the known state, not a fault.
+//       These checks before terminate() pin a known state (decisions/0002, out
+//       of scope list; the decisions/0003 B3b-1 note). An engine that ends the
+//       lane by itself (STATE 1, or RETIRED from the first of those pushes on) trips them on
+//       purpose, with "known-state pin moved: ..." and what to update.
+//       After h.terminate() push() is RETIRED, TAIL unmoved, STATE 1, no lane id
+//       left. Controls: the worker exits after drain() returned (HEAD at
+//       start + CAP), and SPLICE noHook (terminate() without retireLanes: FULL).
+//       What the reverse cannot see: a thread killed by the host (terminate()
+//       from main, a crash) rather than process.exit() inside the callback; a
+//       death inside a slab record (B5); a full() that never reads STATE (a dead
+//       thread never stores STATE 1: B3b A3 and its control fullAlways1 hold
+//       that); and a browser's Worker (ThreadWorker of mailbox-respawn.mjs is its
+//       face over node:worker_threads). Pins, which no control or known mutant
+//       reaches: the callback count, the acks, STATE 0 and no bye before
+//       terminate(), the OK count before terminate() (the HEAD rule and the
+//       wrapped fill catch its known mutants first), FULL after three turns, a
+//       push() after terminate() moves no TAIL, the exit code and the record
+//       compare. "No lane id left" is a backup check: withHandle() fails first
+//       when a lane id stays on the handle.
 //   M8  L8: the fallback under load, 3 runs x 4 lanes, with the window oracle on
 //       every push; then 23 lanes whose consumers run in a real worker, 21 of
 //       their offers altered on the wire: refused (one fault per why 1 to 5;
@@ -29,16 +57,23 @@
 import { Worker as NodeWorker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { mailbox } from "../../Worker.js";
+import { readFileSync } from "node:fs";
+import { defineWorker, mailbox } from "../../Worker.js";
 import { nodeThreadTransport } from "./harness.mjs";
+import { splice, importText } from "./parity-trace.mjs";
+import { withHandle, heldOn } from "./mailbox-respawn.mjs";
 import { oracleOk, floorOk } from "./mailbox.mjs";
 import * as L from "./mb-layout.mjs";
 import {
-  CTL, CTL_WORDS, W_DONE, SALT, L5, L8, L8R, rawWord,
-  makeGen, sameRecord, producerState, until, windowBad, nak6Why, l8Side,
+  CTL, CTL_WORDS, W_DONE, SALT, L5, L5R, L8, L8R, rawWord,
+  makeGen, sameRecord, producerState, pushOne, until, windowBad, nak6Why, l8Side,
 } from "./mb-entry.mjs";
 
 const MB_ENTRY = fileURLToPath(import.meta.resolve("./mb-entry.mjs"));
+const WORKER_JS = fileURLToPath(import.meta.resolve("../../Worker.js"));
+const LIVE = { defineWorker, mailbox };
+// SPLICE anchor, exactly once in Worker.js: terminate() retires the lanes.
+const A_RETIRE = "if (this.__lwMb !== undefined) retireLanes(this.__lwMb);";
 
 const log = (s) => process.stderr.write(s + "\n");
 const SEED = process.env.TORTURE_SEED ? (parseInt(process.env.TORTURE_SEED, 10) | 0) : 0x1a2b3c4d;
@@ -181,6 +216,128 @@ async function l5Case(variant, K, start) {
   return [delivered, failed];
 }
 
+// ---------------------------------------------------------------------------
+// M5 reverse -- L5R: the consumer thread dies inside a record.
+// ---------------------------------------------------------------------------
+const L5R_CASES = [
+  ...L5R.JS.map((j) => ({ name: "j=" + j, j, start: 0, lmode: "shared", refill: true })),
+  { name: "j=" + L5R.J + " wrapped", j: L5R.J, start: L5R.WRAP_START, lmode: "shared", refill: true },
+  { name: "j=" + L5R.J + " fallback", j: L5R.J, start: 0, lmode: "transfer", refill: true },
+  { name: "j=" + L5R.J + " room", j: L5R.J, start: 0, lmode: "shared", refill: false },
+];
+const turn = () => new Promise((r) => setImmediate(r));
+const PIN_MOVED = "known-state pin moved: the engine now ends a dead consumer's lane; " +
+  "update decisions/0002 (out of scope list), the decisions/0003 B3b-1 note and this pin";
+const names = (rs) => rs.map((r) => CODE[r]).join();
+
+/** Worker.js with one anchor replaced, as a module. */
+async function spliced(anchor, to) {
+  const text = readFileSync(WORKER_JS, "utf8"), m = splice(text, anchor, to);   // 0 or 2+ occurrences: "source drifted"
+  if (m === text) throw fail("M5: the mutant equals the live text (decorative)");
+  return importText(m);
+}
+
+/**
+ * "" when main's producer saw what a consumer thread that died inside record j
+ * leaves: x is the trace of l5rCase(). Positions are relative to the start.
+ */
+function l5rWhy(x) {
+  const sab = x.lmode !== "transfer", acks = sab ? "0" : "";
+  if (x.calls !== x.j + 1) return "callbacks " + x.calls + " != " + (x.j + 1);
+  if (sab && x.head !== x.j) return "HEAD start + " + x.head + " != start + " + x.j;
+  if (x.acks !== acks) return "acks [" + x.acks + "] != [" + acks + "]";
+  // A pin of a known state: the lane ended before terminate() is not a fault, it is a change to record.
+  if ((sab && x.state === 1) || (x.refill && x.before === "RETIRED")) return PIN_MOVED;
+  if (sab && x.state !== 0) return "STATE " + x.state + " != 0 before terminate()";
+  if (x.byes !== 0) return x.byes + " byes on the wire";
+  if (x.refill) {
+    const want = Array(sab ? x.j : 0).fill("OK").concat("FULL").join();
+    if (x.before !== want) return "pushes before terminate() " + x.before + " != " + want;
+    if (x.turns !== "FULL,FULL,FULL") return "pushes on the next three turns " + x.turns + " != FULL,FULL,FULL";
+  }
+  if (x.after !== mailbox.RETIRED) return "the push after terminate() gave " + CODE[x.after] + ", not RETIRED";
+  if (x.moved !== 0) return "the push after terminate() moved TAIL by " + x.moved;
+  if (sab && x.stateAfter !== 1) return "STATE after terminate() " + x.stateAfter + " != 1";
+  return x.entries === 0 ? "" : x.entries + " lane ids left on the handle";
+}
+
+/** One handle, one thread, one death. Returns the trace; the caller judges it. */
+async function l5rCase(lib, c) {
+  const { ID, CAP, W, TYPE } = L5R, { j, start, lmode, refill, variant } = c, sab = lmode !== "transfer";
+  const tag = "M5 reverse " + c.name + (variant === "exit" ? "" : " " + variant);
+  const must = (what, got, want) => { if (got !== want) throw fail(tag + ": " + what + " " + got + " != " + want); };
+  const x = { j, lmode, refill };
+  await withHandle(tag, lib, async (run) => {
+    const { h } = run, w = run.spawn({ mode: "inject", lane: "L5R", variant, j, lmode }), { ctl } = w;
+    const P = producerState(lib.mailbox(h, { capacity: CAP, words: W, type: TYPE }, { role: "producer", mode: lmode, id: ID }),
+      SEED ^ SALT.L5R_KEY, W, TYPE);
+    run.lanes.push(P.lane);
+    // Shared: the attaching ack. Fallback: the nak why 6, after the hello that opened the window.
+    await run.until(() => Atomics.load(ctl, CTL.W_STAGE) >= 1 && (sab ? P.lane.attached : w.sent("main", "lw:mb:nak", ID).length > 0), tag + " answer");
+    const hd = sab ? L.hdr(w.sent("worker", "lw:mb:sab", ID)[0].d.sab) : null;
+    if (start !== 0) L.setPositions(hd, start);   // both sides idle: the worker waits on M_STAGE
+    for (let k = 0; k <= CAP && pushOne(P) === mailbox.OK; k++);
+    must("fill OK+FULL", P.accepted + "+" + P.full, CAP + "+1");
+    if (start !== 0 && !(Atomics.load(hd, L.TAIL) < 0)) throw fail(tag + ": TAIL never went negative (the wrap was not crossed)");
+    w.expectExit = true;
+    Atomics.store(ctl, CTL.M_STAGE, 1);
+    Atomics.notify(ctl, CTL.M_STAGE);
+    await run.until(() => w.exitCode !== null, tag + " exit");   // every message it had posted is here by now
+
+    must("exit code", w.exitCode, 0);
+    must("mismatches", Atomics.load(ctl, CTL.MISMATCH), 0);
+    must("W_STAGE", Atomics.load(ctl, CTL.W_STAGE), variant === "after" ? W_DONE : 1);
+    x.calls = Atomics.load(ctl, CTL.DELIVERED);
+    x.head = sab ? (Atomics.load(hd, L.HEAD) - start) | 0 : null;
+    x.state = sab ? Atomics.load(hd, L.STATE) : null;
+    x.acks = w.sent("main", "lw:mb:ack", ID).map((m) => m.d.delivered).join();
+    x.byes = w.wire.filter((m) => m.t === "lw:mb:bye").length;
+    if (refill) {
+      const rs = [];
+      for (let k = 0; k <= CAP; k++) { const r = P.lane.push(P.stage, 0); rs.push(r); if (r !== mailbox.OK) break; }
+      x.before = names(rs);
+      rs.length = 0;
+      for (let k = 0; k < 3; k++) { await turn(); rs.push(P.lane.push(P.stage, 0)); }
+      x.turns = names(rs);
+    }
+    const tail = sab ? Atomics.load(hd, L.TAIL) : 0;
+    h.terminate();
+    x.after = P.lane.push(P.stage, 0);
+    x.moved = sab ? (Atomics.load(hd, L.TAIL) - tail) | 0 : 0;
+    x.stateAfter = sab ? Atomics.load(hd, L.STATE) : null;
+    x.entries = heldOn(h).entries;
+  });
+  return x;
+}
+
+/** The reverse direction: the cases, then the two controls, each with its exact reason. */
+export async function m5Reverse() {
+  const { CAP, J } = L5R, xs = [];
+  for (const c of L5R_CASES) {
+    const x = await l5rCase(LIVE, { ...c, variant: "exit" }), why = l5rWhy(x);
+    if (why !== "") throw fail("M5 reverse " + c.name + ": " + why);
+    xs.push(x);
+  }
+  const col = (f) => xs.map(f).join("/");
+  log("    M5 reverse exit: j=" + L5R_CASES.map((c) => c.name.slice(2)).join("/") + " callbacks=" + col((x) => x.calls) +
+    " HEAD=start" + col((x) => (x.head === null ? "-" : "+" + x.head)) + " OK before terminate()=" + col((x) => (x.refill ? x.before.split("OK").length - 1 : "-")) +
+    " after=" + col((x) => CODE[x.after]) + " byes=" + col((x) => x.byes));
+  let failed = 0;
+  const control = (what, x, want) => {
+    const got = l5rWhy(x), bad = controlWhy(got, want);
+    log("    M5 reverse control " + what + ": " + got);
+    if (bad !== "") throw fail("M5 reverse control " + what + ": " + bad);
+    failed++;
+  };
+  // The worker leaves after drain() returned: HEAD went on to the end of the ring.
+  control("after", await l5rCase(LIVE, { name: "j=" + (CAP - 1), j: CAP - 1, start: 0, lmode: "shared", refill: true, variant: "after" }),
+    "HEAD start + " + CAP + " != start + " + (CAP - 1));
+  // terminate() without retireLanes: nothing ends the lane, the ring stays full.
+  control("noHook", await l5rCase(await spliced(A_RETIRE, ""), { name: "j=" + J, j: J, start: 0, lmode: "shared", refill: true, variant: "exit" }),
+    "the push after terminate() gave FULL, not RETIRED");
+  if (failed !== 2) throw fail("M5 reverse: " + failed + " controls failed, not 2");
+}
+
 export async function m5Tier() {
   if (!SAB_OK) throw fail("M5: no SharedArrayBuffer/Atomics (fail closed)");
   for (const [variant, want] of [["d1", 8], ["d2", 4], ["d3", 4]]) {
@@ -191,6 +348,7 @@ export async function m5Tier() {
     log("    M5 " + variant + ": K=" + L5.KS.join("/") + "/" + L5.WRAP_K + "(wrapped) delivered=" + n.join("/") + " controls failed=" + failed + "/" + want);
     if (failed !== want) throw fail("M5 " + variant + ": " + failed + " controls failed, not " + want);
   }
+  await m5Reverse();
 }
 
 // ---------------------------------------------------------------------------

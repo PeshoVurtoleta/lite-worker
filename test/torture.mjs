@@ -1,6 +1,6 @@
 // test/torture.mjs -- node --expose-gc test/torture.mjs
 //
-// The lite-worker torture suite. Runs twenty-one tiers in order; prints exactly
+// The lite-worker torture suite. Runs twenty-two tiers in order; prints exactly
 // "ok" to stdout on success (exit 0) and a diagnostic + exit 1 on any failure.
 // Tier progress and the gate summary go to stderr so stdout stays clean.
 //
@@ -13,9 +13,13 @@
 // torture/parity-trace.mjs), then the mailbox tiers (decisions/0003, see
 // torture/mailbox.mjs): M1 (L1 uncontended, main + 1 real worker, 4 lanes),
 // M3 (mb-layout conformance + L3 Int32 wrap), M4 (L4 slow consumer, FULL
-// accounting, retention), M5 (L5: a producer thread that exits mid-record) and
+// accounting, retention), M5 (L5, both directions: a producer thread that exits
+// mid-record, and a consumer thread that exits inside onRecord), M7 (L7:
+// three real threads in turn on one WorkerHandle with the same lane ids, then 4096
+// spawn / terminate cycles that must leave no consumer, SAB or lw:mb listener
+// behind; torture/mailbox-respawn.mjs) and
 // M8 (L8: the fallback under load, offers refused by a real consumer thread, the
-// C8 / C11 controls) -- both in torture/mailbox-death.mjs --, FT (frameChannel
+// C8 / C11 controls) -- M5 and M8 are in torture/mailbox-death.mjs --, FT (frameChannel
 // readInto() against a real producer thread, with two builds that must tear on arm64,
 // one of them on every CPU; torture/frame-tear.mjs), M2 (L2 fan-in /
 // fan-out, main + 4 real workers, 8 lanes, and the C1-s / C2-s MODEL controls;
@@ -48,6 +52,7 @@ import {
 import { mpTier } from "./torture/parity-trace.mjs";
 import { m1Tier, m3Tier, m4Tier, mcTier } from "./torture/mailbox.mjs";
 import { m5Tier, m8Tier } from "./torture/mailbox-death.mjs";
+import { m7Tier } from "./torture/mailbox-respawn.mjs";
 import { ftTier } from "./torture/frame-tear.mjs";
 import { m2Tier } from "./torture/mailbox-fan.mjs";
 import { m9Tier } from "./torture/mailbox-alloc.mjs";
@@ -1128,6 +1133,7 @@ const TIERS = [
   { name: "M3", run: m3Tier },
   { name: "M4", run: m4Tier },
   { name: "M5", run: m5Tier },
+  { name: "M7", run: m7Tier },
   { name: "M8", run: m8Tier },
   { name: "FT", run: ftTier },
   { name: "M2", run: m2Tier },
