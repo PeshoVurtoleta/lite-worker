@@ -5,8 +5,12 @@
 // these words directly (L3 wrap, the C3 / C3c controls), and M3's conformance
 // step checks them against a live lane (the T8 precedent), so a layout change
 // fails in one place: HEAD, TAIL, HEADC, ARMED and STATE by what they do, GEN,
-// CAP, W and TYPE by value; FBN, SLOTS and SLOT_BYTES only have to read 0. No
-// slab formula yet: SLOTS > 0 is not built (B5 adds it here).
+// CAP, W, TYPE, SLOTS and SLOT_BYTES by value; FBN only has to read 0.
+//
+// A slab lane (`slotWords` >= 1) has one slot per record of the ring. Its record
+// is the fixed words and then the length, so W is words + 1. The slab starts where
+// a fixed lane with that W would end, and has a 128 B trailing gap of its own. One
+// slot is not rounded: SLOT_BYTES is exactly slotWords elements.
 //
 // Int32 word indices. The three header lines sit 128 B (32 words) apart.
 
@@ -17,9 +21,9 @@ export const HEADC = 34;      // the producer's copy of HEAD, re-read when it sh
 export const GEN = 64;        // cold line: generation, 1 at construction
 export const STATE = 65;      // 0 live, 1 retired
 export const CAP = 66;        // capacity in records (a power of two)
-export const W = 67;          // words per record
+export const W = 67;          // words per record; on a slab lane the length is the last one
 export const TYPE = 68;       // 0 i32, 1 f64
-export const SLOTS = 69;      // slab slots (0: no slab)
+export const SLOTS = 69;      // slab slots: CAP on a slab lane (0: no slab)
 export const SLOT_BYTES = 70; // bytes per slab slot (0: no slab)
 export const ARMED = 72;      // nonzero while a consumer waits on TAIL; push() loads it
 
@@ -35,6 +39,17 @@ export function stride(cap, w, type) {
   return PAYLOAD + roundUp128(cap * w * eltOf(type)) + 128;
 }
 
+/** Bytes of one slab slot: SLOT_BYTES. */
+export const slotBytes = (type, slotWords) => slotWords * eltOf(type);
+
+/** Byte offset of slot 0. `words` is the layout's, without the length. */
+export const slabAt = (cap, words, type) => stride(cap, words + 1, type);
+
+/** Stride in bytes of a slab lane: a fixed lane of words + 1, the slots, 128 B trailing gap. */
+export function slabStride(cap, words, type, slotWords) {
+  return slabAt(cap, words, type) + roundUp128(cap * slotBytes(type, slotWords)) + 128;
+}
+
 /** The header words of a lane SAB. */
 export function hdr(sab) {
   return new Int32Array(sab, 0, HDR_WORDS);
@@ -43,6 +58,11 @@ export function hdr(sab) {
 /** Payload element index of the record at position `pos`. */
 export function elemOf(pos, cap, w) {
   return (pos & (cap - 1)) * w;
+}
+
+/** Element index, from slot 0, of the slot of the record at position `pos`. */
+export function slotOf(pos, cap, slotWords) {
+  return (pos & (cap - 1)) * slotWords;
 }
 
 /**

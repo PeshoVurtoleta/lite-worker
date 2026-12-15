@@ -3,12 +3,13 @@
 //
 //   M1  L1 uncontended: main + 1 real worker, 4 SPSC lanes (i32 / f64, both
 //       directions), 100,000 records per lane, exact per-record oracle.
-//   M3  layout conformance of mb-layout.mjs against live lanes, then L3 wrap:
+//   M3  layout conformance of mb-layout.mjs against live lanes, four fixed and
+//       four slab, then L3 wrap:
 //       a worker producer started at HEAD = TAIL = 2^31 - 4 runs 4 x CAP
 //       records across the Int32 wrap (TAIL ends negative).
 //   M4  L4 slow consumer: single thread, CAP accepted then FULL, 100,000 mixed
-//       ops, FULL accounting, RETIRED after dispose, the `slots` tripwire, and
-//       a retention pass with a pinned-lane control.
+//       ops, FULL accounting, RETIRED after dispose, the pin "no `slots` option",
+//       and two retention passes, fixed and slab, each with a pinned-lane control.
 //   MC  controls: SPLICE mutants of the live Worker.js text (C3 wrap compare,
 //       C3c the check against the HEAD copy made a signed `=== cap`, C4 FULL
 //       return removed), each against its unmutated twin. A control that does
@@ -285,11 +286,81 @@ function conformance(cap, w, type) {
   return want;
 }
 
+/**
+ * The same for a slab lane: the strides and words 67, 69 and 70, then one record with a
+ * full slot and one shorter, read back through views this file places by the formula, and
+ * the five arguments of onRecord.
+ */
+function slabConformance(cap, words, type, slotWords) {
+  const tag = "M3 slab conformance (" + cap + "," + words + "," + type + "," + slotWords + ")";
+  const [pt, ct] = syncPair(true);
+  let sab = null, got = null;
+  ct.on("lw:mb:sab", (m) => { if (m && m.id === 0) sab = m.sab; });
+  const layout = { capacity: cap, words, type, slotWords };
+  const prod = mailbox(pt, layout, { role: "producer", mode: "shared" });
+  const cons = mailbox(ct, layout, { role: "consumer", mode: "shared", onRecord: (...a) => { got = a; } });
+  if (!cons.attached || sab === null) throw fail(tag + ": the lane never attached / the SAB was not tapped");
+  const want = L.slabStride(cap, words, type, slotWords), at = L.slabAt(cap, words, type), w = words + 1;
+  if (prod.byteLength !== want || cons.byteLength !== want || sab.byteLength !== want) {
+    throw fail(tag + ": byteLength prod=" + prod.byteLength + " cons=" + cons.byteLength + " sab=" + sab.byteLength + " != stride " + want);
+  }
+  for (const [end, x] of [["producer", prod], ["consumer", cons]]) {
+    if (x.words !== words || x.slotWords !== slotWords) throw fail(tag + ": the " + end + " reports words=" + x.words + " slotWords=" + x.slotWords);
+  }
+  const h = L.hdr(sab);
+  for (const [ix, v, name] of [[L.GEN, 1, "GEN"], [L.STATE, 0, "STATE"], [L.CAP, cap, "CAP"], [L.W, w, "W"],
+    [L.TYPE, L.typeCode(type), "TYPE"], [L.SLOTS, cap, "SLOTS"], [L.SLOT_BYTES, L.slotBytes(type, slotWords), "SLOT_BYTES"],
+    [L.FBN, 0, "FBN"], [L.HEAD, 0, "HEAD"], [L.TAIL, 0, "TAIL"], [L.HEADC, 0, "HEADC"], [L.ARMED, 0, "ARMED"]]) {
+    const is = Atomics.load(h, ix);
+    if (is !== v) throw fail(tag + ": " + name + " (word " + ix + ") = " + is + " != " + v);
+  }
+  const A = type === "f64" ? Float64Array : Int32Array;
+  const pv = new A(sab, L.PAYLOAD, cap * w), sv = new A(sab, at, cap * slotWords);
+  const fixed = new A(words), src = new A(slotWords);
+  const stepAt = (pos, base, len) => {
+    for (let k = 0; k < words; k++) fixed[k] = base + k;
+    for (let k = 0; k < slotWords; k++) src[k] = base + 500 + k;
+    const r = prod.pushSlab(src, 0, len, fixed, 0);
+    if (r !== mailbox.OK) throw fail(tag + ": pushSlab at position " + pos + " returned " + r);
+    const tail = Atomics.load(h, L.TAIL), head = Atomics.load(h, L.HEAD);
+    if (tail !== pos + 1 || head !== pos) throw fail(tag + ": after a push at " + pos + " TAIL=" + tail + " HEAD=" + head + " != " + (pos + 1) + "/" + pos);
+    const e = L.elemOf(pos, cap, w), s = L.slotOf(pos, cap, slotWords);
+    for (let k = 0; k < words; k++) {
+      if (pv[e + k] !== base + k) throw fail(tag + ": word " + k + " of the record at " + pos + " not at element " + (e + k) + ": " + pv[e + k] + " != " + (base + k));
+    }
+    if (pv[e + words] !== len) throw fail(tag + ": the length of the record at " + pos + " not at element " + (e + words) + ": " + pv[e + words] + " != " + len);
+    for (let k = 0; k < len; k++) {
+      if (sv[s + k] !== src[k]) throw fail(tag + ": slot word " + k + " of the record at " + pos + " not at element " + (s + k) + ": " + sv[s + k] + " != " + src[k]);
+    }
+    got = null;
+    const n = cons.drain(), hd = Atomics.load(h, L.HEAD);
+    if (n !== 1 || hd !== pos + 1 || got === null) throw fail(tag + ": drain delivered " + n + " HEAD=" + hd + " != 1/" + (pos + 1));
+    const [v, off, ln, m, mo] = got;
+    if (v.buffer !== sab || v.byteOffset !== at || off !== s || ln !== len) {
+      throw fail(tag + ": onRecord slot view at byte " + v.byteOffset + " (this SAB: " + (v.buffer === sab) + "), offset " + off + ", length " + ln + " != " + at + ", " + s + ", " + len);
+    }
+    if (m.buffer !== sab || m.byteOffset !== L.PAYLOAD || mo !== e) {
+      throw fail(tag + ": onRecord record view at byte " + m.byteOffset + " (this SAB: " + (m.buffer === sab) + "), offset " + mo + " != " + L.PAYLOAD + ", " + e);
+    }
+  };
+  stepAt(0, 1000, slotWords);
+  L.setPositions(h, 5);
+  stepAt(5, 2000, slotWords >> 1);
+  stepAt(6, 3000, slotWords);
+  prod.dispose();
+  if (Atomics.load(h, L.STATE) !== 1) throw fail(tag + ": STATE " + Atomics.load(h, L.STATE) + " != 1 after producer dispose()");
+  cons.dispose();
+  return want;
+}
+
 export async function m3Tier() {
   if (!SAB_OK) throw fail("M3: no SharedArrayBuffer/Atomics (fail closed)");
   const strides = [conformance(1, 1, "i32"), conformance(8, 3, "i32"), conformance(32, 3, "f64"), conformance(64, 5, "f64")];
   log("    M3 conformance strides=" + strides.join("/"));
   if (strides.join("/") !== "640/640/1280/3072") throw fail("M3: strides " + strides.join("/") + " != 640/640/1280/3072");
+  const slabs = [slabConformance(1, 0, "i32", 1), slabConformance(8, 1, "i32", 3), slabConformance(32, 3, "f64", 7), slabConformance(64, 5, "i32", 32)];
+  log("    M3 slab conformance strides=" + slabs.join("/"));
+  if (slabs.join("/") !== "896/896/3456/10368") throw fail("M3: slab strides " + slabs.join("/") + " != 896/896/3456/10368");
 
   // L3: worker producer id 5; main is the consumer and owns the start state.
   const { ID, CAP, W, TYPE, START, ROUNDS } = L3;
@@ -395,6 +466,47 @@ function retentionCycle(tracker, refs, i, pin) {
   if (pin) pin.push(prod);
 }
 
+/** The same for a slab lane, its SAB included. With `pin`, the producer is kept alive. */
+function slabRetentionCycle(tracker, refs, i, pin) {
+  const [pt, ct] = syncPair(true);
+  const layout = { capacity: L4.CAP, words: 1, type: L4.TYPE, slotWords: 3 };
+  const prod = mailbox(pt, layout, { role: "producer", mode: "shared", id: 7 });
+  let sum = 0, sab = null;
+  const cons = mailbox(ct, layout, { role: "consumer", mode: "shared", id: 7, onRecord: (v, off, len, m, at) => {
+    sab = v.buffer;
+    sum += m[at] + v[off + len - 1];
+  } });
+  const src = new Int32Array([0, 0, 1]), fixed = new Int32Array([i]);
+  if (prod.pushSlab(src, 0, 3, fixed, 0) !== mailbox.OK) throw fail("M4 slab retention cycle " + i + ": push not OK");
+  if (cons.drain() !== 1 || sum !== i + 1 || !(sab instanceof SharedArrayBuffer)) throw fail("M4 slab retention cycle " + i + ": drain did not deliver the record");
+  const recs = [prod, cons, pt, ct, sab].map((o) => { refs.push(new WeakRef(o)); return tracker.track(o, NOOP_CLEANUP, "mb-slab-lane"); });
+  prod.dispose(); cons.dispose();
+  const sizes = pt.__lwMb.producer.size + pt.__lwMb.consumer.size + ct.__lwMb.producer.size + ct.__lwMb.consumer.size;
+  if (sizes !== 0) throw fail("M4 slab retention cycle " + i + ": __lwMb Sets hold " + sizes + " ids after dispose()");
+  for (let k = pin ? 1 : 0; k < recs.length; k++) tracker.untrack(recs[k]);
+  if (pin) pin.push(prod);
+}
+
+/** 512 slab cycles collect to 0; one pinned producer must not. */
+async function slabRetention() {
+  const { tracker, leaks, warns } = makeTracker(), refs = [];
+  for (let i = 0; i < L4.CYCLES; i++) slabRetentionCycle(tracker, refs, i, null);
+  await settleAll();
+  const alive = refs.filter((w) => w.deref() !== undefined).length, size = tracker.size(), findings = tracker.audit();
+  const ctrl = makeTracker(), pin = [], pinRefs = [];
+  slabRetentionCycle(ctrl.tracker, pinRefs, -1, pin);
+  await settleAll();
+  const pinned = ctrl.tracker.size(), pinAlive = pinRefs.filter((w) => w.deref() !== undefined).length;
+  pin.length = 0;
+  log("    M4 slab retention: cycles=" + L4.CYCLES + " tracked=" + refs.length + " alive=" + alive + " size=" + size +
+    " findings=" + findings.length + " leaks=" + leaks.length + " warnings=" + warns.length + " | pinned control size=" + pinned + " alive=" + pinAlive);
+  if (alive !== 0 || size !== 0) throw fail("M4 slab retention: " + alive + " of " + refs.length + " tracked objects survived gc, tracker.size() " + size);
+  if (findings.length + leaks.length + warns.length !== 0) {
+    throw fail("M4 slab retention: " + findings.length + " findings, leaks: " + leaks.join(", ") + ", warnings: " + warns.join(", "));
+  }
+  if (pinned < 1 || pinAlive < 1) throw fail("M4 slab retention control: pinned size=" + pinned + " alive=" + pinAlive + " -- the retention gate cannot fail (decorative)");
+}
+
 export async function m4Tier() {
   if (!SAB_OK) throw fail("M4: no SharedArrayBuffer/Atomics (fail closed)");
   const { P, C } = l4Lane(mailbox);
@@ -424,13 +536,15 @@ export async function m4Tier() {
   if (retired !== 1) throw fail("M4: push after dispose() returned " + r + " != RETIRED (" + mailbox.RETIRED + ")");
   C.lane.dispose();
 
-  // Tripwire (B5 replaces it): a nonzero-SLOTS layout is not built, so `slots`
-  // is an unknown layout key today.
-  let msg = "";
-  try {
-    mailbox(syncPair(true)[0], { capacity: L4.CAP, words: L4.W, type: L4.TYPE, slots: 4 }, { role: "producer", mode: "shared" });
-  } catch (e) { msg = String(e && e.message); }
-  if (!msg.includes("layout has unknown key")) throw fail("M4 slots tripwire: got '" + msg + "' -- slots changed; B5 must replace this tripwire");
+  // Pin: no slots option (Q-S1 a). A slab lane has CAP slots, so `slots` is an
+  // unknown layout key, with and without `slotWords`.
+  for (const more of [{}, { slotWords: 4 }]) {
+    let msg = "";
+    try {
+      mailbox(syncPair(true)[0], { capacity: L4.CAP, words: L4.W, type: L4.TYPE, slots: 4, ...more }, { role: "producer", mode: "shared" });
+    } catch (e) { msg = String(e && e.message); }
+    if (!msg.includes("layout has unknown key 'slots'")) throw fail("M4 no slots option (Q-S1 a): got '" + msg + "'");
+  }
 
   // Retention: 512 create / push / drain / dispose cycles collect to 0.
   const { tracker, leaks, warns } = makeTracker();
@@ -456,6 +570,7 @@ export async function m4Tier() {
   if (leaks.length !== 0) throw fail("M4 retention: leaks: " + leaks.join(", "));
   if (warns.length !== 0) throw fail("M4 retention: tracker warnings: " + warns.join(", "));
   if (pinned < 1 || pinAlive < 1) throw fail("M4 retention control: pinned size=" + pinned + " alive=" + pinAlive + " -- the retention gate cannot fail (decorative)");
+  await slabRetention();
 }
 
 // ---------------------------------------------------------------------------

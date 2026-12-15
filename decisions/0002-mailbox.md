@@ -39,6 +39,8 @@ Track M adds a lossless, bounded, allocation-free mailbox. The research is
 - **M-D5** fixed records AND a slab; **M-D5a** Int32 or Float64 words per
   lane (M-03); **M-D5b** bitmap slot slab; **M-D5c** one slab per producer
   per lane (M-06).
+  Amended 2026-12-15 (B5a, wave 4; Q-S1, ruled 2026-12-13): an SPSC lane has no bitmap.
+  The slot of a record is its ring position. M5 (MPMC) decides about a bitmap on its own.
 - **M-D6** the transfer fallback keeps FULL via a credit window (M-08).
 - **E1** `llms.txt:198` listed `WorkerHandle` as a runtime export; it is
   declared only in `Worker.d.ts:97`, not exported at runtime. Fixed now under CHANGELOG `[Unreleased]`; no
@@ -107,6 +109,14 @@ names that package as the home of a SAB SPSC ring).
   have ended on the transport, plus one; see Amendment PR-1.) The B3-L build
   ships no ARMED writer yet (the waiter is B5); the wake-up cost was measured
   with a synthetic waiter.
+- **Slab lane (B5a, 2026-12-15).** `layout.slotWords` makes a slab lane. W (word 67) is the caller's
+  `words` + 1: the last element of a ring record is the payload length in elements. SLOTS (word 69) is
+  CAP and SLOT_BYTES (word 70) is exactly slotWords x element size, not rounded, so two ends with
+  different `slotWords` never match. On a fixed lane both are 0. The slab starts at the end of the
+  fixed lane's stride (payload end + its 128 B gap); slot s is at slab + s x slotWords x elt, and the
+  region is rounded up to 128 B and followed by a 128 B gap. Ring payload and slab together are at
+  most 2^30 bytes (the ring alone is limited as before). The decision text for the layout is
+  decisions/0003 D2, D3.
 - **Payload** starts at byte 384 (128- and 8-aligned). Lanes that share one
   SAB use a stride rounded up to 128 B.
 - **Why 128 B.** Hot words 128 B apart sit in different 128 B lines and in
@@ -160,6 +170,12 @@ producer with `lw:mb:nak` why 7, and that producer's `push` returns RETIRED at
 once. Since B3b-2 it also posts a `lw:mb:bye` to the producer it was serving,
 unless a later producer's offer waits.
 
+B5a, 2026-12-15 (Q-S1): on an SPSC slab lane code 2 (SLAB_EXHAUSTED) is reserved and never
+returned: the slot of position p is free whenever the FULL check passes. Code 3 (SLOT_TOO_SMALL)
+is returned by `pushSlab()` for a length that is not an integer in 0 .. slotWords; nothing is
+written. The length is tested after the lane's gate (a retired lane still answers 4) and BEFORE
+FULL, so a bad length on a full lane gives 3. Test "A3:" in test/mailbox-slab.test.js.
+
 Sizing: `CAP >= peak rate / drain rate x safety`. `RESEARCH.md` 4.2's ~61 k
 msgs/s ceiling (CAP 1024 drained once per frame at 60 Hz) is nominal
 arithmetic, not a measurement.
@@ -168,9 +184,10 @@ arithmetic, not a measurement.
 
 The drain callback gets the lane array and a record offset. That view is
 valid only inside the callback; HEAD is stored after the callback returns
-(read before hand-back, `RESEARCH.md` 4.5). A slab slot named by the record
-is freed by the library when the callback returns. A caller that keeps data
-copies it out (a `readInto` analogue).
+(read before hand-back, `RESEARCH.md` 4.5). A slab slot belongs to the record's
+ring position (B5a, 2026-12-15). Storing HEAD after the callback frees the record and its slot
+together; on a slab lane both views the callback gets (the slab and the ring) are valid only
+inside it. A caller that keeps data copies it out (a `readInto` analogue).
 
 No "is this view still valid" helper, for the same reasons as decisions/0001
 W-06: it would imply a safety the ring cannot give, and it invites the
@@ -178,30 +195,32 @@ hold-and-poll pattern the ring exists to prevent.
 
 ## M-06 -- Slab (M-D5b, M-D5c, G8)
 
-Variable-size records use a bitmap slot slab in the
-`../Research/bits-prototypes/sab-alloc.mjs` shape, which is already
-two-writer: alloc claims a bit with CAS (`:19`), free clears it with
-`Atomics.and` (`:43`) and re-sets the summary hint with `Atomics.or`; alloc
-re-checks a word after clearing its hint so a racing free is never lost
-(`:33-35`).
+Amended 2026-12-15 (B5a, Q-S1 of 2026-12-13). Records of variable size use one slot per ring
+position: slot = position & (CAP - 1), SLOTS = CAP. On an SPSC lane slots are freed in the order they
+were filled, so HEAD already says which are free. There is no bitmap, no search and no atomic beyond
+those of a fixed lane. `pushSlab()` copies the payload, then publishes: a source that throws during
+the copy leaves the lane as it was. The consumer checks only the length; a length outside
+0 .. slotWords fails the lane closed with no callback for that record, and HEAD stays on it. On the
+fallback a slab record is one typed array of words + length elements (decisions/0003 D2 note, the
+`lw:mb:rec` row below). "The producer is the only allocator" and "one slab per (producer, lane)"
+(M-D5c) stand.
 
-- **The producer is the ONLY allocator; consumers free.** Rationale:
-  1. the MPMC end has N freeing consumers; a back-channel SPSC "return" lane
-     would need N of them;
-  2. it keeps the maintainer's prototype shape;
-  3. with one allocator a CAS fails only when a free cleared a bit in that
-     word since the load, so a word visited costs at most 32 failed CAS
-     (expected, by argument; witnessed structurally by counting retries, not
-     by timing, `RESEARCH.md` 5.3).
+The earlier design is superseded for SPSC lanes: a bitmap slot slab in the
+`../Research/bits-prototypes/sab-alloc.mjs` shape (alloc claims a bit with CAS, free clears it with
+`Atomics.and`), claim before copy, SLOTS >= CAP + 1. LEDGER A2 and A12 hold the evidence. It stays
+the design question for M5, where N consumers free: the producer is the only allocator, a back-channel
+SPSC "return" lane would need N of them, and a CAS fails only when a free cleared a bit in that word
+since the load.
+
 - **Granularity (M-D5c, settled 2026-10-18).** One slab per (producer, lane).
   Main gets one slab per main -> worker lane: a dead worker's slab retires
   with its lane, and no zombie `Atomics.and` from a browser `terminate()`
   that did not stop the thread races a slab another lane still uses.
   Rejected: one shared slab per main.
-- **Slots.** Slot size is fixed per slab; one slot per record; the record
-  carries slot index + length. `SLOTS >= CAP + 1` makes exhaustion
-  unreachable while every record uses one slot (by construction; L4 checks).
-- TLSF stays on hold. The contended-lane control (C6) applies.
+- **Slots.** (Replaced 2026-12-15, B5a.) Slot size is fixed per slab: `slotWords` elements, exactly.
+  One slot per ring position, so exhaustion cannot happen while FULL is checked first (code 2 is
+  reserved). SPSC only; M5 decides about a bitmap.
+- TLSF stays on hold. The contended-lane control (C6) applies to M5; its SPSC part is void (M-12 C6).
 
 ## M-07 -- Wake-up (M-D3, M-D3a, G2)
 
@@ -406,7 +425,7 @@ Lanes:
 - **L3** wrap: positions start at `2^31 - small`. DETERMINISTIC.
 - **L4** slow consumer: FULL and slab results are returned;
   accepted + FULL = attempted; exhaustion unreachable at `SLOTS >= CAP + 1`.
-  DETERMINISTIC.
+  DETERMINISTIC. (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's L4 is B6, not built.)
 - **L5** (G5) death between write and publish: the test worker writes a
   payload through the documented layout (M-03) and exits itself
   (`process.exit` / `self.close()`) without storing TAIL. MPMC: CAS TAIL then
@@ -414,6 +433,7 @@ Lanes:
   timing; shipped code carries no test hooks. DETERMINISTIC.
 - **L6** contended: an MPMC tiny ring (N x N) and a 32-slot slab (every slot
   in one bitmap word, `RESEARCH.md` 4.4). DETERMINISTIC.
+  (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's L6 is B6, not built.)
 - **L7** respawn: fresh generation, old-gen writes ignored, push after retire
   returns RETIRED, 0 silent drops. DETERMINISTIC.
   (B3b-1, 2026-12-13, checked against the built `terminate()`.) Holds at
@@ -461,7 +481,8 @@ Controls (each must make its gate fail):
   load ~2.6-2.9, one run, PRELIMINARY).
 - **C6** plain read-modify-write instead of CAS on the slab bitmap, in L6
   (real threads, probabilistic; `sab-alloc.mjs` already has a `racy` mode).
-  Tier pending M2 firing rate.
+  Tier pending M2 firing rate. (SPSC part changed by B5a, 2026-12-15, see 0003 T-02: void for a
+  slab lane, kept for M5.)
 - **C7** MPMC recovery without job-id dedupe: an injected duplicate result
   must double-settle. DETERMINISTIC.
 - **C8** a spoofed `lw:mb:sab` handshake (plain ArrayBuffer, matching
@@ -621,7 +642,7 @@ Every message is one of these. The fields are exactly these. (B3b-2 adds
 | `lw:mb:hello` | consumer | `{ id }` at construction |
 | `lw:mb:ack` | consumer | `{ id, gen, delivered, attached }` |
 | `lw:mb:nak` | consumer | `{ id, gen, why }` |
-| `lw:mb:rec` | producer | `{ id, gen, v }` one fallback record; `gen` is new |
+| `lw:mb:rec` | producer | `{ id, gen, v }` one fallback record; `gen` is new. A slab lane (B5a, 2026-12-15) sends `{ id, gen, w, s, r }` instead: `w` = words, `s` = slotWords, `r` = one typed array of the lane's type with words + length elements (the fixed words, then the payload) |
 
 - `gen` in `ack` and `nak` is the generation being answered. A producer takes
   an ack or nak only with its own `gen`. Any other is ignored.
@@ -630,6 +651,9 @@ Every message is one of these. The fields are exactly these. (B3b-2 adds
   consumer knows is not checked: a FIFO transport cannot produce one. (F5 / F8,
   2026-12-13: it can, when a producer is replaced inside its own fallback
   `post()` before that `post()` sends; open, see that amendment.)
+- `rec` of each lane kind has its own field (`v` fixed, `r` slab, B5a): a consumer takes only its own
+  kind, and a slab record whose `w` or `s` differs from the consumer's, or whose `r` is shorter than
+  words or longer than words + slotWords, fails it closed (tests "A2 fallback" and "A6" in test/mailbox-slab.test.js).
 - `why`: 1 byteLength, SLOTS or SLOT_BYTES; 2 CAP; 3 W; 4 TYPE; 5 GEN, or an
   offer that carries no valid generation; 6 not a SharedArrayBuffer here;
   7 the consumer has failed closed.
@@ -1005,3 +1029,37 @@ AD20; no cure is proposed here.
 - A consumer that dies with no `dispose()`, no `terminate()` and no `kill()` tells nobody.
 - A bye closes only the lane of its id on its transport. Two transport objects over one
   channel stay LEDGER E5.
+
+## Amendment B5a (2026-12-15)
+
+B5a, wave 4, in the working tree (no commit id yet). Rulings: Q-S1, Q-S2, Q-S3, Q-R4, Q-R7, Q-R7a of
+2026-12-13 / 12-14 (`.handoff/b5/RULINGS-w3b.md`, `-w3e.md`), Q-I1, Q-I2 and Q-I3 of 2026-12-15 (`RULINGS-w4.md`).
+The in-place amendments are in M-D5b, M-03, M-04, M-05, M-06 and M-12 above. The rest:
+
+- **Surface** (Q-S2, Q-S3, Q-R4). `layout.slotWords` makes a slab lane; `words` then counts the
+  fixed elements and defaults to 0 (it is an integer >= 0; `slotWords` an integer >= 1). Its producer
+  has `pushSlab(src, offset, length, meta, metaOffset)` and no `push()`; its consumer's callback is
+  `onRecord(view, offset, length, meta, metaOffset)`: `view` is the slab (the payload is
+  `view[offset .. offset + length)`), `meta` the ring with the fixed words at `metaOffset`. On the
+  fallback `view` and `meta` are the one record array. Lengths and offsets are in elements of the
+  lane's type. Every end reports `words` and `slotWords` (0: no slab). Both ends of every lane
+  have a read-only `pending`: `number`, or `null` when that end can no longer tell; test it with
+  `=== 0` (suite law: null is not zero).
+- **A layout mismatch.** On the SAB the consumer naks (why 1 when byteLength, SLOTS or SLOT_BYTES
+  differ, why 4 for the type, as before) and the producer is REJECTED (5) or, in "auto", moves to the
+  fallback. On the fallback the first record kills the consumer (the field name or the shape is
+  wrong): no callback, a bye, and the producer sees 0,0,0,0 (CAP 4), then FULL, then RETIRED. Up to
+  CAP accepted records are lost, as with a wrong `words` on a fixed lane. Test "A5:" and "A6:" in
+  test/mailbox-slab.test.js. Ends that differ only in `capacity` deliver correct records on the
+  fallback; a producer with the larger capacity can
+  overflow the consumer and kill the lane, as on a fixed lane.
+- **Accepted limit** (Q-R7, Q-R7a; LEDGER E4). The source of `push()` and `pushSlab()` must be a plain
+  typed array. A getter or Proxy that pushes on the same lane during the copy: on the SAB both calls
+  return 0 but one record arrives, and it can be a mix of the two; if the consumer also drains during
+  the copy, the outer record is lost, and with two such pushes the lane fails closed (attached
+  false). On the fallback both arrive, the inner one first; with one credit left the outer call
+  returns 1. Runs: `.handoff/b5/port3e/ra/out-torn.txt`, `out-torn2.txt` (a prototype, fixed and slab
+  lane alike). The landed gate pins the first-read case on the SAB and the credit case on the fallback
+  (tests "B5a A4" in test/mailbox-slab-copy.test.js); the mix and the drain are not gated.
+- **Not unlocked here.** L4, L6, C6-s, C6-r, L10, C10, wakeOk: see decisions/0003. `watch()` and
+  `unwatch()` are B5b; ARMED is still set by hand.

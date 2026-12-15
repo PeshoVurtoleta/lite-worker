@@ -441,6 +441,10 @@ function makeFrameChannel(transport, layout, options) {
 // is the reference SAB SPSC ring for the web. Records are W words of the
 // lane's type (Int32 or Float64); push() returns a Smi outcome instead of
 // dropping (FULL is a result, never a silent drop or an unbounded buffer).
+// A slab lane (layout.slotWords) has pushSlab() in place of push(): a record is
+// `words` fixed elements plus a payload of 0 to slotWords elements, which goes
+// to the slot of the same position in a slab region after the ring. pushSlab()
+// follows every rule given below for push(); it adds code 3 (a bad length).
 //
 // SELF-CONTAINED, like makeFrameChannel: serialized verbatim into the worker
 // runtime via .toString(), so it references only its arguments and globals
@@ -462,16 +466,23 @@ function makeFrameChannel(transport, layout, options) {
 //                                +1 for each one that ended
 //                  [65] STATE    0 live, 1 retired (both ends store 1, below)
 //                  [66] CAP      capacity in records, a power of two
-//                  [67] W        words per record
+//                  [67] W        words per ring record: `words`, + 1 on a
+//                                slab lane (the last one is the length)
 //                  [68] TYPE     0 i32, 1 f64
-//                  [69] SLOTS    slab slots (0: no slab)
-//                  [70] SLOT_BYTES  bytes per slab slot (0: no slab)
+//                  [69] SLOTS    slab slots: CAP on a slab lane (0: no slab)
+//                  [70] SLOT_BYTES  bytes per slab slot: exactly slotWords *
+//                                elt, not rounded (0: no slab)
 //                  [72] ARMED    nonzero while a consumer waits on TAIL: that
 //                                consumer writes it (drain() never waits and
 //                                never writes it); push() loads it after each
 //                                TAIL store
 //   payload        byte 384: CAP * W elements of TYPE; record at position p
 //                  is elements [(p & (CAP - 1)) * W, + W) of the payload view.
+//   slab           a slab lane only, after the payload (stride, below): CAP
+//                  slots of slotWords elements of TYPE; the slot of position p
+//                  is elements [(p & (CAP - 1)) * slotWords, + len) of the slab
+//                  view, len = the last word of p's ring record. The slot
+//                  follows from HEAD, so the record carries no slot number.
 // Positions are Int32 and wrap (2^31 - 1 is followed by -2^31), so they are
 // compared by difference, never with <. Empty is TAIL === HEAD. push() takes
 // (TAIL - HEAD) >>> 0: below CAP there is room, CAP is full, above CAP (a
@@ -496,13 +507,11 @@ function makeFrameChannel(transport, layout, options) {
 // it still delivers what a retired producer had published.
 // roundUp128(x) = (x + 127) & ~127. elt = 4 (i32) or 8 (f64).
 //   SLOTS = 0:  stride = 384 + roundUp128(CAP * W * elt) + 128 (trailing gap)
-//   SLOTS > 0 (fixed here, not built yet): P = 384 + roundUp128(CAP * W * elt);
-//     region base B = P + 128; nWords = ceil(SLOTS / 32);
-//     hintWords = ceil(nWords / 32); HINT words at B, BITMAP words at
-//     B + 4 * hintWords (bit 1 = used, slot = 32 * word + bit; HINT bit j =
-//     bitmap word j may be free); slots base S = roundUp128(B + 4 * (hintWords
-//     + nWords)) + 128 (SLOT_BYTES % 8 === 0); stride = roundUp128(S + SLOTS *
-//     SLOT_BYTES) + 128.
+//   SLOTS > 0:  slab base S = 384 + roundUp128(CAP * W * elt) + 128;
+//               stride = S + roundUp128(CAP * SLOT_BYTES) + 128.
+// Limits: CAP * W * elt <= 2^30 bytes; on a slab lane also CAP * (W + slotWords)
+// * elt <= 2^30, the ring and the slab together. Slot 0 starts on a multiple of
+// 128 and a lane has one TYPE, so an f64 slot is always 8-aligned.
 // The three header lines and the payload start 128 B apart, so HEAD, TAIL and
 // ARMED never share a line or an adjacent-line prefetch pair, whatever the SAB
 // base alignment. FBN and HEADC share TAIL's line: the producer writes all three.
@@ -547,6 +556,13 @@ function makeFrameChannel(transport, layout, options) {
 //               (v a fresh Int32Array / Float64Array of W elements). gen tells
 //               a consumer that has seen no offer whose records these are; it
 //               is not read otherwise.
+//               Slab lane: { id, gen, w, s, r }, w = words, s = slotWords, r a
+//               fresh typed array of words + len elements (the fixed words,
+//               then the payload; no length word). The field name is the lane
+//               kind: a record of the other kind has no typed array under the
+//               consumer's field, so it fails the consumer closed, as does a w
+//               or s unlike its own or an r shorter than words or longer than
+//               words + slotWords.
 //   lw:mb:bye   { id, gen }        consumer -> producer: this consumer has ended.
 //               gen = the producer it served, 0 when it never learned one; the
 //               producer ignores a gen that is neither 0 nor its own.
@@ -592,7 +608,10 @@ function makeFrameChannel(transport, layout, options) {
 // COI, not a real SharedArrayBuffer) -> nak why 6; a real one whose STATE is not
 // 0 -> no answer; one whose byteLength, SLOTS, SLOT_BYTES (why 1), CAP (2), W
 // (3) or TYPE (4) do not match its own layout, or whose GEN is not msg.gen (5)
-// -> nak with that why (fail closed); else it attaches and acks.
+// -> nak with that why (fail closed); else it attaches and acks. SLOTS is CAP
+// on a slab lane, so two slab ends that differ in capacity get why 1, and so do
+// a fixed end and a slab end. Two slab layouts with equal strides are told
+// apart by SLOT_BYTES (why 1) or by TYPE (why 4: i32 x 2 against f64 x 1).
 // Switch: on its attached ack the producer stores FBN (the records it sent on the
 // fallback), and from then on it pushes to the SAB. An attached ack that comes
 // inside the post() of a lw:mb:rec waits until the outermost such post() has
@@ -662,7 +681,7 @@ function makeMailbox(transport, layout, options) {
 
   // --- cold validation: every throw fires before the first state write -----
   plain(options, "options", ["role", "mode", "id", "onRecord"]);
-  plain(layout, "layout", ["capacity", "words", "type"]);
+  plain(layout, "layout", ["capacity", "words", "type", "slotWords"]);
   var role = options.role;
   if (role !== "producer" && role !== "consumer") {
     throw new Error(P + " needs options.role 'producer' or 'consumer'");
@@ -683,7 +702,17 @@ function makeMailbox(transport, layout, options) {
   if (role === "producer" && onRecord !== undefined) {
     throw new Error(P + " options.onRecord is consumer-only");
   }
-  var cap = layout.capacity, w = layout.words;
+  // slotWords makes a slab lane: an integer >= 1. words may then be 0, and
+  // defaults to 0; -0 is taken as 0 (the `words` getter returns it as given).
+  // Every end reports slotWords; a fixed lane reports 0, which is not valid as
+  // input. There is no `slots` option: the slab has CAP slots.
+  var cap = layout.capacity, slab = layout.slotWords !== undefined, slotW = slab ? layout.slotWords : 0;
+  var uw = slab && layout.words === undefined ? 0 : layout.words;
+  if (slab) {
+    if (typeof slotW !== "number" || (slotW | 0) !== slotW || slotW < 1) throw new Error(P + " layout.slotWords must be an integer >= 1");
+    if (typeof uw !== "number" || (uw | 0) !== uw || uw < 0) throw new Error(P + " layout.words must be an integer >= 0 on a slab lane");
+  }
+  var w = slab ? uw + 1 : uw;
   if (typeof cap !== "number" || (cap | 0) !== cap || cap < 1 || cap > 0x20000000 || (cap & (cap - 1)) !== 0) {
     throw new Error(P + " layout.capacity must be a power of two in [1, 2^29]");
   }
@@ -695,6 +724,12 @@ function makeMailbox(transport, layout, options) {
   var tcode = type === "f64" ? 1 : 0, elt = tcode === 1 ? 8 : 4;
   if (cap * w * elt > 0x40000000) throw new Error(P + " payload CAP * words * " + elt + " exceeds 2^30 bytes");
   var stride = 384 + ((cap * w * elt + 127) & ~127) + 128;
+  var slots = slab ? cap : 0, slotB = slotW * elt, slabAt = stride, sv = null;
+  if (slab) {
+    if (cap * (w + slotW) * elt > 0x40000000) throw new Error(P + " payload plus slab exceeds 2^30 bytes");
+    stride += ((cap * slotB + 127) & ~127) + 128;
+  }
+  function slabView(b) { return tcode === 1 ? new Float64Array(b, slabAt, cap * slotW) : new Int32Array(b, slabAt, cap * slotW); }
   var coi = (typeof crossOriginIsolated === "boolean") ? crossOriginIsolated : true;
   var canShare = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined" && coi;
   if (mode === "shared" && !canShare) {
@@ -780,8 +815,9 @@ function makeMailbox(transport, layout, options) {
       Atomics.store(i32, 66, cap);
       Atomics.store(i32, 67, w);
       Atomics.store(i32, 68, tcode);
-      Atomics.store(i32, 69, 0);
-      Atomics.store(i32, 70, 0);
+      Atomics.store(i32, 69, slots);
+      Atomics.store(i32, 70, slotB);
+      if (slab) sv = slabView(sab);
       Atomics.store(i32, 64, gen);
     }
     var meta = { id: id, gen: gen, sab: sab };
@@ -794,6 +830,7 @@ function makeMailbox(transport, layout, options) {
     // The views go too: a listener left by a throwing off() must not pin the SAB.
     var drop = function () {
       if (i32 !== null) Atomics.store(i32, 65, 1);
+      sv = null;
       i32 = null; pv = null; meta.sab = null; sab = null;
     };
     // The window opens to CAP on the first consumer message for this lane: the
@@ -825,16 +862,29 @@ function makeMailbox(transport, layout, options) {
     // record (a fresh typed array of W elements), credit-bounded: FULL at 0. Once
     // the window is open, credit is always cap - (fbn - last). The copy and post()
     // can both run foreign code that pushes, attaches or ends this lane.
-    var slow = function (src, off) {
+    // pushSlab() comes here too, with the slab arguments: a bad length returns 3
+    // right after the gate test (no repeat of a lost offer, `sent` not set), and
+    // the record is words + len elements. Both kinds share the one re-check after the
+    // copy, which reads gate AND credit. The fixed copy keeps its old indent
+    // inside the `else`: those lines stay byte-equal to the build before the slab.
+    var slow = function (src, off, len, m, mo) {
       if (gate !== -1) return gate;
+      if (slab && ((len >>> 0) !== len || len > slotW)) return 3;
       // With the window closed (never opened, or closed by a bye), a lost repeat
       // of the offer goes out first; a throw of its post() reaches the caller,
       // and the next push() tries again. With it open there is no repeat here: a
       // consumer made later would attach, while records sent to the one before it
       // are missing.
       if (credit === 0) { if (owed && !open) offer(); return 1; }
+      var r = null;
+      if (slab) {
+        r = tcode === 1 ? new Float64Array(uw + len) : new Int32Array(uw + len);
+        for (var q = 0; q < uw; q++) r[q] = m[mo + q];
+        for (var j = 0; j < len; j++) r[uw + j] = src[off + j];
+      } else {
       var v = tcode === 1 ? new Float64Array(w) : new Int32Array(w);
       for (var k = 0; k < w; k++) v[k] = src[off + k];
+      }
       // Reading src ran code that attached or ended the lane, or took the last
       // credit: this record is not sent. After an attach that is a FULL with room in
       // the SAB; it loses nothing, and going on there would read src twice.
@@ -842,6 +892,7 @@ function makeMailbox(transport, layout, options) {
       // Counted before post(): the ack for this record can come back inside it.
       sent = true; credit--; fbn = (fbn + 1) | 0; fly++;
       try {
+        if (slab) transport.post("lw:mb:rec", { id: id, gen: gen, w: uw, s: slotW, r: r }); else
         transport.post("lw:mb:rec", { id: id, gen: gen, v: v });
       } catch (e) {
         // A throw accepts nothing: undo the count. fbn === last: the consumer has
@@ -941,9 +992,54 @@ function makeMailbox(transport, layout, options) {
     // listener is installed: retire() could not run those two, so they run here.
     if (gate === 4) { var ol = offNak, ol2 = offBye; offNak = null; offBye = null; offAll(ol, ol2, null, null, false); }
     if (gate !== 4) reg.set(id, function () { retire(false); });
+    // pending, producer: accepted and not yet known delivered. Never too low; lags
+    // by one ack on the fallback. null: this end can no longer tell (retired,
+    // REJECTED, STATE 1, a corrupt position). null is not zero.
+    var unread = function () {
+      if (gate > 0) return null;
+      var f = (fbn - last) | 0;
+      if (gate !== 0) return f;
+      if (Atomics.load(i32, 65) !== 0) return null;
+      var d = (i32[32] - Atomics.load(i32, 0)) >>> 0;
+      return d > cap ? null : f + d;
+    };
+    if (slab) return {
+      role: "producer", id: id,
+      capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
+      get mode() { return mode; },
+      get attached() { return gate === 0; },
+      get pending() { return unread(); },
+      // HOT. Copy `words` elements m[mo .. mo + words) and len elements
+      // src[off .. off + len) into the next position: the fixed words and len to
+      // its ring record, the payload to its slab slot. Then publish with one TAIL
+      // store, as push(). Order: gate, length, FULL, copy, publish. len must be an
+      // integer in [0, slotWords], else 3 and nothing changes (a BigInt or Symbol
+      // len throws TypeError, also with nothing changed). Code 2 is never
+      // returned. The local names differ from push()'s on purpose: each line of
+      // push() still occurs once in the file.
+      pushSlab: function (src, off, len, m, mo) {
+        if (gate !== 0) return slow(src, off, len, m, mo);
+        if ((len >>> 0) !== len || len > slotW) return 3;
+        var at = i32[32];
+        if (((at - i32[34]) >>> 0) >= cap) {
+          var hd = Atomics.load(i32, 0), gap = (at - hd) >>> 0;
+          if (gap >= cap) return full(gap === cap);
+          i32[34] = hd;
+        }
+        var q = at & mask, r = q * w, e = q * slotW;
+        for (var k = 0; k < uw; k++) pv[r + k] = m[mo + k];
+        pv[r + uw] = len;
+        for (var j = 0; j < len; j++) sv[e + j] = src[off + j];
+        Atomics.store(i32, 32, (at + 1) | 0);
+        if (Atomics.load(i32, 72) !== 0) { Atomics.notify(i32, 32, 1); }
+        return 0;
+      },
+      dispose: function () { retire(true); }
+    };
     return {
       role: "producer", id: id,
-      capacity: cap, words: w, type: type, byteLength: stride,
+      capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
+      get pending() { return unread(); },
       get mode() { return mode; },
       get attached() { return gate === 0; },
       // HOT. Copy W elements src[off .. off + W) into the next slot and publish
@@ -996,7 +1092,10 @@ function makeMailbox(transport, layout, options) {
   // with the ring empty, and the first such pass that completes posts the
   // current count (after terminate() it runs but posts nothing). A kill or
   // dispose inside onRecord also leaves it behind; nothing is posted. A new
-  // producer starts all three again from 0 (adopt).
+  // producer starts all three again from 0 (adopt). On a slab lane the ring is a
+  // plain array that holds each record's own typed array (words + len elements,
+  // as it came); a delivered one's slot is set to null, so the lane keeps no
+  // record it has delivered.
   var ring = null, fbHead = 0, fbTail = 0, acked = 0;
   // cg: the gen of the producer being served, 0 while unknown. sg: the highest
   // gen answered or parked; an offer up to it is ignored. nx: an offer that
@@ -1013,7 +1112,9 @@ function makeMailbox(transport, layout, options) {
   // producer that still runs cannot add to them. The SAB's HEAD then stays where
   // it is (a record in flight moves it once more), so that producer cannot
   // overwrite them either. The id is free at once; the views stay until
-  // dispose(), or until a drain() that fails closed.
+  // dispose(), or until a drain() that fails closed. The slab view sv stays as
+  // it is: later drains read the slots of those records from it. pv is the stop
+  // flag of a running drain(), not sv.
   function seal() {
     if (disposed || sealed) return;
     sealed = true; vd = true;
@@ -1059,6 +1160,7 @@ function makeMailbox(transport, layout, options) {
     var x = nx;
     dead = true; nx = null;
     if (i32 !== null) Atomics.store(i32, 65, 1);
+    sv = null;
     i32 = null; pv = null; ring = null; spv = null; hc = null;
     if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });
     // No offer waits: the producer served until now would wait for credit for ever.
@@ -1067,11 +1169,16 @@ function makeMailbox(transport, layout, options) {
   // Deliver the fallback ring; a pass that completes then posts one ack with the
   // cumulative delivered count of this producer (fbHead), not a per-drain amount.
   // It carries that producer's gen, or 1 while none is known. A sealed lane posts
-  // none.
+  // none. A slab record r is delivered as onRecord(r, words, r.length - words,
+  // r, 0): the payload and the fixed words are both in r.
   function fbDrain() {
     var c = 0, g = cg;
     while (fbHead !== fbTail) {
-      onRecord(ring, (fbHead & mask) * w);
+      if (slab) {
+        var r = ring[fbHead & mask];
+        onRecord(r, uw, r.length - uw, r, 0);
+        if (ring !== null) ring[fbHead & mask] = null;
+      } else onRecord(ring, (fbHead & mask) * w);
       fbHead = (fbHead + 1) | 0;
       c++;
       if (dead) return c;               // disposed or killed from inside the callback
@@ -1081,6 +1188,36 @@ function makeMailbox(transport, layout, options) {
     // again, and serve() has set acked (it differs when the answer was lost).
     if (cg === g) acked = fbHead;
     return c;
+  }
+  // The SAB pass of drain() on a slab lane, for the fill records after HEAD: c is
+  // the count drain() has delivered so far. A record's length is the last word of
+  // its ring record; it must be an integer in [0, slotWords], read through >>> 0
+  // so that an f64 length never crosses the call as a double. A bad one fails
+  // closed: no callback for it, HEAD stays on it. Else onRecord(slab view, slot
+  // offset, len, payload view, record offset), then HEAD, as the fixed loop; it
+  // stops when pv turns null inside the callback. fill is passed, not the end
+  // position: a position can be past 2^30, a boxed number where a Smi is 31 bits.
+  function slabDrain(hv, v, fill, c) {
+    var sl = sv, pos = hv[0];
+    for (; fill > 0 && pv !== null; fill--) {
+      var q = pos & mask, r = q * w, x = v[r + uw], ln = x >>> 0;
+      if (ln !== x || ln > slotW) { kill(); break; }
+      onRecord(sl, q * slotW, ln, v, r);
+      pos = (pos + 1) | 0;
+      Atomics.store(hv, 0, pos);
+      c++;
+    }
+    return c;
+  }
+  // pending, consumer: what the next drain() delivers if nothing else arrives.
+  // null: this end can no longer tell (dead, a corrupt TAIL). null is not zero.
+  function held() {
+    if (dead) return null;
+    var f = (fbTail - fbHead) | 0;
+    if (i32 === null) return f;
+    var hv = hc !== null ? hc : i32, d = (Atomics.load(hv, 32) - i32[0]) | 0;
+    if (d < 0 || d > cap) return null;
+    return sw === 1 || Atomics.load(hv, 33) === fbTail ? f + d : f;
   }
   // First SAB read: every fallback record (FBN of them) must be delivered.
   function fbGate(hv) {
@@ -1109,7 +1246,7 @@ function makeMailbox(transport, layout, options) {
         hv = new Int32Array(buf, 0, 96);
         if (Atomics.load(hv, 65) !== 0) return;
       }
-      if (len !== stride || Atomics.load(hv, 69) !== 0 || Atomics.load(hv, 70) !== 0) why = 1;
+      if (len !== stride || Atomics.load(hv, 69) !== slots || Atomics.load(hv, 70) !== slotB) why = 1;
       else if (Atomics.load(hv, 66) !== cap) why = 2;
       else if (Atomics.load(hv, 67) !== w) why = 3;
       else if (Atomics.load(hv, 68) !== tcode) why = 4;
@@ -1119,6 +1256,7 @@ function makeMailbox(transport, layout, options) {
     if (why === 0) {
       i32 = hv;
       pv = tcode === 1 ? new Float64Array(buf, 384, n) : new Int32Array(buf, 384, n);
+      if (slab) sv = slabView(buf);
       mode = "shared";
     } else mode = "transfer";
     // If post() throws, acked stays different from fbHead, so the next drain()
@@ -1137,6 +1275,7 @@ function makeMailbox(transport, layout, options) {
   function adopt() {
     if (fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }
     if (i32 !== null) Atomics.store(i32, 65, 1);
+    sv = null;
     i32 = null; pv = null;
     fbHead = 0; fbTail = 0; acked = 0; sw = 0;
     serve();
@@ -1164,12 +1303,13 @@ function makeMailbox(transport, layout, options) {
     });
     offRec = onOff("lw:mb:rec", function (m) {
       if (dead || sealed || !m || m.id !== id) return;
-      var v = m.v;
-      if (!(tcode === 1 ? v instanceof Float64Array : v instanceof Int32Array) || v.length !== w ||
+      var v = slab ? m.r : m.v;
+      if (!(tcode === 1 ? v instanceof Float64Array : v instanceof Int32Array) || (slab ? m.w !== uw || m.s !== slotW || v.length < uw || v.length > uw + slotW : v.length !== w) ||
           sw !== 0 || ((fbTail - fbHead) | 0) >= cap) { kill(); return; }   // malformed, after the switch, or overflow
-      if (ring === null) ring = tcode === 1 ? new Float64Array(n) : new Int32Array(n);
+      if (ring === null) ring = slab ? [] : tcode === 1 ? new Float64Array(n) : new Int32Array(n);
       var b = (fbTail & mask) * w;
-      for (var k = 0; k < w; k++) ring[b + k] = v[k];
+      if (slab) ring[fbTail & mask] = v;
+      else for (var k = 0; k < w; k++) ring[b + k] = v[k];
       fbTail = (fbTail + 1) | 0;
       // A record can come before any offer, when this consumer was made after the
       // producer had its answer: that producer offers no more, and acks must carry
@@ -1186,6 +1326,7 @@ function makeMailbox(transport, layout, options) {
     reg.delete(id);
     // A producer that already got the attaching ack must see the lane retired.
     if (i32 !== null) Atomics.store(i32, 65, 1);
+    sv = null;
     i32 = null; pv = null; ring = null;
     // Teardown first, off() last and once: e wins over a throwing off().
     var os = offSab, orr = offRec; offSab = null; offRec = null;
@@ -1204,7 +1345,8 @@ function makeMailbox(transport, layout, options) {
   reg.set(id, seal);
   return {
     role: "consumer", id: id,
-    capacity: cap, words: w, type: type, byteLength: stride,
+    capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
+    get pending() { return held(); },
     // mode: as configured until the first answer, then "shared" or "transfer" by
     // the latest one. One consumer can serve several producers in turn, and mode
     // can change with each.
@@ -1217,7 +1359,12 @@ function makeMailbox(transport, layout, options) {
     // Deliver every record received or published before this call:
     // onRecord(view, offset) with the record at view[offset .. offset + W).
     // Fallback records come first (`view` is the lane's fallback ring), then
-    // the SAB's (`view` is the payload view at byte 384). The view is live only
+    // the SAB's (`view` is the payload view at byte 384). A slab lane calls
+    // onRecord(view, offset, len, fixed, fixedOffset): the payload is
+    // view[offset .. offset + len), the fixed words fixed[fixedOffset ..
+    // + words); on the SAB view is the slab view and fixed the payload view, on
+    // the fallback both are the record's own array (offset = words, fixedOffset =
+    // 0). A bad slab length fails closed (slabDrain). The views are live only
     // inside the callback; HEAD (fbHead on the fallback) is stored after it
     // returns, so a throw leaves that record to be redelivered by the next
     // drain(). A fallback pass that completes posts one lw:mb:ack carrying the
@@ -1253,6 +1400,7 @@ function makeMailbox(transport, layout, options) {
           return c;
         }
         if (sw === 0 && h !== end && !fbGate(hv)) return c;
+        if (slab) return slabDrain(hv, v, fill, c);
         while (h !== end) {
           onRecord(v, (h & mask) * w);
           h = (h + 1) | 0;
@@ -1278,6 +1426,7 @@ function makeMailbox(transport, layout, options) {
       // A sealed lane already freed its id; a new lane may hold it now.
       if (!sealed) reg.delete(id);
       if (i32 !== null) Atomics.store(i32, 65, 1);
+      sv = null;
       i32 = null; pv = null; ring = null; spv = null; hc = null;
       var os = offSab, orr = offRec; offSab = null; offRec = null;
       // Once, after the teardown: the first throw reaches the caller, after every off().
@@ -1573,6 +1722,8 @@ class WorkerHandle {
   // Build one end of a lossless SPSC mailbox lane (mode "auto" | "shared" |
   // "transfer", default "auto") over this handle's typed plane. The other end
   // is ctx.mailbox(layout, options) in the worker with the same options.id.
+  // layout.slotWords (an integer >= 1, on both ends) makes a slab lane: pushSlab()
+  // in place of push(), a five-argument onRecord (see mailbox() below).
   // Reserved typed messages: "lw:mb:*".
   mailbox(layout, options) {
     return makeMailbox(this, layout, options);
@@ -1770,8 +1921,15 @@ export function frameChannel(transport, layout, options) {
  * id AND role on one transport throws (a producer and a consumer may share an
  * id).
  *
- * `layout` is `{ capacity, words, type }`: capacity a power of two in
- * [1, 2^29], words per record an integer >= 1, type "i32" (default) or "f64".
+ * `layout` is `{ capacity, words, type, slotWords? }`: capacity a power of two
+ * in [1, 2^29], words per record an integer >= 1, type "i32" (default) or
+ * "f64", and CAP * words * (4 or 8) at most 2^30 bytes. With `slotWords` (an
+ * integer >= 1) the lane is a slab lane: a record is `words` fixed elements
+ * (here an integer >= 0, default 0; -0 is taken as 0 and reported as -0) plus a
+ * payload of 0 to slotWords elements, and CAP * (words + 1 + slotWords) * (4 or
+ * 8) is at most 2^30 bytes. Every end reports `slotWords`: 0 on a fixed lane,
+ * which is not valid as input. Both ends need the same layout (see "Layout
+ * mismatch").
  * `options.mode` is "auto" (default: the SAB where SharedArrayBuffer and
  * cross-origin isolation exist, else the fallback), "shared" (the SAB once
  * acked, REJECTED after a nak; throws at construction without
@@ -1792,8 +1950,8 @@ export function frameChannel(transport, layout, options) {
  * the SAB corrupt (in every case the record is not written and the lane stays
  * retired: build a new producer);
  * mailbox.REJECTED (5) on a "shared" lane whose consumer refused the SAB
- * (naked). mailbox.SLAB_EXHAUSTED (2) and mailbox.SLOT_TOO_SMALL (3) are
- * reserved for the slab and never returned in this release. push() never
+ * (naked). mailbox.SLAB_EXHAUSTED (2) is reserved and never returned;
+ * mailbox.SLOT_TOO_SMALL (3) is a bad length, from pushSlab() only. push() never
  * drops silently and never throws on a valid typed array, except that a
  * transport post() throwing on the fallback propagates (that record is not
  * accepted, and its credit is given back); before the consumer has answered, that
@@ -1811,6 +1969,33 @@ export function frameChannel(transport, layout, options) {
  * completes, unless the lane was disposed, terminated or failed closed first; the
  * producer never credits a record twice. An i32 lane stores ToInt32 of each value
  * (no validation).
+ *
+ * Slab lane: the producer has `pushSlab(src, off, len, m, mo)` in place of
+ * push(). It copies `words` fixed elements of `m` from `mo` and `len` payload
+ * elements of `src` from `off`, and returns the codes of push(), plus
+ * mailbox.SLOT_TOO_SMALL (3) when len is not an integer in [0, slotWords]
+ * (null, undefined, -1, 1.5, NaN, "1", slotWords + 1 and 2^32 included): then
+ * nothing is written or posted and no credit is spent. A full lane returns 3
+ * too for a bad length, a retired one 4. A BigInt or Symbol len throws a
+ * TypeError, with the lane unchanged.
+ * The source must be a plain typed array. A getter or Proxy that pushes on the
+ * same lane during the copy (an accepted limit): on the SAB both calls return 0
+ * but only one record arrives, and it can be a mix of the two; if the consumer
+ * drains during the copy the outer record is lost; with two nested pushes and
+ * that drain HEAD passes TAIL and the lane fails closed. On the
+ * fallback both arrive, the inner one first; with one credit left the outer
+ * call returns 1.
+ *
+ * Layout mismatch: on the SAB the consumer refuses an offer whose layout is not
+ * its own (nak): "shared" -> REJECTED, "auto" -> the fallback. A slab end
+ * against a fixed one, or two slab ends that differ in capacity, or in
+ * slotWords with one type, get why 1. On the fallback a record of the other
+ * kind or shape fails the consumer closed: it delivers nothing of it, posts its
+ * bye, and the producer retires (up to `capacity` accepted records are lost, as
+ * with a wrong `words` on a fixed lane). Ends that differ only in `capacity`
+ * are not told apart on the fallback: the records arrive correct, but a
+ * producer with the larger capacity can overflow the consumer's ring and fail
+ * it closed.
  *
  * Replacing a producer: once one has ended (dispose(), or push() returned
  * RETIRED), another with the same id can be built on the same transport, and the
@@ -1856,7 +2041,12 @@ export function frameChannel(transport, layout, options) {
  * Consumer: `drain()` calls `options.onRecord(view, offset)` once per
  * record, fallback records first (`view` = the lane's fallback ring), then
  * the SAB's (`view` = the payload view), both Int32Array / Float64Array
- * valid only inside the callback, and returns the count delivered. After
+ * valid only inside the callback, and returns the count delivered. On a slab
+ * lane it calls `onRecord(view, offset, len, fixed, fixedOffset)`: the payload
+ * is view[offset .. offset + len), the fixed words fixed[fixedOffset ..
+ * fixedOffset + words); both views are live only inside the call. A record
+ * whose length is not an integer in [0, slotWords] fails the consumer closed,
+ * with no callback for it. After
  * terminate() on the consumer's WorkerHandle, drain() posts no ack and delivers
  * only what had been received, or could be seen published in the SAB, when
  * terminate() ran: always a prefix of the accepted records. If fallback records
@@ -1876,9 +2066,15 @@ export function frameChannel(transport, layout, options) {
  * the fallback, after dispose() or a fail-closed stop). terminate() leaves a
  * consumer's `attached` as it was; it turns false if a later drain() has to
  * drop SAB records behind lost fallback records.
+ * `pending` getter, `number | null`: producer -- records accepted and not yet
+ * known delivered (never too low; on the fallback it lags by one ack);
+ * consumer -- what the next drain() delivers if nothing else arrives. null when
+ * that end can no longer tell: a retired or REJECTED producer, a producer whose
+ * consumer has retired the SAB, a corrupt position, a consumer that is disposed
+ * or failed closed. null is not zero: test "all delivered" with `=== 0`.
  *
  * @param {{ post: Function, on: Function }} transport
- * @param {{ capacity: number, words: number, type?: "i32"|"f64" }} layout
+ * @param {{ capacity: number, words?: number, type?: "i32"|"f64", slotWords?: number }} layout
  * @param {{ role: "producer"|"consumer", mode?: "auto"|"shared"|"transfer", id?: number, onRecord?: Function }} options
  */
 export function mailbox(transport, layout, options) {

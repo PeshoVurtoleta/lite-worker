@@ -37,6 +37,7 @@ export const GOT = 17;        // records delivered so far
 export const ERR_LEN = 18, SITE_LEN = 19;
 export const RUSHED = 20;     // steps made under the last RUSH
 export const WORDS_C = 21;    // scenario: the words of the consumer's layout (the producer's: 2)
+export const SLAB = 22;       // scenario: 1 = a slab lane: one word less, and a slot of 2 (pushSlab)
 export const PUSH_AT = 32;    // 3 words per push: value, code, number of the producer
 export const PUSH_MAX = 32;
 export const GOT_AT = 128;    // 1 word per delivered record: its value
@@ -167,12 +168,16 @@ async function run({ t, sab, port, file, spin }) {
   const role = t === 0 ? "producer" : "consumer";
   const wasInjected = (e) => e !== null && typeof e === "object" && e.message === INJECTED;
 
-  // The second word is made from the first, so a record put together from two shows.
-  const onRecord = (v, o) => {
+  // The second word is made from the first, so a record put together from two shows. On a slab
+  // lane the first word is in the record and the rest in its slot, 1 or 2 long by the value.
+  const intact = (v, o, n, id) => ctl[SLAB] === 0 ? v[o + 1] === (id ^ 0x5a5a)
+    : n === 1 + (id & 1) && v[o] === (id ^ 0x5a5a) && (n === 1 || v[o + 1] === id);
+  const onRecord = (v, o, len, m, at) => {
+    const id = ctl[SLAB] === 0 ? v[o] : m[at];
     const n = ctl[GOT];
     if (n === GOT_MAX) trip("more than " + GOT_MAX + " records delivered in one order");
-    if (v[o + 1] !== (v[o] ^ 0x5a5a)) ctl[TORN]++;
-    ctl[GOT_AT + n] = v[o];
+    if (!intact(v, o, len, id)) ctl[TORN]++;
+    ctl[GOT_AT + n] = id;
     ctl[GOT] = n + 1;
     if (!live) return;
     const shared = v.buffer instanceof SharedArrayBuffer;
@@ -180,6 +185,7 @@ async function run({ t, sab, port, file, spin }) {
   };
   const once = () => {
     const layout = { type: "i32", words: t === 0 ? 2 : ctl[WORDS_C], capacity: ctl[CAP] };
+    if (ctl[SLAB] === 1) { layout.words--; layout.slotWords = 2; }
     const options = t === 0 ? { role, mode: "auto" } : { role, mode: ctl[REFUSE] ? "transfer" : "auto", onRecord };
     try { cur = mailbox(tr, layout, options); return true; } catch (e) { if (!wasInjected(e)) throw e; }
     return false;
@@ -194,7 +200,7 @@ async function run({ t, sab, port, file, spin }) {
     if (n === PUSH_MAX) trip("more than " + PUSH_MAX + " pushes in one order");
     buf[0] = v; buf[1] = v ^ 0x5a5a;
     let code = THREW;
-    try { code = cur.push(buf, 0); } catch (e) { if (!wasInjected(e)) throw e; }
+    try { code = ctl[SLAB] === 1 ? cur.pushSlab([buf[1], v], 0, 1 + (v & 1), buf, 0) : cur.push(buf, 0); } catch (e) { if (!wasInjected(e)) throw e; }
     ctl[PUSH_AT + 3 * n] = v;
     ctl[PUSH_AT + 3 * n + 1] = code;
     ctl[PUSH_AT + 3 * n + 2] = made;

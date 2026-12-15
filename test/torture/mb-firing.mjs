@@ -42,7 +42,7 @@ const WORKER_JS = fileURLToPath(import.meta.resolve("../../Worker.js"));
 const CAP = 16, W = 3, LAYOUT = Object.freeze({ capacity: CAP, words: W, type: "i32" });
 const CAP_MS = 20000, KILL_MS = 30000, HANG_MS = 1500, G4_RUNS = 100, G4_OPS = 300000;
 const SENTINEL = 0x5e170000, GOLDEN = 0x9E3779B1;
-const REFUSED = { "C6-r": "needs the slab (B5a)", "C10-r": "needs waitAsync (B5b)" };
+const REFUSED = { "C6-r": "is void for an SPSC slab lane (no free bits), kept for M5", "C10-r": "needs waitAsync (B5b)" };
 const READY = 0, GO = 1, DONE = 2, RELEASE = 3;   // ctl words
 
 const COPY = "for (var k = 0; k < w; k++) pv[b + k] = src[off + k];";

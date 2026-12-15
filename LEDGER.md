@@ -15,7 +15,8 @@ thread-order checker".
 A19, A20, B9, D12, E8 and F10 to F15 come from wave 3d (B3b-2, 9ce3052) and the first hosted CI runs.
 A21, B10 to B12, D13 to D15, E9 and F16 come from wave 3e, two commits of 2026-12-14: 41ea17a (the handle
 and the runtime) and W3E-G "test: the two hosted reds, and lite-gc-profiler 1.16.0".
-B5 (slab, waitAsync) and M5 (MPMC) are designs, not code.
+B5a (slab lane, wave 4, 2026-12-15) is code in the working tree, not committed; A2, C9, C11, D16, E4, E10 and F17 carry it.
+B5b (watch, waitAsync) and M5 (MPMC) are designs, not code.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -105,6 +106,10 @@ to 1.06 atomic updates per message, not the claimed 1 per 30.2 (2026-12-13, PREL
 they need M-06 (and for the split, M-D5b and D3) reopened before B5a.
 **Update 2026-12-13 (Q-S1 ruled).** An SPSC lane needs no bitmap: slot = record position, so
 `SLOTS = CAP` is enough when FULL is checked first and the slot is free before the HEAD store.
+**Update 2026-12-15 (B5a, wave 4).** BUILT: the slab is per lane (M-D5c), one slot per ring position, freed per record
+(the HEAD store follows the callback), no bitmap, no CAS; code 2 is never returned. "Per-drain free" and (a) stay refused.
+Gates: tests "A2" in test/mailbox-slab.test.js (headFirst, sealFrees must fail); npm test 376 -> 440, Node 26.8.2,
+M4 Pro, one run, PRELIMINARY (376: `.handoff/lanes-w4/I/B1/logs/test.txt`; 440: `.handoff/lanes-w4/I/R2gate/test.log`).
 **Source.** `decisions/0002` M-05, M-06; `AV/resources/RESULT.md` R-10, R-12, R-13;
 `AV/laneb/RESULT.md` L-25, L-26, "Where the slab gain comes from".
 **Reopen only if:** (a) a lane's slab can be retired alone and a late write cannot reach another
@@ -667,8 +672,11 @@ handover: 0 bad in 12,000,000, NOT exhausted. Must-fail builds, all caught: publ
 handover (3,368,526 orders, 0 bad). terminate() during it, cut to fit: 18,850, 98,903, 238,406 and
 335,690 orders, exhausted, 0 bad. Throwing posts are covered: 23 arms at 12 post sites. A second,
 independent enumerator found the same orders and verdicts on 24 rows.
+**Update, B5a (2026-12-15).** The slab is walked now: five rows, 0 bad, all exhausted: sSteady2 4,832, sSteady1 1,567, sHandT 36,467,
+stHand 18,232, sSealT 18,850 orders (`.handoff/lanes-w4/I/H2/logs/mo-slab.txt`; torture.log of R2gate, one run, PRELIMINARY). Four slab controls
+fail: sPublishFirst, sHeadFirst, noFbn, noUndo (`mo-mut.txt`, R2gate/torture.log). sealFrees has no MO row; test "A2 row 2" kills it.
 **Verdict.** It proves the order of the atomics within its bound, nothing more. Not covered: orders
-that only weak memory allows (B7 was one), two transports, waiting, the slab, real message timing. The
+that only weak memory allows (B7 was one), two transports, waiting, real message timing. The
 first run was invalid (string lane ids): a setup error must abort, not count.
 **Source.** `.handoff/research/resources-2026-12-13/xp.mjs`, `raw/xp.txt`, `raw/xp2.txt`.
 **Reopen only if:** "exhausted" is claimed for a capped run, or a control stops failing.
@@ -686,6 +694,16 @@ fault that shows only deep in an order or past 12,244 orders passes.
 (`.handoff/b5/review3/out/b4.log`, `.handoff/b5/review4/out/b3.log`).
 **Source.** `.handoff/lanes-w3c/C/rvw-mo/`, `evidence/mo-checker-mutants.log`, `mo-fix-mutants.log`.
 **Reopen only if:** the fixed text or its constants are dropped, or taken from walk() itself.
+
+### C11. Slab gates that passed their mutants (B5a, round 1 of review R1b)
+
+**Found.** 2026-12-15. Three engine checks had no gate: the fallback slab record longer than words + slotWords (mutant noMaxLen),
+the slotWords / words validation (slotZero, slotFrac), and the consumer's HEAD release store in slabDrain (plainHeadStore, Q-I1).
+**Evidence.** Each mutant passed all 361 mailbox tests (`.handoff/lanes-w4/I/rvw1b/logs/t-noMaxLen.log`, `t-plainHeadStore.log`, `t-slotZero.log`).
+**Verdict.** FIXED in the unit: each has its own gate and now fails alone (`rvw1b/logs/run2.log`: noMaxLen, slotZero, slotFrac, wordsFrac,
+plainHeadStore each rc 1 with the named test; the reference rc 0, 64 of 64 on the full file), one run, PRELIMINARY. The fixed lane's drain() has the same HEAD blind spot: F17.
+**Source.** `.handoff/lanes-w4/I/rvw1b/`; `.handoff/b5/RULINGS-w4.md` Q-I1, Q-I2.
+**Reopen only if:** a slab check is added with no mutant that fails it.
 
 ---
 
@@ -905,6 +923,15 @@ them, and 0 for the four clean ends.
 **Source.** `.handoff/b5/port3e/rb/out/a12b.txt`, `ret.txt`, `ret2.txt`.
 **Reopen only if:** a new retention gate has no such control.
 
+### D16. In torture M4 tracker.size() reads 0 on a leaking slab lane
+
+**Trap.** Each cycle untracks its objects, so `tracker.size()` stays 0 even when the engine keeps the lane alive; only the WeakRef count sees it.
+**Evidence.** 2026-12-15, Node 26.8.2, M4 Pro, one run each, PRELIMINARY: mutant keepProd 1,536 of 2,560 alive, keepSab 512 alive, size 0 on both
+(`.handoff/lanes-w4/I/H2/logs/b1.log`); clean build alive=0; pinned control size=1.
+**Verdict.** Judge M4 retention by the alive count (law 5). The gate does.
+**Source.** `.handoff/lanes-w4/I/H2/logs/b1.log`.
+**Reopen only if:** the gate stops reading the alive count.
+
 ---
 
 ## E. Known limits
@@ -957,6 +984,8 @@ every code 0. With two nested pushes and that drain HEAD passes TAIL and the lan
 **Verdict.** ACCEPTED by the maintainer (Q-R7, Q-R7a). The docs say the source must be a typed array.
 **Source.** `.handoff/b5/review1/out-c.txt`; `.handoff/b5/port3e/ra/out-torn.txt`, `out-torn2.txt`;
 `.handoff/b5/RULINGS-w3b.md`, `RULINGS-w3e.md`.
+**Update, B5a (2026-12-15).** `pushSlab()` copies then publishes in the same way; the same limit holds by reading. The prototype run
+(port3e/ra out-torn.txt) covered fixed and slab alike; the landed gate pins the first-read case only (test "B5a A4 (pin of a known limit)").
 **Reopen only if:** a repair adds no work to push()'s hot body.
 
 ### E5. Two transport objects over one channel, with one lane id
@@ -1019,6 +1048,15 @@ would have condemned 26 (A19). Firefox and Safari not run.
 **Verdict.** ACCEPTED, landed in 41ea17a. The docs tell the caller to give the first call() a timeout.
 **Source.** `.handoff/lanes-w3d/E/r2/RESULT.md`.
 **Reopen only if:** an engine sends a plain Event for a live worker.
+
+### E10. Slab lane limits (B5a)
+
+**Limits.** (a) A BigInt or Symbol length throws TypeError; the lane is unchanged. (b) `words: -0` is accepted and reported as -0; delivery is correct.
+(c) Two slab ends with different capacity nak why 1, not 2. (d) A fixed lane reports slotWords 0, which is rejected as input. (c), (d): `.handoff/lanes-w4/I/rvw2/logs/probe.log` (P1, P2; 2026-12-15, Node 26.8.2, one run, host QUIET).
+**The run.** (a) `.handoff/lanes-w4/I/B1/logs/attack.txt` ("bad len ... T TypeError", lane state unchanged). (b) same file ("reported words is -0: true"); 12,000,000 push+drain pairs
+with a 1 MB semi space, no scavenge line between the marks (`rvw1a/logs/al-i32neg.txt`, `al-f64neg.txt`). One run each, 2026-12-15, M4 Pro, Node 26.8.2.
+**Verdict.** ACCEPTED limits, ruled by the maintainer 2026-12-15 (.handoff/b5/RULINGS-w4.md Q-I3); the docs state all four.
+**Reopen only if:** a run shows loss or a throw outside (a).
 
 ---
 
@@ -1141,3 +1179,10 @@ executor runs twice, and a constructor that ignores its executor makes a resolve
 rejects is not reported.
 **Source.** `.handoff/lanes-w3e/F/rvw1/logs/attack1.log`, "countingSubclassOk" and "naiveDeferredOk".
 **Reopen only if:** fixed without both cases gated.
+
+### F17. The fixed lane's drain() HEAD release store has no gate
+
+**Found.** 2026-12-15, review R1b of B5a (Q-I1). No test sees `Atomics.store(hv, 0, ...)` made plain in the fixed drain(); the slab drain now has its gate (C11).
+**State.** OPEN, a later unit. By reading of the slab run: the fixed mutant was NOT run.
+**Source.** `.handoff/b5/RULINGS-w4.md` Q-I1; `.handoff/lanes-w4/I/rvw1b/logs/t-plainHeadStore.log`.
+**Reopen only if:** closed without a fixed-lane mutant that fails.

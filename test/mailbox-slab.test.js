@@ -1,0 +1,448 @@
+// test/mailbox-slab.test.js -- unit tests for the slab lane of mailbox() (B5a), one thread, no timing.
+// Written from the B5a plan ASSERTIONS A2, A3, A5, A6, A7 (B5/plan.md), not from the engine text.
+// Every expected value is the plan's own (the table cells, codes and counts it names); the few values the plan leaves
+// to its evidence are marked "RESULT" (port3e/ra/RESULT.md sections 2 and 3). Each control is a mutant of the live
+// Worker.js text, spliced exactly once (a missing or double anchor throws "source drifted") and asserted to fail its
+// gate with the value the plan gives for it, so a gate that cannot fail is caught here.
+// A1, A4, A8, A9 are in test/mailbox-slab-copy.test.js.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { splice, importText } from "./torture/parity-trace.mjs";
+
+const NS = await import("../Worker.js");
+const REF = NS.mailbox;
+const T = { timeout: 60000 };
+const SRC = readFileSync(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "Worker.js"), "utf8");
+
+// ---- mutants: name -> list of [anchor, replacement]; each anchor must occur exactly once in Worker.js ----
+const CNT_FIELD = "w: uw, s: slotW, r: r });", LEN_SAB = "        if ((len >>> 0) !== len || len > slotW) return 3;\n        var at",
+  LEN_SLOW = "      if (slab && ((len >>> 0) !== len || len > slotW)) return 3;\n";
+const MUT = {
+  // A2
+  headFirst: [["      onRecord(sl, q * slotW, ln, v, r);", "      Atomics.store(hv, 0, (pos + 1) | 0); onRecord(sl, q * slotW, ln, v, r);"]],
+  sealFrees: [["      hc[65] = 1;\n", "      hc[65] = 1; Atomics.store(i32, 0, hc[32]);\n"]],
+  noLenCheck: [["if (ln !== x || ln > slotW) { kill(); break; }", ""]],
+  // A2 (fallback record too long), layout values
+  noMaxLen: [["v.length < uw || v.length > uw + slotW", "v.length < uw"]],
+  slotZero: [["(slotW | 0) !== slotW || slotW < 1)", "(slotW | 0) !== slotW || slotW < 0)"]],
+  slotFrac: [["(slotW | 0) !== slotW || slotW < 1)", "slotW < 1)"]],
+  wordsFrac: [["(uw | 0) !== uw || uw < 0)", "uw < 0)"]],
+  // A3
+  rangeOnly: [[LEN_SAB, "        if (len < 0 || len > slotW) return 3;\n        var at"], [LEN_SLOW, "      if (slab && (len < 0 || len > slotW)) return 3;\n"]],
+  // A5
+  round70: [["slotB = slotW * elt,", "slotB = (slotW * elt + 7) & ~7,"]],
+  rejectedBye: [['offBye = onOff("lw:mb:bye", function (m) {\n        if (gate > 0 ||', 'offBye = onOff("lw:mb:bye", function (m) {\n        if (gate === 4 ||']],
+  // A6
+  sameField: [[CNT_FIELD, "w: uw, s: slotW, v: r });"], ["var v = slab ? m.r : m.v;", "var v = m.v;"]],
+  noShape: [["m.w !== uw || m.s !== slotW || v.length < uw", "v.length < uw"]],
+  fieldAndShape: [[CNT_FIELD, "w: uw, s: slotW, v: r });"], ["var v = slab ? m.r : m.v;", "var v = m.v;"], ["m.w !== uw || m.s !== slotW || v.length < uw", "v.length < uw"]],
+  noByeKill: [['else if (!sealed) transport.post("lw:mb:bye", { id: id, gen: cg });', ""]],
+  // A7
+  noState: [["      if (Atomics.load(i32, 65) !== 0) return null;\n      var d = (i32[32]", "      var d = (i32[32]"]],
+  noGate: [["return sw === 1 || Atomics.load(hv, 33) === fbTail ? f + d : f;", "return f + d;"]],
+};
+const cache = new Map();
+async function mutant(name) {
+  if (name === "ref") return REF;
+  if (!cache.has(name)) {
+    const edits = MUT[name];
+    assert.ok(edits, "unknown mutant " + name);
+    const text = edits.reduce((t, e) => splice(t, e[0], e[1]), SRC);
+    assert.notEqual(text, SRC, name + " changes nothing");
+    cache.set(name, (await importText(text)).mailbox);
+  }
+  return cache.get(name);
+}
+test("controls: every mutant splice matches Worker.js exactly once and edits it", T, async () => {
+  for (const name of Object.keys(MUT)) assert.equal(typeof (await mutant(name)), "function", name);
+  assert.throws(() => splice(SRC, "no such anchor in Worker.js", "x"), /source drifted/);
+});
+
+// ---- the wire: two ends, a recorder, and a delivery mode ----
+// "sync": a message is delivered inside post(). "manual": queued until pump(). The sab message is recorded.
+const end = () => { const M = new Map(); return { on(t, f) { let s = M.get(t); if (!s) M.set(t, s = new Set()); s.add(f); return () => s.delete(f); }, emit(t, d) { for (const f of [...(M.get(t) || [])]) f(d); } }; };
+function wire(kind) {
+  const a = end(), b = end(), w = { a, b, sabs: [], posts: [] };
+  a.q = []; b.q = [];
+  const go = (me, peer, n) => {
+    me.post = (t, d) => {
+      w.posts.push([n, t, { ...d }]);
+      if (d && d.sab && !w.sabs.includes(d.sab)) w.sabs.push(d.sab);
+      if (kind === "sync") peer.emit(t, d); else peer.q.push([t, { ...d }]);
+    };
+    me.pump = (k = Infinity) => { let i = 0; while (me.q.length && i < k) { const m = me.q.shift(); me.emit(m[0], m[1]); i++; } return i; };
+  };
+  go(a, b, "P"); go(b, a, "C");
+  w.pump = () => { while (a.q.length || b.q.length) { a.pump(); b.pump(); } };
+  return w;
+}
+const hdr = (s) => new Int32Array(s, 0, 96);
+const seal = (w) => w.b.__lwMb.consumer.forEach((f) => f && f());
+const tick = () => new Promise((r) => setImmediate(r));
+const byes = (w) => w.posts.filter((x) => x[1] === "lw:mb:bye").length;
+const naks = (w) => w.posts.filter((x) => x[1] === "lw:mb:nak").map((x) => x[2].why);
+const TY = (t) => (t === "f64" ? Float64Array : Int32Array);
+
+// ======================= A2 scripted controls, one thread =======================
+test("A2 row 1: CAP 1, pushSlab inside onRecord gives 1 and the view is unchanged; headFirst gives 0 and overwrites", T, async () => {
+  const run = (mb) => {
+    const w = wire("sync"), L = { capacity: 1, slotWords: 2 }, o = [];
+    const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord: (v, f) => { const b = v[f]; o.push(w_p.pushSlab([9, 9], 0, 2, null, 0), b === v[f] ? "same" : "overwritten"); } });
+    const w_p = mb(w.a, L, { role: "producer", mode: "shared" });
+    assert.equal(w_p.pushSlab([1, 2], 0, 2, null, 0), 0);
+    c.drain();
+    return o.slice(0, 2);
+  };
+  assert.deepEqual(run(REF), [1, "same"]);
+  assert.deepEqual(run(await mutant("headFirst")), [0, "overwritten"]);
+});
+
+test("A2 row 2: CAP 4 full, seal, 4 more pushes give 4,4,4,4 and the drain is exact; sealFrees gives 0,0,0,0 and 4 wrong", T, async () => {
+  const run = (mb) => {
+    const w = wire("sync"); let wrong = 0, i = 0;
+    const L = { capacity: 4, slotWords: 2 };
+    const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord: (v, f) => { i++; if (v[f] !== i) wrong++; } });
+    const p = mb(w.a, L, { role: "producer", mode: "shared" });
+    for (let j = 1; j <= 4; j++) assert.equal(p.pushSlab([j, j], 0, 2, null, 0), 0);
+    seal(w);
+    const codes = [5, 6, 7, 8].map((j) => p.pushSlab([j, j], 0, 2, null, 0));
+    return { codes, drain: c.drain(), wrong };
+  };
+  assert.deepEqual(run(REF), { codes: [4, 4, 4, 4], drain: 4, wrong: 0 });
+  assert.deepEqual(run(await mutant("sealFrees")), { codes: [0, 0, 0, 0], drain: 4, wrong: 4 });
+});
+
+// Record 2 (index 1) of a CAP 4, words 1, slotWords 2 lane: its length word is element q * (words + 1) + words = 3 of the
+// ring, which starts at byte 384 (the layout header). Written from outside, as a corrupt or hostile peer would.
+const BADLEN = [["i32", 3], ["i32", -1], ["f64", 3], ["f64", -1], ["f64", 0.5], ["f64", NaN], ["f64", Infinity], ["f64", 2 ** 32]];
+function a2len(mb, type, x) {
+  const w = wire("sync"); let cb = 0;
+  const L = { capacity: 4, words: 1, slotWords: 2, type };
+  const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { cb++; } });
+  const p = mb(w.a, L, { role: "producer", mode: "shared" });
+  for (let j = 0; j < 2; j++) assert.equal(p.pushSlab([j, j], 0, 2, [j], 0), 0);
+  new (TY(type))(w.sabs[0], 384, 8)[1 * 2 + 1] = x;
+  const h = hdr(w.sabs[0]), d = c.drain();
+  return { drain: d, cb, attached: c.attached, STATE: h[65], HEAD: h[0] };
+}
+test("A2 row 3: a record length of slotWords+1 or -1 (f64 also 0.5, NaN) is drained once, kills the lane, HEAD stays on it; noLenCheck delivers both", T, async () => {
+  for (const [type, x] of BADLEN) {
+    assert.deepEqual(a2len(REF, type, x), { drain: 1, cb: 1, attached: false, STATE: 1, HEAD: 1 }, type + " " + x);
+  }
+  const m = await mutant("noLenCheck");
+  for (const [type, x] of BADLEN) {
+    const r = a2len(m, type, x);
+    assert.equal(r.cb, 2, "noLenCheck " + type + " " + x + ": 2 callbacks");
+    assert.equal(r.drain, 2);
+  }
+});
+
+// A fallback slab record whose array is longer than words + slotWords (here 1 + 2 = 3) or shorter than words (1) kills the lane.
+test("A2 fallback: a rec whose array is shorter than words or longer than words + slotWords is refused (0 callbacks, lane dead); noMaxLen delivers the long one", T, async () => {
+  const run = (mb, len) => {
+    const w = wire("sync"); let cb = 0;
+    const c = mb(w.b, { capacity: 4, words: 1, slotWords: 2 }, { role: "consumer", mode: "transfer", onRecord() { cb++; } });
+    w.b.emit("lw:mb:rec", { id: 0, gen: 1, w: 1, s: 2, r: new Int32Array(len) });
+    return [c.drain(), cb, c.pending];
+  };
+  assert.deepEqual(run(REF, 0), [0, 0, null]);
+  assert.deepEqual(run(REF, 4), [0, 0, null]);
+  assert.equal(run(await mutant("noMaxLen"), 4)[1], 1);
+});
+
+// ======================= A3 bad length =======================
+const BAD = [null, undefined, -1, 1.5, NaN, "1", 3, 2 ** 32]; // slotWords is 2, so 3 is slotWords + 1
+function a3(mb, state) {
+  // SAB path ("shared", attached) or fallback path ("transfer", window open); "closed" = no consumer yet.
+  const w = wire("manual"), L = { capacity: 4, slotWords: 2 };
+  const mode = state === "sab" ? "shared" : "transfer";
+  const p = mb(w.a, L, { role: "producer", mode });
+  let c = null;
+  if (state !== "closed") { c = mb(w.b, L, { role: "consumer", mode, onRecord() {} }); w.pump(); }
+  const tail = () => (w.sabs.length ? hdr(w.sabs[0])[32] : 0);
+  const n0 = w.posts.length, t0 = tail();
+  const src = [1, 2, 3];
+  const codes = BAD.map((l) => p.pushSlab(src, 0, l, null, 0));
+  const out = { codes, posts: w.posts.length - n0, tail: tail() - t0 };
+  if (state === "closed") return out;
+  // credit / room unchanged: all four good pushes are still accepted, the fifth is FULL.
+  out.good = [0, 1, 2, 3, 4].map(() => p.pushSlab(src, 0, 2, null, 0));
+  out.fullBad = p.pushSlab(src, 0, 9, null, 0);
+  p.dispose();
+  out.retired = [p.pushSlab(src, 0, 9, null, 0), p.pushSlab(src, 0, 1, null, 0)];
+  return out;
+}
+test("A3: a bad length gives 3 on the closed, fallback and SAB lane; TAIL, credit and the post count are unchanged; a full lane gives 3, a retired one 4", T, () => {
+  for (const state of ["closed", "fallback", "sab"]) {
+    const o = a3(REF, state);
+    assert.deepEqual(o.codes, [3, 3, 3, 3, 3, 3, 3, 3], state);
+    assert.equal(o.posts, 0, state + " posts");
+    assert.equal(o.tail, 0, state + " TAIL");
+    if (state === "closed") continue;
+    assert.deepEqual(o.good, [0, 0, 0, 0, 1], state + " credit / room unchanged");
+    assert.equal(o.fullBad, 3, state + " full lane");
+    assert.deepEqual(o.retired, [4, 4], state + " retired");
+  }
+});
+test("A3 control rangeOnly: null gives 0 on both paths", T, async () => {
+  const m = await mutant("rangeOnly");
+  for (const state of ["fallback", "sab"]) {
+    const o = a3(m, state);
+    assert.equal(o.codes[0], 0, "rangeOnly " + state + ": null gives 0");
+  }
+});
+
+// Layout values of a slab lane are refused at the door.
+const LAYOUT_BAD = () => {
+  const mk = (mb, l) => () => mb(wire("sync").a, l, { role: "producer", mode: "transfer" });
+  const out = [];
+  for (const sw of [0, -1, 1.5, NaN, "2", null]) out.push([mk, { capacity: 4, slotWords: sw }, /slotWords must be an integer >= 1/, "slotWords " + String(sw)]);
+  for (const x of [-1, 1.5, "1"]) out.push([mk, { capacity: 4, words: x, slotWords: 2 }, /words must be an integer >= 0 on a slab lane/, "words " + String(x)]);
+  return out;
+};
+const layoutResults = (mb) => LAYOUT_BAD().map(([mk, l, re, nm]) => { try { mk(mb, l)(); return nm + ": no throw"; } catch (e) { return re.test(e.message) ? "ok" : nm + ": " + e.message; } });
+test("layout: slotWords must be an integer >= 1 and words an integer >= 0 on a slab lane; slotZero, slotFrac, wordsFrac each let a bad value through", T, async () => {
+  assert.deepEqual(layoutResults(REF), LAYOUT_BAD().map(() => "ok"));
+  const bad = (r) => r.filter((x) => x !== "ok");
+  assert.deepEqual(bad(layoutResults(await mutant("slotZero"))), ["slotWords 0: no throw"]);
+  assert.deepEqual(bad(layoutResults(await mutant("slotFrac"))), ["slotWords 1.5: no throw", "slotWords NaN: no throw"]); // NaN < 1 is false too
+  assert.deepEqual(bad(layoutResults(await mutant("wordsFrac"))), ["words 1.5: lite-worker: mailbox layout.words must be an integer >= 1"]); // the generic door message, not the slab one
+});
+
+// ======================= A5 mismatch on the SAB, "shared" =======================
+const i1 = { capacity: 8, words: 1, slotWords: 1 }, i2 = { capacity: 8, words: 1, slotWords: 2 },
+  f1 = { capacity: 8, words: 1, slotWords: 1, type: "f64" }, fx2 = { capacity: 8, words: 2 }, fx1 = { capacity: 8, words: 1 };
+// [producer layout, consumer layout, nak why]
+const A5 = [[i1, i2, 1], [i2, i1, 1], [i2, f1, 4], [f1, i2, 4], [fx2, i1, 1], [i1, fx2, 1], [fx1, i1, 1], [i1, fx1, 1]];
+async function a5(mb, P, C, kind) {
+  const w = wire(kind);
+  const mk = (l) => mb(w.b, l, { role: "consumer", mode: "shared", onRecord() {} });
+  const c = mk(C), p = mb(w.a, P, { role: "producer", mode: "shared" });
+  w.pump();
+  const push = () => (P.slotWords ? p.pushSlab([1], 0, 1, [1], 0) : p.push([1, 1], 0));
+  const v = { strides: [p.byteLength, c.byteLength], naks: naks(w), push: push(), attached: [c.attached, p.attached] };
+  const reg0 = w.a.__lwMb.producer.size;
+  c.dispose(); await tick(); w.pump();
+  v.afterBye = [push(), p.pending, p.mode, p.attached];
+  p.dispose();
+  v.disposed = [push(), reg0, w.a.__lwMb.producer.size];
+  return v;
+}
+test("A5: a layout mismatch on the SAB naks (why 1 or 4), the push gives 5, never attached; a later bye leaves the REJECTED producer at 5, pending null; dispose() frees the id", T, async () => {
+  for (const kind of ["manual", "sync"]) for (const [P, C, why] of A5) {
+    const v = await a5(REF, P, C, kind), nm = kind + " " + JSON.stringify(P) + " -> " + JSON.stringify(C);
+    assert.deepEqual(v.naks, [why], nm + " why");
+    assert.equal(v.push, 5, nm);
+    assert.deepEqual(v.attached, [false, false], nm);
+    assert.deepEqual(v.afterBye, [5, null, "shared", false], nm + " after the bye");
+    assert.deepEqual(v.disposed, [4, 1, 0], nm + " dispose frees the id");
+  }
+  // CAP 8, words 1: both slab strides are 896 (the plan's number), also across i32 x 2 against f64 x 1
+  for (const [P, C] of [[i1, i2], [i2, i1], [i2, f1], [f1, i2]]) {
+    const v = await a5(REF, P, C, "sync");
+    assert.deepEqual(v.strides, [896, 896]);
+  }
+});
+test("A5 control round70: slotB rounded to 8 makes i32 x 1 and i32 x 2 attach", T, async () => {
+  const m = await mutant("round70");
+  for (const kind of ["manual", "sync"]) for (const [P, C] of [[i1, i2], [i2, i1]]) {
+    const v = await a5(m, P, C, kind);
+    assert.deepEqual(v.attached, [true, true], kind);
+    assert.equal(v.push, 0, kind);
+  }
+  // i32 x 2 against f64 x 1 differs by TYPE, so round70 does not touch it (why 4)
+  const v = await a5(m, i2, f1, "sync");
+  assert.deepEqual(v.naks, [4]);
+});
+test("A5 control rejectedBye: a bye that retires a REJECTED producer gives 4", T, async () => {
+  const m = await mutant("rejectedBye");
+  for (const kind of ["manual", "sync"]) for (const [P, C] of [[i1, i2], [fx2, i1]]) {
+    const v = await a5(m, P, C, kind);
+    assert.equal(v.afterBye[0], 4, kind);
+  }
+});
+
+// ======================= A6 mismatch on the fallback, CAP 4 =======================
+const FX = (words) => ({ capacity: 4, words }), SL = (words, slotWords) => ({ capacity: 4, words, slotWords });
+const PAIRS = [
+  ["fixed 2 -> slab 1+2", FX(2), SL(1, 2)], ["slab 1+2 -> fixed 2", SL(1, 2), FX(2)],
+  ["slab 1+2 -> slab 2+1", SL(1, 2), SL(2, 1)], ["slab 1+2 -> slab 1+3", SL(1, 2), SL(1, 3)],
+];
+const MODES = [["auto", "auto"], ["auto", "transfer"], ["transfer", "auto"], ["transfer", "transfer"]];
+// kind: "m" manual, window open and the offer read; "me" manual, window open, offer unread; "s" sync (delivers inside post()).
+function a6(mb, P, C, pm, cm, kind, len) {
+  const w = wire(kind === "s" ? "sync" : "manual"); let cb = 0;
+  const c = mb(w.b, C, { role: "consumer", mode: cm, onRecord() { cb++; } }), p = mb(w.a, P, { role: "producer", mode: pm });
+  if (kind === "me") w.a.pump(1); else if (kind === "m") w.pump();
+  const z = [], push = () => z.push(P.slotWords ? p.pushSlab([1, 1, 1], 0, len, [1, 1], 0) : p.push([1, 1], 0));
+  for (let i = 0; i < 5; i++) push();
+  const at5 = p.pending;
+  w.pump(); c.drain(); w.pump(); push(); push();
+  return { pushes: z.join(), cb, att: [c.attached, p.attached], pend: [at5, p.pending, c.pending], byes: byes(w) };
+}
+const lensOf = (P) => (P.slotWords ? [0, 1, 2] : [2]);
+test("A6: a layout mismatch on the fallback: 0 callbacks, attached false, one bye, pending 4 then null, pushes 0,0,0,0,1 then 4 (on a wire that delivers inside post(): 0 then 4)", T, () => {
+  for (const [nm, P, C] of PAIRS) for (const [pm, cm] of MODES) for (const kind of ["m", "me", "s"]) for (const len of lensOf(P)) {
+    const r = a6(REF, P, C, pm, cm, kind, len), at = nm + " " + pm + "/" + cm + " " + kind + " len " + len;
+    assert.equal(r.cb, 0, at);
+    assert.deepEqual(r.att, [false, false], at);
+    assert.equal(r.byes, 1, at);
+    assert.equal(r.pend[1], null, at);
+    assert.equal(r.pend[2], null, at);
+    if (kind === "s") assert.equal(r.pushes, "0,4,4,4,4,4,4", at);
+    else { assert.equal(r.pushes, "0,0,0,0,1,4,4", at); assert.equal(r.pend[0], 4, at); }
+  }
+});
+const KILLED = (r) => r.cb === 0 && r.byes === 1;
+const LEAKED = { pushes: "0,0,0,0,1,0,0", cb: 4, byes: 0 };
+test("A6 control sameField (slab posts v): fails slab 1+2 -> fixed 2 at length 1, 4 callbacks", T, async () => {
+  const m = await mutant("sameField"), [, P, C] = PAIRS[1];
+  for (const [pm, cm] of MODES) for (const kind of ["m", "me", "s"]) {
+    const r = a6(m, P, C, pm, cm, kind, 1);
+    assert.deepEqual({ pushes: r.pushes, cb: r.cb, byes: r.byes }, LEAKED, pm + "/" + cm + " " + kind);
+    assert.ok(!KILLED(r));
+  }
+});
+test("A6 control noShape (no w / s test): fails slab 1+2 -> 2+1 at length 1 and slotWords 2 -> 3 at every length, 4 callbacks", T, async () => {
+  const m = await mutant("noShape");
+  for (const [pm, cm] of MODES) for (const kind of ["m", "me", "s"]) {
+    const r = a6(m, SL(1, 2), SL(2, 1), pm, cm, kind, 1);
+    assert.deepEqual({ pushes: r.pushes, cb: r.cb, byes: r.byes }, LEAKED, "2+1 " + pm + "/" + cm + " " + kind);
+    for (const len of [0, 1, 2]) {
+      const q = a6(m, SL(1, 2), SL(1, 3), pm, cm, kind, len);
+      assert.deepEqual({ pushes: q.pushes, cb: q.cb, byes: q.byes }, LEAKED, "1+3 " + pm + "/" + cm + " " + kind + " len " + len);
+    }
+  }
+});
+test("A6 control fieldAndShape (both together): fails fixed 2 -> slab 1+2, 4 callbacks; each alone cannot", T, async () => {
+  const both = await mutant("fieldAndShape"), [, P, C] = PAIRS[0];
+  for (const [pm, cm] of MODES) for (const kind of ["m", "me", "s"]) {
+    const r = a6(both, P, C, pm, cm, kind, 2);
+    assert.deepEqual({ pushes: r.pushes, cb: r.cb, byes: r.byes }, LEAKED, pm + "/" + cm + " " + kind);
+  }
+  // RESULT section 2: on this pair neither mutant alone changes anything, so only the pair above is a gate for the two.
+  for (const name of ["sameField", "noShape"]) {
+    const r = a6(await mutant(name), P, C, "auto", "auto", "m", 2);
+    assert.ok(KILLED(r), name + " alone is killed by the engine's other check on this pair");
+  }
+});
+test("A6 control noByeKill: the pushes stay at 1 and no bye is sent", T, async () => {
+  const m = await mutant("noByeKill");
+  for (const [nm, P, C] of PAIRS) for (const kind of ["m", "me", "s"]) {
+    const r = a6(m, P, C, "auto", "auto", kind, 1);
+    assert.equal(r.pushes, "0,0,0,0,1,1,1", nm + " " + kind);
+    assert.equal(r.byes, 0, nm + " " + kind);
+  }
+});
+
+// ======================= A7 pending =======================
+// The ring: CAP 8, slotWords 2, words 0. Cells are [producer.pending, consumer.pending].
+function tableOf(mb) {
+  const L = { capacity: 8, slotWords: 2 }, out = {};
+  const mk = (mode, on) => {
+    const w = wire("manual"), r = { w };
+    r.c = mb(w.b, L, { role: "consumer", mode, onRecord: on ? (...a) => on(r, ...a) : () => {} });
+    r.p = mb(w.a, L, { role: "producer", mode });
+    r.put = (n) => { let z = 0; for (let i = 0; i < n; i++) if (r.p.pushSlab([1, 2], 0, 2, null, 0) === 0) z++; return z; };
+    r.v = () => [r.p.pending, r.c.pending];
+    return r;
+  };
+  let r = mk("transfer"); r.w.pump(); r.put(5);
+  out.fbInFlight = r.v(); r.w.pump(); out.fbReceived = r.v();
+  r.c.drain(); out.drainedAckInFlight = r.v(); r.w.pump(); out.ackHandled = r.v();
+  r = mk("shared"); r.w.pump(); r.put(5); out.sab5 = r.v(); r.c.drain(); out.sabDrained = r.v(); r.put(9); out.sabFull = r.v();
+  r = mk("auto"); r.w.b.pump(); r.w.a.pump(1); // the hello opens the window
+  r.put(3); r.w.a.pump(); out.three = r.v(); out.threeAttached = r.p.attached; r.put(4); out.plus4 = r.v(); r.w.b.pump(); out.threeReceived = r.v();
+  r = mk("shared"); r.w.pump(); r.put(5); seal(r.w); r.put(2); out.sealedPlus2 = r.v(); out.sealedDrain = [r.c.drain(), ...r.v()];
+  r = mk("shared"); r.w.pump(); r.put(5); r.p.dispose(); out.retired = r.v();
+  const p2 = mb(r.w.a, L, { role: "producer", mode: "shared" }); r.w.pump(); out.p2Parked = [p2.pending, r.c.pending];
+  r = mk("shared"); r.w.pump(); r.put(5); hdr(r.w.sabs[0])[32] = 900; out.tail900 = r.v();
+  r = mk("shared"); r.w.pump(); r.put(5); r.c.dispose(); out.consumerDisposed = r.v();
+  let ins = null, k = 0;
+  r = mk("shared", (x) => { if (++k === 3) ins = x.v(); }); r.w.pump(); r.put(5); r.c.drain(); out.inside3of5 = ins;
+  return out;
+}
+test("A7 table: pending of the producer / consumer in every state of the plan (CAP 8)", T, () => {
+  const t = tableOf(REF);
+  assert.deepEqual(t.fbInFlight, [5, 0]);                 // fallback, 5 in flight
+  assert.deepEqual(t.fbReceived, [5, 5]);                 // ... received
+  assert.deepEqual(t.drainedAckInFlight, [5, 0]);         // drained, ack in flight
+  assert.deepEqual(t.ackHandled, [0, 0]);                 // ... handled
+  assert.deepEqual(t.sab5, [5, 5]);                       // SAB 5
+  assert.deepEqual(t.sabDrained, [0, 0]);                 // drained
+  assert.deepEqual(t.sabFull, [8, 8]);                    // full
+  assert.equal(t.threeAttached, true);
+  assert.deepEqual(t.three, [3, 0]);                      // 3 fallback in flight
+  assert.deepEqual(t.plus4, [7, 0]);                      // ... + 4 in the SAB
+  assert.deepEqual(t.threeReceived, [7, 7]);              // the same, the 3 received
+  assert.deepEqual(t.sealedPlus2, [null, 5]);             // sealed with 5, P pushes 2 more
+  assert.deepEqual(t.sealedDrain, [5, null, 0]);          // then drained: 5 delivered, P null, C 0
+  assert.deepEqual(t.retired, [null, 5]);                 // producer retired, 5 left on the SAB
+  assert.deepEqual(t.p2Parked, [0, 5]);                   // P2 parked behind 5
+  assert.deepEqual(t.tail900, [null, null]);              // TAIL 900
+  assert.deepEqual(t.consumerDisposed, [null, null]);     // consumer disposed
+  assert.deepEqual(t.inside3of5, [3, 3]);                 // inside record 3 of 5
+});
+test("A7 controls: noState (sealed P reads 7) and noGate (row 4: C reads 4)", T, async () => {
+  const s = tableOf(await mutant("noState")), g = tableOf(await mutant("noGate"));
+  assert.deepEqual(s.sealedPlus2, [7, 5]);
+  assert.deepEqual(g.plus4, [7, 4]);
+});
+
+// ---- seeded lanes: 32-bit xorshift, two independent streams per lane (shape and operations) ----
+const rng = (s) => { s = s | 0 || 0x2545f491; return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return s >>> 0; }; };
+const K1 = 0x9e3779b1, K2 = 0x85ebca6b;
+function walk(mb, N) {
+  const R = { lanes: 0, slabLanes: 0, drains: 0, cNull: 0, cWrong: 0, pReads: 0, pLow: 0, sabDrains: 0, seals: 0, redisposed: 0, modes: { shared: 0, auto: 0, transfer: 0 }, first: [] };
+  for (let seed = 1; seed <= N; seed++) {
+    const rs = rng(Math.imul(seed, K1)), ro = rng(Math.imul(seed, K2));
+    for (let i = 0; i < 8; i++) { rs(); ro(); }
+    const cap = 1 << rs() % 5, slab = rs() % 2, L = slab ? { capacity: cap, words: 1, slotWords: 3 } : { capacity: cap, words: 1 };
+    const mode = ["shared", "auto", "transfer"][rs() % 3], pm = rs() % 4 === 0 ? "transfer" : mode, consFirst = rs() % 2 === 1;
+    const w = wire("manual");
+    R.lanes++; R.slabLanes += slab; R.modes[mode]++;
+    let p = null, acc = 0, sealed = false, tag = 0;
+    const del = new Map();
+    const mkC = () => mb(w.b, L, { role: "consumer", mode, onRecord(v, o, l, m, mo) { const t = slab ? m[mo] : v[o]; const g = t >> 16; del.set(g, (del.get(g) || 0) + 1); } });
+    const mkP = () => { tag++; acc = 0; p = mb(w.a, L, { role: "producer", mode: pm }); };
+    let c = consFirst ? mkC() : null; mkP(); if (!c) c = mkC();
+    for (let st = 0; st < 60; st++) {
+      const x = ro() % 24;
+      if (x < 8) { acc++; const t = tag * 65536 + acc, z = slab ? p.pushSlab([1, 2, 3], 0, ro() % 4, [t], 0) : p.push([t], 0); if (z !== 0) acc--; }
+      else if (x < 12) w.a.pump(1 + ro() % 3); else if (x < 16) w.b.pump(1 + ro() % 3);
+      else if (x < 21) {
+        const b = c.pending, d = c.drain(); R.drains++;
+        if (b === null) { R.cNull++; if (d !== 0) { R.cWrong++; if (R.first.length < 5) R.first.push([seed, st, "null but " + d]); } }
+        else if (b !== d) { R.cWrong++; if (R.first.length < 5) R.first.push([seed, st, b, d]); }
+        if (c.attached) R.sabDrains++;
+      }
+      else if (x === 21 && st > 20) { p.dispose(); if (p.pending !== null) R.pLow++; mkP(); R.redisposed++; }
+      else if (x === 22 && st > 45 && !sealed) { sealed = true; R.seals++; seal(w); }
+      const q = p.pending; R.pReads++;
+      if (q !== null && q < acc - (del.get(tag) || 0)) { R.pLow++; if (R.first.length < 5) R.first.push([seed, st, "P low", q, acc, del.get(tag) || 0]); }
+    }
+  }
+  return R;
+}
+test("A7 seeded: on 2,000 lanes (half slab) a non-null consumer.pending equals the next drain(), and the producer's count is never below what is undelivered", T, () => {
+  const R = walk(REF, 2000);
+  assert.equal(R.cWrong, 0, JSON.stringify(R.first));
+  assert.equal(R.pLow, 0, JSON.stringify(R.first));
+  // coverage floors (guards on the generator, not expected values)
+  assert.equal(R.lanes, 2000);
+  assert.ok(R.slabLanes >= 800 && R.slabLanes <= 1200, "slab lanes " + R.slabLanes);
+  for (const k of Object.keys(R.modes)) assert.ok(R.modes[k] >= 400, "mode " + k + " " + R.modes[k]);
+  assert.ok(R.drains >= 15000, "drains " + R.drains);
+  assert.ok(R.sabDrains >= 4000, "SAB drains " + R.sabDrains);
+  assert.ok(R.cNull >= 1, "dead-consumer reads " + R.cNull);
+  assert.ok(R.seals >= 100, "seals " + R.seals);
+  assert.ok(R.redisposed >= 500, "producer replacements " + R.redisposed);
+  assert.ok(R.pReads >= 100000, "producer reads " + R.pReads);
+});
+test("A7 control noGate: the seeded lanes see it (a wrong consumer count); noState they cannot, only the table row", T, async () => {
+  const R = walk(await mutant("noGate"), 2000);
+  assert.ok(R.cWrong >= 1, "noGate wrong reads " + R.cWrong);
+});

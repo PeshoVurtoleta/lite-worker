@@ -23,7 +23,7 @@
 //     most 8 rounds);
 //   - garbage too small to fill the new space once in a window: an op that
 //     allocates rarely can read 0;
-//   - other record sizes: W is 4 in every lane;
+//   - other record sizes: W is 4 in every lane, and a slab lane's slot is 4 too;
 //   - a major GC inside an L9 window: measureOps reads its summary before the
 //     observer runs, so L9 does not judge it. The GC lane's major leg holds that
 //     rule;
@@ -55,7 +55,7 @@ const log = (s) => process.stderr.write(s + "\n");
 const SAB_OK = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined";
 const immediate = () => new Promise((r) => setImmediate(r));
 
-const CAP = 64, W = 4;
+const CAP = 64, W = 4, SLOT_W = 4;
 const WORKERS = 4, ISOLATES = 1 + WORKERS;     // isolate 0 is main
 const typeOf = (isolate) => (isolate <= 2 ? "i32" : "f64");
 
@@ -278,6 +278,14 @@ const okOp = (x) => (i) => {
   return r === mailbox.OK ? 1 : 0;
 };
 
+// 0 to SLOT_W slot words, and W fixed ones.
+const pushSlabAt = (x, i) => x.prod.pushSlab(x.src, (i & (CAP - 1)) * W, i % (SLOT_W + 1), x.src, (i & (CAP - 1)) * W);
+const slabOp = (x) => (i) => {
+  const r = pushSlabAt(x, i);
+  fourth(x, i);
+  return r === mailbox.OK ? 1 : 0;
+};
+
 // op(x) returns the op; the op returns 1 when it took the branch the row is for.
 const ROWS = [
   { name: "ok-i32", type: "i32", op: okOp },
@@ -298,6 +306,8 @@ const ROWS = [
   } },
   { name: "retired", type: "i32", init: (x) => { x.prod.dispose(); },
     op: (x) => (i) => (pushAt(x, i) === mailbox.RETIRED ? 1 : 0) },
+  { name: "slab-i32", type: "i32", slotWords: SLOT_W, op: slabOp },
+  { name: "slab-f64", type: "f64", slotWords: SLOT_W, op: slabOp },
 ];
 
 // The controls: ok-i32 plus one allocation per op. `cell` is a generic array, so
@@ -315,18 +325,22 @@ const OBJECT = { name: "object", type: "i32", op: (x) => {
 const BLIND = "box under L9's gate";
 
 /** Build a row's lane, send one record through it for its SAB, hand it to `body`, dispose it. */
-async function withLane({ name, type, cap = CAP, init, op }, body) {
+async function withLane({ name, type, cap = CAP, slotWords, init, op }, body) {
   const [pt, ct] = pairTyped(), layout = { capacity: cap, words: W, type }, acc = new Int32Array(1);
   const x = { prod: null, cons: null, src: fillSrc(type, CAP), h: null };
+  if (slotWords !== undefined) layout.slotWords = slotWords;
   try {
     let sab = null;
     x.prod = mailbox(pt, layout, { role: "producer", mode: "shared" });
-    x.cons = mailbox(ct, layout, { role: "consumer", mode: "shared", onRecord: (v, off) => {
+    x.cons = mailbox(ct, layout, { role: "consumer", mode: "shared", onRecord: slotWords === undefined ? (v, off) => {
       if (sab === null) sab = v.buffer;
       acc[0] = (acc[0] + v[off]) | 0;
+    } : (v, off, len, m, at) => {
+      if (sab === null) sab = v.buffer;
+      acc[0] = (acc[0] + v[off] + len + m[at]) | 0;
     } });
     await until(() => x.prod.attached && x.cons.attached, "M9 " + name + " attach");
-    if (pushAt(x, 0) !== mailbox.OK || x.cons.drain() !== 1) throw fail("the first record was not delivered");
+    if ((slotWords === undefined ? pushAt : pushSlabAt)(x, 0) !== mailbox.OK || x.cons.drain() !== 1) throw fail("the first record was not delivered");
     x.h = L.hdr(sab);
     if (init) init(x);
     return await body(op(x));
@@ -441,7 +455,7 @@ function judgeGc(box) {
   for (const { name } of ROWS) judged += judge(name, gcWhy);
   for (const { name } of [BOX, OBJECT]) judged += judge(name, dropsWhy);
   judged += judge(BLIND, probeWhy);
-  if (judged !== 20 || box.length !== 20) bad.push(judged + " reports judged of " + box.length + ", not 20");   // 10 rows x 2 isolates
+  if (judged !== 24 || box.length !== 24) bad.push(judged + " reports judged of " + box.length + ", not 24");   // 12 rows x 2 isolates
   if (bad.length !== 0) throw fail("M9 GC " + bad.join(" | "));
 }
 

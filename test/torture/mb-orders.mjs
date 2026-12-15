@@ -48,8 +48,8 @@
 // operations, in order; real postMessage timing, a transport that delivers inside
 // post(), and so a post() nested in another, are not covered (tests "PR-1 A16", "PR-1b
 // A23" and "PR-1b A26" in test/mailbox.test.js nest posts). Two threads, one transport
-// each, one lane, i32, two words (tKill's consumer has one); no slab, no waiting. The
-// final pushes and drains of each order run one whole call at a time. A lw:mb:rec post
+// each, one lane, i32, two words (tKill's consumer has one), or one word and a slot of two;
+// no waiting. The final pushes and drains of each order run one whole call at a time. A lw:mb:rec post
 // that throws after it was sent is not armed here: it breaks the lane today, and `npm run
 // orders` shows it on its own red line. Layout refusals (why 1 to 5) are not walked, nor
 // is why 7 sent from inside the lw:mb:rec listener: two honest ends do not get there. Of
@@ -104,6 +104,7 @@ const WAIT_MS = 10000, WAITS = 12;      // silence: WAITS waits in a row, so a s
 //   arms      "rec after": only that throw, which the other rows leave out
 //   refuse    the consumer is made in mode "transfer", so it refuses the SAB
 //   wordsC    the words of the consumer's layout, where it is not the producer's
+//   slab      both ends use a slab lane: words 1, slotWords 2, records of 1 or 2 slot words
 //   end       the code of the last push(): 0 a live lane, 4 a retired one, null not judged
 //   leaves    with end 0: a consumer ends, and another follows. RETIRED is then as good as a
 //             live lane, if the producer had sent: what it accepted may miss up to 2 x CAP
@@ -182,6 +183,13 @@ export const SCENARIOS = [
   { name: "tKill", cap: 2, wordsC: 1, setup: "PM CM ~", start: "P refused, C refused, queued 0/0, pushed 0, got 0",
     p: "PP", c: "D", bound: 2, throws: 1, end: 4, noBye: 1 },
 
+  // The slab lane: the twins of steady2, steady1, handT, tHand and sealT.
+  { name: "sSteady2", cap: 2, slab: true, setup: ATTACH, start: AT_ATTACH, p: "PPPP", c: "DDD", bound: 2, end: 0, saw: "sab" },
+  { name: "sSteady1", cap: 1, slab: true, setup: ATTACH, start: AT_ATTACH, p: "PPP", c: "DDD", bound: 2, end: 0, saw: "sab" },
+  { name: "sHandT", cap: 2, slab: true, setup: FB1, start: AT_FB1, p: "PP", c: "D", bound: 2, end: 0, saw: "fb sab" },
+  { name: "stHand", cap: 2, slab: true, setup: FB1, start: AT_FB1, p: "P", c: "D", bound: 2, throws: 1, end: 0, saw: "fb sab" },
+  { name: "sSealT", cap: 2, slab: true, setup: FB1, start: AT_FB1, p: "P", c: "SD", bound: 2, end: null, saw: "fb sab seal" },
+
   // --long only.
   { name: "handover", cap: 2, setup: "PM CM", start: AT_BOTH, p: "PPP", c: "DD", bound: 2, end: 0, saw: "fb sab", long: true },
   { name: "sealTD", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "DSD", bound: 2, end: null, saw: "fb sab seal", long: true },
@@ -245,6 +253,9 @@ export const SITES = [
 // fresh threads, and must give the same verdict. The twin of a control is the row itself.
 // ---------------------------------------------------------------------------
 const NO_THROW = "no throw";
+const S_COPY = "        for (var j = 0; j < len; j++) sv[e + j] = src[off + j];\n";
+const S_PUBLISH = "        Atomics.store(i32, 32, (at + 1) | 0);\n";
+const S_GIVE = "      onRecord(sl, q * slotW, ln, v, r);\n", S_NEXT = "      pos = (pos + 1) | 0;\n      Atomics.store(hv, 0, pos);\n";
 const COPY = "        for (var k = 0; k < w; k++) pv[b + k] = src[off + k];\n";
 const PUBLISH = "        Atomics.store(i32, 32, (t + 1) | 0);\n";
 const GIVE = "          onRecord(v, (h & mask) * w);\n", NEXT = "          h = (h + 1) | 0;\n          Atomics.store(hv, 0, h);\n";
@@ -304,6 +315,12 @@ export const CONTROLS = [
   { id: "noHas", row: "tMakeC", want: "closed", cut: [["if (reg.has(id)) return;", ""]] },
   { id: "noState", row: "tEnds", want: "full", need: ["bye dispose@X before"],
     cut: [["if (!sealed) reg.delete(id);\n      if (i32 !== null) Atomics.store(i32, 65, 1);", "if (!sealed) reg.delete(id);"]] },
+  // The slab lane: its own copy, its own HEAD store, and the two rules it shares with the
+  // fixed lane's switch: FBN in the SAB, and a rec post that threw takes its count back.
+  { id: "sPublishFirst", row: "sSteady2", want: "payload", cut: [[S_COPY + S_PUBLISH, S_PUBLISH + S_COPY]] },
+  { id: "sHeadFirst", row: "sSteady1", want: "order", cut: [[S_GIVE + S_NEXT, S_NEXT + S_GIVE.replace("ln,", "v[r + uw],")]] },
+  { id: "noFbn", row: "sHandT", want: "lost", cut: [["Atomics.store(i32, 33, fbn);", ";"]] },
+  { id: "noUndo", row: "stHand", want: "lost", need: ["rec slow@P before"], cut: [["        if (fbn !== last) { credit++; fbn = (fbn - 1) | 0; }\n", ""]] },
   // The checker itself: an unknown method must not pass behind a try / catch, and a walk
   // that was cut short must not count as one that finished.
   { id: "unknownMethod", row: "steady1", want: "threw", text: "Atomics.sub",
@@ -446,6 +463,7 @@ function begin(run, row, check) {
   ctl[T.CAP] = row.cap;
   ctl[T.REFUSE] = row.refuse ? 1 : 0;
   ctl[T.WORDS_C] = row.wordsC || 2;
+  ctl[T.SLAB] = row.slab ? 1 : 0;
   whole(run, 0, T.RESET); whole(run, 1, T.RESET);
   for (const m of row.moves) if (m === null) flush(run); else whole(run, m[0], m[1]);
   if (ctl[T.ERR] !== 0) throw fail("MO " + row.name + ": setup error: " + errorText(run));

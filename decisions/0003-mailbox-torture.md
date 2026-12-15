@@ -61,6 +61,8 @@ needs it is blocked and M3 must say so.
   the 128 B gap between two lanes of one SAB is exercised by no tier until a
   multi-lane SAB exists.
 - **D3.** The slab bitmap layout is documented (C6-s, `slabRestOk`).
+  Superseded for SPSC lanes 2026-12-15 (B5a, Q-S1): the slab layout documented is the one of "M3 decisions" D3 below,
+  with no bitmap. `slabRestOk` and C6-s are kept for M5's bitmap, if M5 builds one.
 - **D4.** `Atomics.waitAsync` is looked up at construction or later, never at
   module load, so L10's arm counter can wrap it.
 - **D5.** The MPMC layout is documented at M5.
@@ -96,8 +98,8 @@ needs it is blocked and M3 must say so.
   and the GC lane (F-07). It is its own worker entry, mode `probe`:
   mb-entry.mjs has no such mode.
 - `test/torture/mb-firing.mjs` (2026-12-13, a24d22d): the G4 runner (T-06) for
-  C1-r and C2-r. NOT part of `npm run torture`. It refuses C6-r (needs the
-  slab, B5a) and C10-r (needs waitAsync, B5b) with exit 64. Before every set it
+  C1-r and C2-r. NOT part of `npm run torture`. It refuses C6-r (void for an SPSC slab lane, which has no free bits; kept for M5)
+  and C10-r (needs waitAsync, B5b) with exit 64. Before every set it
   checks itself: the fault forced by hand on one thread, canned reports, a
   silent, a crashed and a hung child, and the correct build in the mutant's
   slot.
@@ -123,7 +125,7 @@ the verdict.
 | L3 | mailbox.mjs, mb-layout.mjs | main + 1 worker | `oracleOk` + TAIL < 0 |
 | L4 | mailbox.mjs | main only | `fullAcctOk`, 0 exhaustion |
 | L5 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | K (d3: K + 1) delivered (B4, 2026-12-13) |
-| L6 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker (M5: 4+4) | stamp, `slabRestOk` |
+| L6 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker (M5: 4+4) | stamp (B5a, 2026-12-15: `slabRestOk` is M5's; the slab lane's L6 is B6, not built) |
 | L7 | mailbox.mjs, mb-entry.mjs, mb-layout.mjs | main + 3 generations x 1 worker | `oracleOk`, 0 stale |
 | L8 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | `oracleOk`, `windowBad`, `handshakeWhy` (B4, 2026-12-13) |
 | L9 | mailbox-alloc.mjs | main + 4 workers | one judged reading of 100,000 ops <= 8 B/op, per isolate (T-04) |
@@ -153,16 +155,20 @@ again (T-04).
   while idle, the oracle is exact.
 - **L4 slow consumer.** Single thread. CAP accepted, then FULL;
   `fullAcctOk` holds (accepted + FULL = attempted, accepted = delivered).
-  With SLOTS = CAP + 1, 1e5 mixed ops return SLAB_EXHAUSTED 0 times. With
-  SLOTS = CAP - 1 it must be returned at least once (proves the path
-  exists). `len` greater than the slot size returns SLOT_TOO_SMALL.
-  Deterministic: one thread, no interleaving.
+  Superseded for SPSC lanes 2026-12-15 (B5a, Q-S1): on a slab lane 1e5 mixed ops return
+  SLAB_EXHAUSTED 0 times and SLOT_TOO_SMALL at least once. (There is no SLOTS = CAP - 1 leg: SLOTS is
+  CAP and code 2 is never returned.) `len` greater than the slot size returns SLOT_TOO_SMALL.
+  Deterministic: one thread, no interleaving. The 1e5-op slab leg is B6's; B5a's unit tests give the
+  codes (test/mailbox-slab.test.js "A3:").
+  (Old text: with SLOTS = CAP + 1, 1e5 mixed ops return SLAB_EXHAUSTED 0 times; with SLOTS = CAP - 1 it
+  must be returned at least once.)
 - **L5 death between write and publish.** See T-03.
-- **L6 contended.** Real threads. A 32-slot slab (one bitmap word), 1
-  producer worker allocating, main freeing. Each slot is stamped with its
-  record id and checked all-equal (the T3 shape, `torture.mjs:368`);
-  `slabRestOk` at rest (popcount 0 once every record is drained). M5 adds the
-  MPMC CAP 4 queue with 4 x 4 threads. Deterministic: stamp equality and the
+- **L6 contended.** Real threads. A slab lane with CAP 32 (B5a, 2026-12-15, replacing "a 32-slot slab (one
+  bitmap word)"), 1 producer worker, main consuming. Each slot is stamped with its
+  record id and checked all-equal (the T3 shape, `torture.mjs:368`).
+  `slabRestOk` (popcount at rest) has nothing to count on an SPSC lane and is kept for M5's bitmap, if M5
+  builds one. M5 adds the MPMC CAP 4 queue with 4 x 4 threads. Built here (B5a): the thread legs of
+  test/mailbox-slab-copy.test.js "B5a A1" (36 cells, a producer on a thread); the L6 tier lane is B6. Deterministic: stamp equality and the
   rest popcount hold for every interleaving of a correct build.
 - **L7 respawn.** 3 generations of 1 worker each. After retire, the test
   writes into the tapped old SAB through `mb-layout` and stores TAIL: 0
@@ -196,8 +202,8 @@ again (T-04).
   its SAB as `self.__mbTap`.
 - The test body pushes K records through the real API, then writes record
   K + 1 through `mb-layout` at `Atomics.load(TAIL) & (CAP - 1)`: d1 writes
-  W/2 words; d2 writes all W words; d4 also sets the record's slab bit and
-  slot. Then `process.exit(0)` without storing TAIL.
+  W/2 words; d2 writes all W words; d4 also writes the record's slot and its length element
+  (B5a, 2026-12-15; there is no slab bit). Then `process.exit(0)` without storing TAIL.
 - d3 exits right after the TAIL store: the control; K + 1 must be delivered.
 - K = 0, 1, CAP - 1, plus one run on a wrapped lane.
 - On 'exit', main drains then retires. Exactly K records (d3: K + 1) arrive,
@@ -309,8 +315,8 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C4 | SPLICE | the FULL return removed | `fullAcctOk` | DETERMINISTIC |
 | C5-s | MODEL (M5) | racy MPMC claim interleaving | `oracleOk` (exactly-once results) | DETERMINISTIC |
 | C5-r | SPLICE (M5) | load + store claim in L6, 4 x 4 | `oracleOk` dup / missing | after G4 |
-| C6-s | MODEL | writer loads the bitmap word, the real drain frees a slot, the writer stores word\|bit; popcount ends at 1 | `slabRestOk` | DETERMINISTIC |
-| C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4 |
+| C6-s | MODEL | writer loads the bitmap word, the real drain frees a slot, the writer stores word\|bit; popcount ends at 1 | `slabRestOk` | DETERMINISTIC. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. |
+| C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. Their place on the slab lane: two splices, headFirst (HEAD stored before the callback) and sealFrees (the seal moves HEAD up to TAIL). headFirst: tier MO row sSteady1, control sHeadFirst; sealFrees: test/mailbox-slab.test.js "A2 row 2". L6's stamp check on them is B6. |
 | C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC |
 | C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, `torture.mjs:745-770` | mode === "transfer" | DETERMINISTIC |
 | C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `torture.mjs:645-659`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
@@ -339,7 +345,7 @@ and C10 each have -s and -r twins. C3, C3c, C4, C7, C8, C9, C11 have no
 real-thread twin.
 
 C5-r and C6-r are L6's contention witnesses (`RESEARCH.md` 4.4): a scripted
-twin cannot replace them. Precedent, not a firing rate: `RESEARCH.md` 7.2's
+twin cannot replace them. (B5a, 2026-12-15: C6-r is void for an SPSC slab lane; M5 may need it.) Precedent, not a firing rate: `RESEARCH.md` 7.2's
 racy control (3 producers x 500 k) delivered 228, with 38 violations and
 1,499,772 missing (Apple M4 Pro, Node v26.8.2, load ~2.6-2.9, one run,
 PRELIMINARY).
@@ -449,7 +455,7 @@ and M-08 (Amendment A4).
 Decided (see Q6 in "M3 decisions" and the B3a note): REJECTED is push
 code 5; `lw:mb:nak {id, gen, why}` and `lw:mb:ack {id, gen, delivered,
 attached}` (B3a-3; was credit) are the payloads. (PR-1, 2026-12-13: a fallback
-record is `lw:mb:rec {id, gen, v}`.) (Was: open, M3's pick as M-04 says for the
+record is `lw:mb:rec {id, gen, v}`; B5a, 2026-12-15: `{id, gen, w, s, r}` on a slab lane.) (Was: open, M3's pick as M-04 says for the
 other four outcomes.)
 
 ## T-08 -- M3 B0 parity
@@ -495,19 +501,24 @@ proposed; none is code yet.
   line (`Worker.js:535-536`). SPLICE anchors are literal statements that
   each occur exactly once in `_source`: A_PUBLISH (the TAIL store), A_FULL,
   A_WRAP (`((t - h) | 0)`), A_ARMED (re-load + notify), A_CLAIM (the slab
-  CAS). B1 records the exact text of each. (B3-L, 2026-12-13: A_FULL, A_WRAP
+  CAS; never built, see below). B1 records the exact text of each. (B3-L, 2026-12-13: A_FULL, A_WRAP
   and A_ARMED changed text and A_CACHE was added; see the B1 note.)
+  B5a, 2026-12-15: A_CLAIM was never built: a slab lane claims nothing. Its anchors are the lines of
+  `pushSlab()` (the copy and the publish: S_COPY, S_PUBLISH in mb-orders.mjs; the mutants of
+  test/mailbox-slab.test.js) and the length check of `slabDrain()`.
 - **D2 / Q8 (Int32 words).** Consumer line: HEAD 0, ARMED 1 (superseded
   2026-12-13, B3-L: ARMED is word 72 of the cold line). Producer line:
   TAIL 32, FBN 33 (B3-L adds 34, the producer's copy of HEAD). Cold line
   from 64: GEN 64, STATE 65, CAP 66, W 67,
   TYPE 68, SLOTS 69, SLOT_BYTES 70. Payload starts at byte 384. Lane stride
   = 384 + roundUp128(CAP * W * elt) + a 128 B trailing GAP. The stride
-  grows by the slab region of D3 when SLOTS > 0; B1 fixes the exact formula.
-- **D3.** The slab sits inside its lane's stride: payload end + 128 GAP,
-  then [HINT words][BITMAP words] (bit 1 = used; slot = 32w + k; HINT bit j
-  = word j may be free), then roundUp128 + 128 GAP, then the slots
-  (`SLOT_BYTES % 8 === 0`), then 128 GAP.
+  grows by the slab region of D3 when SLOTS > 0; B1 fixes the exact formula (B5a, 2026-12-15: see D2's
+  stride, fixed, below).
+- **D3.** (Superseded for SPSC lanes 2026-12-15, B5a, Q-S1: no HINT words, no BITMAP words, no
+  `SLOT_BYTES % 8` rule.) The slab sits inside its lane's stride, after the ring's payload end and its
+  128 B gap; slot s is at slab + s x slotWords x elt. Slots start on a multiple of 128 and one lane has
+  one type, so f64 slots are 8-aligned. Then a 128 B gap. Old text: payload end + 128 GAP, then [HINT
+  words][BITMAP words], then roundUp128 + 128 GAP, then the slots (`SLOT_BYTES % 8 === 0`), then 128 GAP.
 - **D4.** `typeof Atomics.waitAsync` is checked at construction. Each arm
   reads `Atomics.waitAsync` as a live property, never a cached reference.
 - **Q5.** The L10 arm count stays single-thread (exactly R arms). Two
@@ -574,7 +585,7 @@ proposed; none is code yet.
     - A_PUBLISH is unchanged. A_WRAP no longer occurs only inside A_FULL: it
       is the distance on the re-read line, and the A_CACHE text is a
       different string.
-  - A_CLAIM (the slab CAS) is recorded by B5, which builds the slab.
+  - A_CLAIM (the slab CAS) is recorded by B5, which builds the slab. (B5a, 2026-12-15: never built; see D1.)
 - **Round 2 (2026-10-20).** Maintainer picks: `options.id` is an integer
   in [0, 2^30 - 1], with one registry per role keyed by id (a Set then;
   since B3b-1, 2026-12-13, a Map id -> the lane's retire function) (this
@@ -610,19 +621,20 @@ proposed; none is code yet.
 
   D2's stride, fixed: roundUp128(x) = (x + 127) & ~127, elt 4 (i32) or
   8 (f64). With SLOTS = 0, stride = 384 + roundUp128(CAP * W * elt) + 128.
-  With SLOTS > 0 (D3; formula fixed now, built in B5):
-  P = 384 + roundUp128(CAP * W * elt); region base B = P + 128;
-  nWords = ceil(SLOTS / 32); hintWords = ceil(nWords / 32); the HINT
-  words start at B and the BITMAP words at B + 4 * hintWords; slots base
-  S = roundUp128(B + 4 * (hintWords + nWords)) + 128; stride =
-  roundUp128(S + SLOTS * SLOT_BYTES) + 128. The `drain()` view is the
+  With `slotWords` (B5a, 2026-12-15, replacing the formula "fixed now, built in B5" with the HINT and
+  BITMAP words): P = 384 + roundUp128(CAP * W * elt) + 128 is the fixed-lane stride, with W = words + 1;
+  the slots start at P; slot s is at P + s * slotWords * elt; stride = P + roundUp128(CAP * slotWords * elt)
+  + 128. Ring payload and slab together are at most 2^30 bytes. Checked: (CAP, words, type, slotWords) =
+  (1, 0, i32, 1), (8, 1, i32, 3), (32, 3, f64, 7), (64, 5, i32, 32) give 896, 896, 3456, 10368 (by hand,
+  and the M3 slab conformance line of `npm run torture`). The `drain()` view of a FIXED lane is the
   payload-only typed array (byte 384 on); the record at position p is
   elements `[(p & (CAP - 1)) * W, + W)`.
 
   **B3a note (2026-10-21).** Checked against Worker.js at 082daed (B3a-1):
   - Before the verdict the producer posts each accepted push as
     `lw:mb:rec {id, v}` (v a fresh typed array of W elements; PR-1,
-    2026-12-13: `{id, gen, v}`). The credit
+    2026-12-13: `{id, gen, v}`; B5a, 2026-12-15: a slab lane posts `{id, gen, w, s, r}`, r one typed array
+    of words + length elements, and each lane kind takes only its own field). The credit
     window is CAP; it opens on the consumer's first message for the id
     (hello, ack or nak), and is decremented only after `post()` returned, so
     a throwing post() accepts nothing. (F5 / F8, 2026-12-13: credit and FBN are
@@ -880,7 +892,8 @@ Deltas to decisions/0002 M-03 (explicit, not silent):
   re-read, `d === CAP` FULL, `d > CAP` retire and return 4 (M-03, M-04).
 - FBN is word 33, in the producer line with TAIL (new; M-03 lists only
   TAIL). The producer writes it, so the line stays producer-only.
-- The cold line gains SLOTS (69) and SLOT_BYTES (70) after TYPE.
+- The cold line gains SLOTS (69) and SLOT_BYTES (70) after TYPE. (B5a, 2026-12-15: both are 0 on a fixed
+  lane; on a slab lane SLOTS = CAP and SLOT_BYTES = slotWords x elt, exact.)
 - Lane stride gains a 128 B trailing GAP and holds the slab (D3); it is
   still a multiple of 128 B, so M-03's "rounded up to 128 B" holds.
 - Push outcomes are numbered (Q6); M-04 left the encoding to M3.
