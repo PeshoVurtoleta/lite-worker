@@ -269,7 +269,7 @@ function rpcBody(ctx) {
   ctx.on("sink", function (d) { ctx.post("sunk", d instanceof ArrayBuffer ? d.byteLength : -1); });
   ctx.on("async", function (d) { return Promise.resolve(d + 1); });
   ctx.on("throws", function () { throw new TypeError("mp boom"); });
-  ctx.on("hang", function () { return undefined; });
+  ctx.on("hang", function (d, reply) { void reply; });   // declares reply: the live engine waits too
   ctx.on("ping", function (d) { ctx.post("pong", { n: d.n + 1 }); });
   ctx.onRaw(function (b) { ctx.send(b); });
 }

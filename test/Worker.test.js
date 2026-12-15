@@ -149,7 +149,7 @@ test("7. call: no handler rejects", async () => {
 
 // --- 8. call: timeout -------------------------------------------------------
 test("8. call: timeout", async () => {
-  const h = defineWorker((ctx) => { ctx.on("hang", () => undefined); }).spawn();
+  const h = defineWorker((ctx) => { ctx.on("hang", (d, reply) => { /* declares reply, never calls it */ }); }).spawn();
   assert.ok(await throws(() => h.call("hang", null, { timeout: 40 }), "timed out"), "call() times out");
   h.destroy();
 });
@@ -180,7 +180,7 @@ test("10. unsubscribe stops delivery", async () => {
 
 // --- 11. terminate rejects pending, handle reusable ------------------------
 test("11. terminate rejects pending, handle reusable", async () => {
-  const h = defineWorker((ctx) => { ctx.on("hang", () => undefined); }).spawn();
+  const h = defineWorker((ctx) => { ctx.on("hang", (d, reply) => { /* declares reply, never calls it */ }); }).spawn();
   const p = h.call("hang");
   const rejected = throws(() => p, "terminated");
   h.terminate();
@@ -924,19 +924,20 @@ test("A5b. worker __send: a throwing postMessage leaves no buffer in the transfe
   assert.throws(() => p.send(new ArrayBuffer(8)));
   assert.equal(p.t1[0], null);
 }));
-test("A5c. worker __reply: a throwing postMessage leaves no reply data and no buffer behind", () => peeked((p, s) => {
+test("A5c. worker __reply: a throwing postMessage leaves no reply data behind", () => peeked((p, s) => {
   assert.throws(() => p.reply(1, () => 1));
   assert.equal(p.rp.d, null);
   s.postMessage = () => { throw new Error("x"); };
-  assert.throws(() => p.reply(1, new ArrayBuffer(8)));
+  const ab = new ArrayBuffer(8);
+  assert.throws(() => p.reply(1, ab), /^Error: x$/);
+  assert.equal(p.rp.d, null);
+  assert.throws(() => p.reply(1, ab, [ab]), /^Error: x$/);
+  assert.equal(p.rp.d, null);
   assert.equal(p.t1[0], null);
-  // The lookup of the buffer to transfer can throw too, before the post.
-  const gone = Proxy.revocable({}, {}); gone.revoke();
-  assert.throws(() => p.reply(1, gone.proxy), TypeError);
-  assert.equal(p.rp.d === null, true, "a reply that fails in the transfer lookup is released");
 }));
-test("A5d. worker __replyErr: a throwing postMessage leaves no error object behind", () => peeked((p) => {
-  assert.throws(() => p.replyErr(1, { name: Symbol("x") }));
+test("A5d. worker __replyErr: a throwing postMessage leaves no error object behind", () => peeked((p, s) => {
+  s.postMessage = () => { throw new Error("x"); };
+  assert.throws(() => p.replyErr(1, new Error("gone")), /^Error: x$/);
   assert.equal(p.ep.e, null);
 }));
 
@@ -955,7 +956,7 @@ test("A6. async post() handlers: a rejection sends one error message and stays a
   assert.equal(c.lazy.then, 0, "a Promise subclass with its own then(): then() is not called (guard)");
   assert.deepEqual(c.lazy.errors, []);
   assert.deepEqual([c.handled.errors, c.handled.unhandled.length], [["H"], 1], "a returned promise the handler had caught: one error, one unhandledRejection");
-  assert.deepEqual([c.getter.errors, c.getter.unhandled], [[], ["SAME"]], "a rejection whose message getter throws: no error; the unhandledRejection reason is the rejected object itself (guard)");
+  assert.deepEqual([c.getter.errors, c.getter.unhandled], [["[object Object]"], ["SAME"]], "a rejection whose message getter throws: one error, its String(); the unhandledRejection reason is the rejected object itself (guard)");
 });
 
 // --- A7 (P3-4): a failed start (a plain Event with no message) --------------
@@ -1200,3 +1201,412 @@ test("A13. 4,096 failing call()s with timeout 60000: no pending entry, no payloa
     assert.equal(live, 0, "payloads still alive");
   } finally { h.terminate(); } // clears the leaked timers of a failing build; after the verdict
 });
+
+// ===========================================================================
+// U1 (replies): R1 an undefined reply only when every handler finished, R2 a reply without a
+// transfer list is copied, R3 a view over a SharedArrayBuffer is posted with no transfer list,
+// R4 a thrown value that cannot be printed or cloned still answers the call.
+// Expected values come from the U1 SPEC assertions (U1-a .. U1-o), not from a run. Where an
+// expected text is "today's text" it is hand-derived from the old __replyErr:
+//   name = (err && err.name) || "Error"; message = (err && err.message) || String(err).
+// "guard" = also passes on the frozen base 1e3403c5.
+// ===========================================================================
+import { Worker as U1NodeWorker } from "node:worker_threads";
+
+// P3Worker plus: a log of what the worker posts (clones, `out`), and an exception that leaves the
+// worker's onmessage reaches the page as an "error" event (like a browser), also recorded in `thrown`.
+class U1Worker extends P3Worker {
+  constructor(url) {
+    super(url);
+    this.out = []; this.thrown = [];
+    const pm = this.self.postMessage;
+    this.self.postMessage = (d, t) => {
+      let c = null; try { c = structuredClone(d); } catch (e) { c = null; }
+      pm(d, t);
+      if (c) this.out.push(c);
+    };
+  }
+  postMessage(d, t) {
+    const c = structuredClone(d, { transfer: t || [] });
+    queueMicrotask(() => {
+      if (this.dead || !this.self.onmessage) return;
+      try { this.self.onmessage({ data: c }); }
+      catch (e) {
+        this.thrown.push(e);
+        if (this.onerror) this.onerror({ type: "error", message: e && e.message, error: e });
+      }
+    });
+  }
+}
+// A real thread (node:worker_threads) running the serialized runtime; honours transfer lists.
+class U1Thread {
+  constructor(url) {
+    this.onmessage = this.onerror = this.onmessageerror = null;
+    this.n = new U1NodeWorker(join(HERE, "torture", "thread-entry.mjs"), { workerData: { source: sources.get(url) } });
+    this.n.on("message", (d) => { if (this.onmessage) this.onmessage({ data: d }); });
+    this.n.on("error", (e) => { if (this.onerror) this.onerror({ type: "error", message: e && e.message, error: e }); });
+  }
+  postMessage(d, t) { this.n.postMessage(d, t); }
+  terminate() { this.n.terminate(); }
+}
+const u1with = (W, f) => withMock(async () => { globalThis.Worker = W; return f(); });
+const u1spawn = (fn, opts) => defineWorker(fn, opts).spawn();
+// Settle text of a promise: 'ok <json>' | 'REJ <message>' | 'HANG' after ms (a failure path, or a short
+// "still pending" probe). The timer is cleared on settle.
+const u1out = (p, ms = 1000) => new Promise((res) => {
+  const t = setTimeout(() => res("HANG"), ms);
+  p.then((v) => { clearTimeout(t); res(v === undefined ? "ok undefined" : "ok " + JSON.stringify(v)); },
+    (e) => { clearTimeout(t); res("REJ " + (e && e.message)); });
+});
+// The value of a promise, or a rejection "U1 HANG" after ms (so an old engine fails instead of hanging).
+const u1bound = (p, ms, what) => new Promise((res, rej) => {
+  const t = setTimeout(() => rej(new Error("U1 HANG after " + ms + " ms: " + what)), ms);
+  p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
+});
+const u1replies = (w) => w.out.filter((m) => m.t === undefined && m.i !== undefined).length;
+// Swallow unhandled rejections for the duration (the old engine throws out of a then() callback),
+// so the verdict is the assertion, not a failure of an unrelated test.
+async function u1quiet(f) {
+  const saved = process.listeners("unhandledRejection");
+  process.removeAllListeners("unhandledRejection");
+  const seen = []; process.on("unhandledRejection", (r) => { seen.push(r); });
+  try { return await f(seen); }
+  finally {
+    await delay(30); // the rejection is reported after the microtask drain
+    process.removeAllListeners("unhandledRejection");
+    for (const l of saved) process.on("unhandledRejection", l);
+  }
+}
+
+// One worker body for U1-a .. U1-i. Handlers are self-contained (the body is serialized).
+const U1_FN = (ctx) => {
+  const logS = () => { globalThis.__u1n = (globalThis.__u1n | 0) + 1; };
+  const logA = async () => { globalThis.__u1n = (globalThis.__u1n | 0) + 1; };
+  const slow = () => new Promise((r) => setTimeout(() => r("v"), 20));
+  const keep = (d, reply) => { setTimeout(() => reply("late"), 20); };
+  const thrS = () => { throw new Error("E"); };
+  const thrA = async () => { throw new Error("E"); };
+  const two = (t, a, b) => { ctx.on(t, a); ctx.on(t, b); };
+  const L = { S: logS, A: logA }, T = { S: thrS, A: thrA };
+  // a: nothing returned
+  ctx.on("a1", async () => {});
+  ctx.on("a2", () => {});
+  ctx.on("a3", () => undefined);
+  ctx.on("fx", () => { const v = new Uint8Array(globalThis.__u1x); ctx.send(v); return globalThis.__u1x.byteLength; });
+  ctx.on("a4", (d) => {}); ctx.on("a5", async (d) => {});
+  // b: a declared reply
+  ctx.on("b1", async (d, reply) => { await new Promise((r) => setTimeout(r, 20)); reply(42); });
+  ctx.on("b2", (d, reply) => {});
+  ctx.on("b3", async (d, reply) => {});
+  for (const k of "SA") {
+    two("c" + k + "1", L[k], slow); two("c" + k + "2", slow, L[k]);
+    two("d" + k + "1", L[k], keep); two("d" + k + "2", keep, L[k]);
+    for (const m of "SA") { two("e" + k + m + "1", L[k], T[m]); two("e" + k + m + "2", T[m], L[k]); }
+  }
+  // f: two loggers, the second one finishes 30 ms later
+  const fastA = async () => {};
+  const slowU = () => new Promise((r) => setTimeout(() => { globalThis.__u1f = 1; r(); }, 30));
+  two("f1", fastA, slowU); two("f2", slowU, fastA); two("f3", logS, slowU);
+  // g: the handler set changes during the call
+  const off1 = ctx.on("g1", () => { off1(); }); ctx.on("g1", logS);
+  ctx.on("g2", () => { ctx.on("g2", () => {}); });
+  const second = () => {};
+  ctx.on("g3", () => { ctx.off("g3", second); }); ctx.on("g3", second);
+  const off4 = ctx.on("g4", async () => { off4(); }); ctx.on("g4", logA);
+  // h: a thenable that calls its resolve callback twice
+  const dbl = () => ({ then(res) { res(); res(); } });
+  two("h1", dbl, slow); two("h2", slow, dbl); ctx.on("h3", dbl);
+  ctx.on("i1", () => "v"); ctx.on("i1", () => new Promise(() => {}));   // a value does not wait for the others
+  ctx.on("i2", (d, reply) => { reply("v"); throw new Error("E"); });
+};
+const U1_ALL = [ // [type, expected settle text]: every case of U1-a .. U1-h, and two of its own
+  ["a1", "ok undefined"], ["a2", "ok undefined"], ["a3", "ok undefined"], ["b1", "ok 42"],
+  ["f1", "ok undefined"], ["f2", "ok undefined"], ["f3", "ok undefined"],
+  ["g1", "ok undefined"], ["g2", "ok undefined"], ["g3", "ok undefined"], ["g4", "ok undefined"],
+  ["h1", 'ok "v"'], ["h2", 'ok "v"'], ["h3", "ok undefined"],
+  ["a4", "ok undefined"], ["a5", "ok undefined"], ["i1", 'ok "v"'], ["i2", 'ok "v"']
+];
+for (const k of "SA") for (const o of "12") {
+  U1_ALL.push(["c" + k + o, 'ok "v"'], ["d" + k + o, 'ok "late"']);
+  for (const m of "SA") U1_ALL.push(["e" + k + m + o, "REJ E"]);
+}
+
+test("U1-a. a call() whose handler finished with no value resolves undefined (async, sync, return undefined)", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    const got = await Promise.all(["a1", "a2", "a3", "a4", "a5"].map((t) => u1out(h.call(t))));
+    assert.deepEqual(got, Array(5).fill("ok undefined"));
+  } finally { h.destroy(); }
+}));
+
+test("U1-b. (d, reply) handler: its late reply() wins (guard); one that never replies stays pending (guard)", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    assert.equal(await u1out(h.call("b1")), "ok 42");
+    // 60 ms of waiting: three times the 20 ms the replying handler needs; both calls must still be pending.
+    assert.deepEqual(await Promise.all([u1out(h.call("b2"), 60), u1out(h.call("b3"), 60)]), ["HANG", "HANG"]);
+  } finally { h.destroy(); }
+}));
+
+test("U1-c. a logging handler beside one that returns a value 20 ms later, both orders: the value (guard on base)", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    const types = ["cS1", "cS2", "cA1", "cA2"];
+    assert.deepEqual(await Promise.all(types.map((t) => u1out(h.call(t)))), types.map(() => 'ok "v"'));
+  } finally { h.destroy(); }
+}));
+
+test("U1-d. a logging handler beside one that keeps reply for later, both orders: the late value (guard)", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    const types = ["dS1", "dS2", "dA1", "dA2"];
+    assert.deepEqual(await Promise.all(types.map((t) => u1out(h.call(t)))), types.map(() => 'ok "late"'));
+  } finally { h.destroy(); }
+}));
+
+test("U1-e. a logging handler beside one that throws (sync / async, both orders): rejects with that error (guard)", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    const types = []; for (const k of "SA") for (const m of "SA") for (const o of "12") types.push("e" + k + m + o);
+    assert.deepEqual(await Promise.all(types.map((t) => u1out(h.call(t)))), types.map(() => "REJ E"));
+  } finally { h.destroy(); }
+}));
+
+test("U1-f. two logging handlers: resolves undefined, not before the slower one (30 ms) has finished", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    for (const t of ["f1", "f2", "f3"]) {
+      globalThis.__u1f = 0;
+      let seen = -1;
+      const r = await u1out(h.call(t).then((v) => { seen = globalThis.__u1f; return v; }));
+      assert.equal(r, "ok undefined", t);
+      assert.equal(seen, 1, t + ": the slower handler had not finished when the call resolved");
+    }
+  } finally { h.destroy(); }
+}));
+
+test("U1-g. a handler that unsubscribes itself / adds / removes a handler during the call: undefined, exactly one reply message", async () => {
+  for (const t of ["g1", "g2", "g3", "g4"]) {
+    await u1with(U1Worker, async () => {
+      const h = u1spawn(U1_FN), w = h._worker;
+      try {
+        assert.equal(await u1out(h.call(t)), "ok undefined", t);
+        await delay(30); // a second reply would have been posted by now
+        assert.equal(u1replies(w), 1, t + ": reply envelopes posted");
+      } finally { h.destroy(); }
+    });
+  }
+});
+
+test("U1-h. a thenable calling resolve twice beside a value 20 ms later: the value (guard on base); alone: undefined, one reply", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    assert.equal(await u1out(h.call("h1")), 'ok "v"');
+    assert.equal(await u1out(h.call("h2")), 'ok "v"');
+  } finally { h.destroy(); }
+  const h3 = u1spawn(U1_FN), w3 = h3._worker;
+  try {
+    assert.equal(await u1out(h3.call("h3")), "ok undefined");
+    await delay(30);
+    assert.equal(u1replies(w3), 1, "reply envelopes posted");
+  } finally { h3.destroy(); }
+}));
+
+test("U1-i. exactly one reply envelope leaves the worker for each call(), in every case of U1-a .. U1-h, beside a handler that never ends, and after a throw", () => u1with(U1Worker, async () => {
+  const rows = await Promise.all(U1_ALL.map(async ([t, want]) => {
+    const h = u1spawn(U1_FN), w = h._worker;
+    try {
+      const got = await u1out(h.call(t), 1500);
+      await delay(100); // longer than every 20 / 30 ms timer in the handlers: a late second reply would be in by now
+      return { t, got, n: u1replies(w) };
+    } finally { h.destroy(); }
+  }));
+  assert.deepEqual(rows.map((r) => r.t + " " + r.n), U1_ALL.map(([t]) => t + " 1"));
+  assert.deepEqual(rows.map((r) => r.got), U1_ALL.map(([, want]) => want));
+}));
+
+// --- U1-j / U1-k: real thread (transfer lists are honoured) -------------------------------------
+const U1_TFN = (ctx) => {
+  ctx.on("ret", () => { const v = new Float32Array([1, 2, 3, 4]); globalThis.__k1 = v; return v; });
+  ctx.on("sub", () => { const v = new Float32Array([0, 0, 1, 2, 3, 4, 0, 0]).subarray(2, 6); globalThis.__k2 = v; return v; });
+  ctx.on("rep", (d, reply) => { const v = new Float32Array([5, 6, 7, 8]); globalThis.__k3 = v; reply(v); });
+  ctx.on("xfer", (d, reply) => { const v = new Float32Array([9, 10, 11, 12]); globalThis.__k4 = v; reply(v, [v.buffer]); });
+  ctx.on("len", (n) => globalThis["__k" + n].length);
+  ctx.onRaw((v) => { globalThis.__raw = v; });
+  ctx.on("rawinfo", () => ({
+    shared: globalThis.__raw.buffer instanceof SharedArrayBuffer, len: globalThis.__raw.length,
+    v0: Atomics.load(globalThis.__raw, 0), v1: Atomics.load(globalThis.__raw, 1)
+  }));
+  ctx.on("rawset", () => { Atomics.store(globalThis.__raw, 2, 99); return "set"; });
+  ctx.on("sendback", () => {
+    const v = new Int32Array(new SharedArrayBuffer(16)); Atomics.store(v, 0, 11); globalThis.__sab = v;
+    try { ctx.send(v); return "sent"; } catch (e) { return "threw " + e.name; }
+  });
+  ctx.on("peek", (i) => Atomics.load(globalThis.__sab, i));
+  ctx.on("rsab", () => { const v = new Int32Array(new SharedArrayBuffer(16)); Atomics.store(v, 0, 9); globalThis.__rs = v; return v; });
+  ctx.on("rsab2", (d, reply) => { const v = new Int32Array(new SharedArrayBuffer(16)); Atomics.store(v, 0, 8); globalThis.__rs = v; reply(v); });
+  ctx.on("rsget", (i) => Atomics.load(globalThis.__rs, i));
+};
+const U1_T = 15000; // bound for one call on a thread (start-up included)
+
+test("U1-j. a returned Float32Array, a returned subarray and reply(view) are copied: the worker's array keeps its length", () => u1with(U1Thread, async () => {
+  const h = u1spawn(U1_TFN);
+  try {
+    const res = {};
+    for (const [t, key] of [["ret", 1], ["sub", 2], ["rep", 3]]) {
+      const v = await u1bound(h.call(t), U1_T, t);
+      res[t] = { vals: Array.from(v), len: await u1bound(h.call("len", key), U1_T, "len " + key) };
+    }
+    assert.deepEqual(res, {
+      ret: { vals: [1, 2, 3, 4], len: 4 },
+      sub: { vals: [1, 2, 3, 4], len: 4 },
+      rep: { vals: [5, 6, 7, 8], len: 4 }
+    });
+  } finally { h.terminate(); }
+}));
+test("U1-j. reply(v, [v.buffer]) still transfers: the value arrives, the worker's array is empty (guard)", () => u1with(U1Thread, async () => {
+  const h = u1spawn(U1_TFN);
+  try {
+    const v = await u1bound(h.call("xfer"), U1_T, "xfer");
+    assert.deepEqual(Array.from(v), [9, 10, 11, 12]);
+    assert.equal(await u1bound(h.call("len", 4), U1_T, "len 4"), 0);
+  } finally { h.terminate(); }
+}));
+
+test("U1-k. send() of a view over a SharedArrayBuffer to the worker: arrives, one memory both ways", { skip: !SAB_OK }, () => u1with(U1Thread, async () => {
+  const h = u1spawn(U1_TFN);
+  try {
+    const v = new Int32Array(new SharedArrayBuffer(16)); Atomics.store(v, 0, 5);
+    let sendErr = null; try { h.send(v); } catch (e) { sendErr = e; }
+    assert.equal(sendErr, null, "send() threw " + (sendErr && sendErr.name));
+    assert.deepEqual(await u1bound(h.call("rawinfo"), U1_T, "rawinfo"), { shared: true, len: 4, v0: 5, v1: 0 });
+    Atomics.store(v, 1, 77); // main writes after the post: the worker must see it
+    assert.equal((await u1bound(h.call("rawinfo"), U1_T, "rawinfo 2")).v1, 77);
+    assert.equal(await u1bound(h.call("rawset"), U1_T, "rawset"), "set");
+    assert.equal(Atomics.load(v, 2), 99, "a write by the worker is seen by main");
+  } finally { h.terminate(); }
+}));
+test("U1-k. ctx.send() of a view over a SharedArrayBuffer to main: arrives, one memory both ways", { skip: !SAB_OK }, () => u1with(U1Thread, async () => {
+  const h = u1spawn(U1_TFN);
+  try {
+    const got = new Promise((res) => { const off = h.onRaw((v) => { off(); res(v); }); });
+    assert.equal(await u1bound(h.call("sendback"), U1_T, "sendback"), "sent");
+    const v = await u1bound(got, U1_T, "raw arrival");
+    assert.equal(v.buffer instanceof SharedArrayBuffer, true);
+    assert.equal(Atomics.load(v, 0), 11);
+    Atomics.store(v, 1, 22);
+    assert.equal(await u1bound(h.call("peek", 1), U1_T, "peek"), 22, "a write by main is seen by the worker");
+  } finally { h.terminate(); }
+}));
+test("U1-k. a reply that is a view over a SharedArrayBuffer (returned, and reply(view)): arrives, one memory both ways", { skip: !SAB_OK }, () => u1with(U1Thread, async () => {
+  const h = u1spawn(U1_TFN);
+  try {
+    for (const [t, first] of [["rsab", 9], ["rsab2", 8]]) {
+      const v = await u1bound(h.call(t), U1_T, t);
+      assert.equal(v.buffer instanceof SharedArrayBuffer, true, t);
+      assert.equal(Atomics.load(v, 0), first, t);
+      Atomics.store(v, 1, 33);
+      assert.equal(await u1bound(h.call("rsget", 1), U1_T, "rsget"), 33, t + ": one memory");
+    }
+  } finally { h.terminate(); }
+}));
+
+test("U1-l. send() and ctx.send() of a view over an ArrayBuffer from another realm still transfer it (guard)", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_FN);
+  try {
+    const ab = runInNewContext("new ArrayBuffer(16)");
+    assert.equal(ab instanceof ArrayBuffer, false, "precondition: another realm");
+    const view = new Uint8Array(ab);
+    h.send(view);
+    assert.equal(ab.byteLength, 0, "foreign buffer detached");
+    assert.equal(view.length, 0);
+    globalThis.__u1x = runInNewContext("new ArrayBuffer(16)");
+    assert.equal(await u1out(h.call("fx")), "ok 0", "ctx.send(): foreign buffer detached");
+    const own = new Uint8Array(8); h.send(own);
+    assert.equal(own.buffer.byteLength, 0, "same-realm buffer detached");
+  } finally { delete globalThis.__u1x; h.destroy(); }
+}));
+
+// --- U1-m / U1-n / U1-o: the thrown value ------------------------------------------------------
+const U1_MFN = (ctx) => {
+  const bad = {
+    nul: () => Object.create(null),
+    getter: () => ({ get message() { throw new Error("G"); } }),
+    fname: () => ({ name: function () {}, message: "m" }),
+    sym: () => ({ message: Symbol("s") }),
+    stk: () => ({ message: "m", get stack() { throw new Error("G"); } }),
+    fstk: () => ({ message: "m", stack: function () {} })
+  };
+  for (const k in bad) {
+    ctx.on("S" + k, () => { throw bad[k](); });
+    ctx.on("A" + k, async () => { throw bad[k](); });
+  }
+  ctx.on("slow", () => new Promise((r) => setTimeout(() => r("alive"), 20)));
+  ctx.on("post-nul", () => { throw Object.create(null); });
+};
+async function u1badCall(t) { // one bad call with another call in flight
+  let errs = 0;
+  const h = u1spawn(U1_MFN, { onError: () => { errs++; } }), w = h._worker;
+  try {
+    const slow = u1out(h.call("slow"));
+    let err = null; const bad = u1out(h.call(t).catch((e) => { err = e; throw e; }));
+    return { t, bad: (await bad).slice(0, 3), isError: err instanceof Error, slow: await slow, onError: errs, thrown: w.thrown.length };
+  } finally { h.destroy(); }
+}
+const u1badWant = (t) => ({ t, bad: "REJ", isError: true, slow: 'ok "alive"', onError: 0, thrown: 0 });
+
+test("U1-m. throw Object.create(null) in a call() handler (sync, async): rejects with an Error, the call in flight is answered, onError not called", () => u1with(U1Worker, () => u1quiet(async () => {
+  const got = await Promise.all(["Snul", "Anul"].map(u1badCall));
+  assert.deepEqual(got, ["Snul", "Anul"].map(u1badWant));
+})));
+test("U1-m. throw Object.create(null) in a sync post() handler: one 'error' message, onError not called", () => u1with(U1Worker, () => u1quiet(async () => {
+  let errs = 0;
+  const h = u1spawn(U1_MFN, { onError: () => { errs++; } }), w = h._worker;
+  try {
+    const first = new Promise((res) => { const off = h.on("error", (d) => { off(); res(d); }); });
+    h.post("post-nul");
+    const d = await u1bound(first, 1000, "an error message");
+    assert.equal(typeof d.message, "string");
+    await delay(20); // a second message would be in by now
+    assert.equal(w.out.filter((m) => m.t === "error").length, 1, "error messages the worker posted");
+    assert.equal(errs, 0, "onError calls");
+    assert.equal(w.thrown.length, 0, "exceptions out of the worker's onmessage");
+  } finally { h.destroy(); }
+})));
+
+test("U1-n. thrown values with a throwing message or stack getter / a function name or stack / a symbol message: the call rejects, the worker survives", () => u1with(U1Worker, () => u1quiet(async () => {
+  const types = []; for (const k of ["getter", "fname", "sym", "stk", "fstk"]) types.push("S" + k, "A" + k);
+  const got = await Promise.all(types.map(u1badCall));
+  assert.deepEqual(got, types.map(u1badWant));
+})));
+
+const U1_OFN = (ctx) => {
+  const vals = {
+    err: () => new Error("boom"),
+    typ: () => { const e = new TypeError("tm"); e.name = "CustomName"; e.stack = "STK"; return e; },
+    str: () => "text", num: () => 5, nul: () => null, und: () => undefined,
+    empty: () => ({ message: "" })
+  };
+  for (const k in vals) {
+    ctx.on("S" + k, () => { throw vals[k](); });
+    ctx.on("A" + k, async () => { throw vals[k](); });
+  }
+};
+test("U1-o. ordinary thrown values keep today's name / message (Error, custom TypeError, text, 5, null, undefined, {message: ''}) (guard)", () => u1with(U1Worker, async () => {
+  const h = u1spawn(U1_OFN);
+  // Hand-derived from the old __replyErr: name || "Error"; message || String(value); stack only when it is set.
+  const want = {
+    err: ["Error", "boom"], typ: ["CustomName", "tm"], str: ["Error", "text"], num: ["Error", "5"],
+    nul: ["Error", "null"], und: ["Error", "undefined"], empty: ["Error", "[object Object]"]
+  };
+  try {
+    for (const k of Object.keys(want)) for (const kind of "SA") {
+      let e = null;
+      await u1bound(h.call(kind + k).catch((x) => { e = x; }), 1000, kind + k);
+      assert.ok(e instanceof Error, kind + k + ": rejected with an Error");
+      assert.deepEqual([e.name, e.message], want[k], kind + k);
+      if (k === "typ") assert.equal(e.stack, "STK", kind + k + ": stack");
+      if (k === "err") assert.ok(e.stack.includes("boom"), kind + k + ": stack carries the message");
+    }
+  } finally { h.destroy(); }
+}));

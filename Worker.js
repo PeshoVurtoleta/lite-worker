@@ -32,13 +32,15 @@ var __tx = { t: "", i: 0, d: null };   // scratch push/reply-less envelope
 var __rp = { i: 0, d: null };          // scratch reply envelope
 var __ep = { i: 0, e: null };          // scratch error-reply envelope
 var __t1 = [ null ];                    // reused single-slot transfer list
+var __t0 = [];                         // reused empty transfer list
 
 function __xfer(buf, transfer) {
   if (transfer !== undefined) return transfer;
   var ab = buf instanceof ArrayBuffer ? buf
          : (ArrayBuffer.isView(buf) ? buf.buffer : null);
-  if (ab) { __t1[0] = ab; return __t1; }
-  return [];
+  // Shared memory cannot be transferred. The tag also tells it for a buffer of another realm.
+  if (ab && (ab instanceof ArrayBuffer || ab[Symbol.toStringTag] !== "SharedArrayBuffer")) { __t1[0] = ab; return __t1; }
+  return __t0;
 }
 
 function __post(type, data, transfer) {
@@ -51,26 +53,27 @@ function __send(buf, transfer) {
 }
 function __reply(id, data, transfer) {
   __rp.i = id; __rp.d = data;
-  try {
-  var t = transfer || (function () {
-    var ab = data instanceof ArrayBuffer ? data
-           : (ArrayBuffer.isView(data) ? data.buffer : null);
-    if (ab) { __t1[0] = ab; return __t1; }
-    return [];
-  })();
-  self.postMessage(__rp, t); } finally { __rp.d = null; __t1[0] = null; }
+  // No list: the reply is copied, so the worker keeps its own array.
+  try { self.postMessage(__rp, transfer || []); } finally { __rp.d = null; }
+}
+// Anything can be thrown: a getter or String() that throws must not get out of here.
+function __read(e, k, or) {
+  try { var v = e && e[k]; return (v && String(v)) || or; } catch (x) { return or; }
+}
+function __text(e) {
+  try { return __read(e, "message", "") || String(e); } catch (x) { return "lite-worker: the thrown value has no text"; }
 }
 function __replyErr(id, err) {
   __ep.i = id;
   __ep.e = {
-    name: (err && err.name) || "Error",
-    message: (err && err.message) || String(err),
-    stack: (err && err.stack) || ""
+    name: __read(err, "name", "Error"),
+    message: __text(err),
+    stack: __read(err, "stack", "")
   };
   try { self.postMessage(__ep); } finally { __ep.e = null; }
 }
 
-function __fail(e) { __post("error", { message: String((e && e.message) || e) }); }
+function __fail(e) { __post("error", { message: __text(e) }); }
 function __on(type, fn) {
   var s = __h.get(type); if (!s) { s = new Set(); __h.set(type, s); } s.add(fn);
   return function () { s.delete(fn); };
@@ -100,23 +103,30 @@ self.onmessage = function (ev) {
     return;
   }
   if (id > 0) {
-    var replied = false;
+    // open: handlers not finished yet, plus 1 for the loop. keeps: one of them may call reply() later.
+    var replied = false, keeps = false, open = 1;
     var reply = function (rd, tr) { if (replied) return; replied = true; try { __reply(id, rd, tr); } catch (e) { __replyErr(id, e); } };
+    var fail = function (e) { if (!replied) { replied = true; __replyErr(id, e); } };
+    var close = function () { if (--open === 0 && !keeps) reply(undefined); };
     s.forEach(function (fn) {
+      var ended = false;                  // a broken thenable can call back twice
+      var end = function () { if (!ended) { ended = true; close(); } };
+      open++;
       try {
         var r = fn(data.d, reply);
+        if (fn.length > 1) keeps = true;
         if (r && typeof r.then === "function") {
           r.then(
-            function (v) { if (!replied && v !== undefined) reply(v); },
-            function (e) { if (!replied) { replied = true; __replyErr(id, e); } }
+            function (v) { if (v !== undefined) reply(v); end(); },
+            function (e) { fail(e); end(); }
           );
-        } else if (!replied && r !== undefined) {
-          reply(r);
+          return;
         }
-      } catch (e) {
-        if (!replied) { replied = true; __replyErr(id, e); }
-      }
+        if (r !== undefined) reply(r);
+      } catch (e) { fail(e); }
+      end();
     });
+    close();
   } else {
     s.forEach(function (fn) {
       try {
@@ -1768,7 +1778,8 @@ class WorkerHandle {
     if (transfer === undefined) {
       const ab = buffer instanceof ArrayBuffer ? buffer
         : (ArrayBuffer.isView(buffer) ? buffer.buffer : null);
-      if (ab) {
+      // Shared memory cannot be transferred. The tag also tells it for a buffer of another realm.
+      if (ab && (ab instanceof ArrayBuffer || ab[Symbol.toStringTag] !== "SharedArrayBuffer")) {
         this._t1[0] = ab;
         try { w.postMessage(buffer, this._t1); } finally { this._t1[0] = null; }
         return;
