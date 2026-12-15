@@ -4779,3 +4779,1366 @@ test("B3b-2 E7 pin (transfer, CAP 4): a dropped fallback record with nothing beh
     assert.equal(S.byes().length, 0, "no bye");
   });
 });
+
+// =====================================================================================================================
+// B5b (wave 5, lane L, batch H1): watch() / unwatch(), ASSERTIONS A1-A7 of .handoff/b5/plan.md, part "B5b plan".
+// Every expected value below is the plan's (A1-A7, C1-C17), not a value copied from a run. Each gate is a function of
+// the mailbox factory: its control runs the SAME gate on a mutant spliced from this Worker.js text (B5B_MUT; an anchor
+// that does not occur exactly once throws "source drifted", so a drifted engine fails closed, never passes).
+// "Waiters" = Atomics.notify(hdr, TAIL, Infinity), read once at the END of a leg, because it wakes them (plan, ASSERTIONS).
+// Gates go through public members (watching, watch(), unwatch(), drain(), attached) and SAB words only, never __dbg().
+// Legs that expect an unhandled rejection run in a child process (b5bChild): node:test fails the running test on one.
+// =====================================================================================================================
+
+// --- B5b helpers (shared with H2: keep self-contained) ----------------------------------------------------------------
+const B5B_T = { timeout: 120000 };
+const b5bSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const b5bTick = () => new Promise((r) => setImmediate(r));
+const b5bHdr = (s) => new Int32Array(s, 0, 96);
+// Two transport ends in one thread (port3e/rb/wire.mjs). kind "sync": delivered inside post(); "auto": queued, one
+// setImmediate per message (FIFO, like postMessage); "manual": queued until pump(). w.hook(end, type, data) returning
+// 1 throws before sending, 2 after sending. w.sabs collects every SAB offered; w.swallow makes a sync dispatch swallow
+// listener errors.
+function b5bWire(kind) {
+  const end = () => { const M = new Map(); return { on(t, f) { let s = M.get(t); if (!s) M.set(t, s = new Set()); s.add(f); return () => s.delete(f); }, emit(t, d) { for (const f of [...(M.get(t) || [])]) f(d); } }; };
+  const a = end(), b = end(), w = { a, b, sabs: [], posts: [], hook: null, swallow: false }; a.q = []; b.q = [];
+  const go = (me, peer, n) => {
+    me.post = (t, d) => {
+      w.posts.push([n, t, { ...d }]); if (d && d.sab && !w.sabs.includes(d.sab)) w.sabs.push(d.sab);
+      const send = () => {
+        if (kind === "sync") { if (w.swallow) { try { peer.emit(t, d); } catch (e) { /* swallowed by the transport */ } } else peer.emit(t, d); }
+        else { peer.q.push([t, { ...d }]); if (kind === "auto") setImmediate(() => { const m = peer.q.shift(); if (m) peer.emit(m[0], m[1]); }); }
+      };
+      const h = w.hook ? w.hook(n, t, d) : 0; if (h === 1) throw new Error("post before"); send(); if (h === 2) throw new Error("post after");
+    };
+    me.pump = (k = Infinity) => { let i = 0; while (me.q.length && i < k) { const m = me.q.shift(); me.emit(m[0], m[1]); i++; } return i; };
+  };
+  go(a, b, "P"); go(b, a, "C"); w.pump = () => { while (a.q.length || b.q.length) { a.pump(); b.pump(); } };
+  return w;
+}
+const b5bWaiters = (w) => w.sabs.reduce((n, s) => n + Atomics.notify(b5bHdr(s), TAIL, Infinity), 0);
+const b5bArmed = (w, i = 0) => Atomics.load(b5bHdr(w.sabs[i]), ARMED);
+// handle.terminate()'s retireLanes() on the consumer side: seals every consumer lane of the transport.
+const b5bSeal = (w) => w.b.__lwMb.consumer.forEach((f) => f && f());
+// Producer on w.a, consumer on w.b, i32 W 1 (record value = its sequence number, from 1). o: L, cmode, wake, on(r, x), noP.
+function b5bRig(mb, kind, mode, o = {}) {
+  const w = b5bWire(kind), L = o.L || { capacity: 8, words: 1 }, r = { w, n: 0, got: [], ps: [] };
+  r.c = mb(w.b, L, { role: "consumer", mode: o.cmode || mode, ...(o.wake ? { wake: o.wake } : {}), onRecord: (x, f) => { r.got.push(x[f]); if (o.on) o.on(r, x[f]); } });
+  r.mk = (m) => { r.p = mb(w.a, L, { role: "producer", mode: m || mode }); r.ps.push(r.p); return r.p; };
+  if (!o.noP) r.mk();
+  r.put = (p = r.p) => { const z = p.push([r.n + 1], 0); if (z === 0) r.n++; return z; };
+  r.end = () => { try { r.c.dispose(); } catch (e) { /* end of leg */ } for (const p of r.ps) { try { p.dispose(); } catch (e) { /* end of leg */ } } };
+  return r;
+}
+// Counts Atomics.waitAsync calls while installed. The engine reads the live property at every arm (C14).
+function b5bCountWaits() {
+  const RW = Atomics.waitAsync, k = { n: 0 };
+  Atomics.waitAsync = function (...a) { k.n++; return RW.apply(Atomics, a); };
+  k.off = () => { Atomics.waitAsync = RW; };
+  return k;
+}
+// Poll until more than 1000 calls are counted since n0, or 2 s passed: the gate is the count, not a clock window.
+async function b5bPoll(k, n0) { const t0 = Date.now(); while (k.n - n0 <= 1000 && Date.now() - t0 < 2000) await b5bSleep(1); }
+// The at-once wake (port3e/rb/wake.mjs, wake3d/wake.mjs): a notify by this thread resolves its own waiter's promise
+// inside notify(), as Firefox's design comment says; another thread's wake stays a task. atOnce false = Node's own wake.
+function b5bWake(atOnce) {
+  const RW = Atomics.waitAsync, RN = Atomics.notify, loc = [];
+  Atomics.waitAsync = function (a, i, v, ...t) {
+    const r = RW.call(Atomics, a, i, v, ...t); if (!r.async || !atOnce) return r;
+    let go; const value = new Promise((x) => { go = x; }), e = { b: a.buffer, go }; loc.push(e);
+    r.value.then((x) => { const k = loc.indexOf(e); if (k >= 0) { loc.splice(k, 1); go(x); } });
+    return { async: true, value };
+  };
+  Atomics.notify = function (a, i, c) {
+    const all = RN.call(Atomics, a, i, c); let k = all;
+    for (let q = 0; atOnce && q < loc.length && k > 0;) if (loc[q].b === a.buffer) { k--; loc.splice(q, 1)[0].go("ok"); } else q++;
+    return all;
+  };
+  return () => { Atomics.waitAsync = RW; Atomics.notify = RN; };
+}
+// A MessageChannel whose tasks are fired by hand (wake3d/order.mjs's Stub): C5's deferred task never runs by itself.
+function b5bStubChannel() {
+  const RMC = globalThis.MessageChannel, s = { tasks: [], made: 0, peak: 0 };
+  globalThis.MessageChannel = class { constructor() { const p = this.port1 = { onmessage: null, close() {} }; this.port2 = { postMessage() { s.made++; s.tasks.push(p); s.peak = Math.max(s.peak, s.tasks.length); } }; } };
+  s.fire = async () => { const p = s.tasks.shift(); if (p) p.onmessage(); await b5bTick(); };
+  s.off = () => { globalThis.MessageChannel = RMC; };
+  return s;
+}
+// Mutant splices on this Worker.js, one entry per variant of .handoff/b5/b5b/delta/genb.mjs (stopOnState and armLate:
+// port3e/rb/setup.py). Each [anchor, replacement] must match once; the text then equals genb's variant, whitespace apart.
+const B5B_MUT = {
+  dropNoNotify: [["Atomics.store(i32, 65, 1); Atomics.notify(i32, 32, 1);", "Atomics.store(i32, 65, 1);"]],
+  armRetired: [["if (pv === null || i32 !== hv || st !== 0) return;", "if (pv === null || i32 !== hv) return;"]],
+  stopOnState: [["    if (pv === null || i32 !== hv || st !== 0) return;", "    if (st !== 0 && pv !== null && i32 === hv) { watching = false; return; }\n    if (pv === null || i32 !== hv) return;"]],
+  docOrder: [["if (Atomics.load(hv, 32) !== h) return rewait(hv);", "if (Atomics.load(hv, 32) !== h) return rewait(hv);\n      if (Atomics.load(hv, 65) !== 0) { Atomics.store(hv, 72, 0); return; }"],
+    ["wait(hv, q);\n      if (Atomics.load(hv, 65) !== 0) settle();", "wait(hv, q);"]],
+  armLate: [["Atomics.store(hv, 72, 1);\n      if (Atomics.load(hv, 32) !== h)", "if (Atomics.load(hv, 32) !== h)"],
+    ["wait(hv, q);\n      if (Atomics.load(hv, 65) !== 0) settle();", "wait(hv, q); Atomics.store(hv, 72, 1);\n      if (Atomics.load(hv, 65) !== 0) settle();"]],
+  oneRecPerWake: [["if (pv === null) break;", "if (pv === null || watching) break;"]],
+  noFbnCheck: [["    if (sw === 0 && ((fbHead - Atomics.load(hv, 33)) | 0) < 0) return;\n", ""]],
+  noCount: [["    if (pend !== 0) return;\n", ""]],
+  unwatchNoSettle: [["unwatch: function () { watching = false; settle(); }", "unwatch: function () { watching = false; }"]],
+  noUnwatchCheck: [["if (watching) { if (own) defer(); else pass(); }", "pass();"], ["spent = false;\n    if (!watching) return;", "spent = false;"]],
+  noAsleepCheck: [["    if (wv !== null) return;\n", ""]],
+  syncRec: [["if (cg === 0) cg = m.gen | 0;\n      poke();", "if (cg === 0) cg = m.gen | 0;\n      if (watching) pass();"]],
+  noRecPoke: [["if (cg === 0) cg = m.gen | 0;\n      poke();", "if (cg === 0) cg = m.gen | 0;"]],
+  syncLoop: [["    arm(hv, Atomics.load(hv, 0));", "    while (Atomics.load(hv, 32) !== Atomics.load(hv, 0)) { run(); if (!watching || pv === null || i32 !== hv) return; }\n    arm(hv, Atomics.load(hv, 0));"]],
+  neverSet: [["own = true; P0.then(notOwn);", "P0.then(notOwn);"]],
+  neverClear: [["own = true; P0.then(notOwn);", "own = true;"]],
+  clearFirst: [["Atomics.notify(hv, 32, 1);\n    own = true; P0.then(notOwn);", "own = true; P0.then(notOwn);\n    Atomics.notify(hv, 32, 1);"]],
+  dropped: [["function turn() { hop = false; poke(); }", "function turn() { hop = false; }"]],
+  noCancel: [["function turn() { hop = false; poke(); }", "function turn() { hop = false; P0.then(pass); }"]],
+  noHop: [["    if (hop) return;\n", ""]],
+  pokeInPass: [["watching = true; if (!inPass) { spent = false; poke(); }", "watching = true; if (!inPass) { spent = false; } poke();"]],
+  inDrain: [["watching = true; if (!inPass) { spent = false; poke(); }", "watching = true; if (!inPass) { spent = false; } if (!draining) poke();"]],
+  spentInPass: [["watching = true; if (!inPass) { spent = false; poke(); }", "watching = true; spent = false; if (!inPass) poke();"]],
+  noRetry: [["if (!spent) { spent = true; poke(); }", "if (!spent) { spent = true; }"]],
+  adoptNoSettle: [["Atomics.store(i32, 65, 1);\n    settle();\n", "Atomics.store(i32, 65, 1);\n"]],
+  adoptNoPoke: [["acked = 0; sw = 0;\n    poke();", "acked = 0; sw = 0;"]],
+  offerNoPoke: [["poke();\n      if (g === (cg || 1)) serve(); else adopt();", "if (g === (cg || 1)) serve(); else adopt();"]],
+  sealNoSettle: [["if (disposed || sealed) return;\n    settle();\n    poke();", "if (disposed || sealed) return;\n    poke();"]],
+  sealNoPoke: [["if (disposed || sealed) return;\n    settle();\n    poke();", "if (disposed || sealed) return;\n    settle();"]],
+  noSecondDrain: [[" if (sealed && !was && watching) run();", ""]],
+};
+const b5bText = (name) => { const e = B5B_MUT[name]; if (!e) throw new Error("B5b: no mutant " + name); return e.reduce((t, x) => splice(t, x[0], x[1]), SRC); };
+const b5bMods = new Map();
+const b5bMb = async (name) => { if (!b5bMods.has(name)) b5bMods.set(name, (await importText(b5bText(name))).mailbox); return b5bMods.get(name); };
+// Run `body` (the text of an async function body that sees mb, b5bWire, b5bSleep, b5bTick and returns an object) in a
+// child node against `text` (a Worker.js text); the child counts unhandled rejections into out.rej.
+let b5bSeq = 0;
+function b5bChild(text, body) {
+  const f = join(tmpdir(), "lw-b5b-" + process.pid + "-" + (b5bSeq++) + ".mjs");
+  writeFileSync(f, text);
+  const prog = [
+    "const { mailbox: mb } = await import(" + JSON.stringify(pathToFileURL(f).href) + ");",
+    "let rej = 0; process.on('unhandledRejection', () => { rej++; });",
+    "const b5bWire = " + b5bWire.toString() + ";",
+    "const b5bSleep = " + b5bSleep.toString() + ";",
+    "const b5bTick = " + b5bTick.toString() + ";",
+    "const out = await (async () => {\n" + body + "\n})();",
+    "out.rej = rej; console.log(JSON.stringify(out)); process.exit(0);",
+  ].join("\n");
+  try {
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", prog], { encoding: "utf8", timeout: 60000 });
+    if (r.status !== 0) throw new Error("B5b child exit " + r.status + ": " + r.stderr);
+    return JSON.parse(r.stdout.trim().split("\n").pop());
+  } finally { unlinkSync(f); }
+}
+const b5bShow = (s) => JSON.stringify(s);
+
+test("B5b G0: every B5b mutant splice matches once on Worker.js (a drifted anchor fails closed)", B5B_T, async () => {
+  const bad = [];
+  for (const k of Object.keys(B5B_MUT)) { try { b5bText(k); } catch (e) { bad.push(k + ": " + e.message); } }
+  assert.deepEqual(bad, []);
+  assert.throws(() => b5bText("noSuchMutant"), /no mutant/);
+});
+
+// --- A1 Teardown notify: shared lane, consumer asleep, P1.dispose(), no P2 --------------------------------------------
+// Plan A1: waiters 0, ARMED 0, watching true; 0 waitAsync calls in the 50 ms after the dispose(). dropNoNotify: 1 and 1.
+// armRetired (C3 step 4, third line): about 38,000 calls in those 50 ms (host-dependent; gated as > 1000).
+// poll (control legs): wait until more than 1000 calls are counted, deadline 2 s, instead of a 50 ms window.
+async function b5bA1(mb, poll = false) {
+  const r = b5bRig(mb, "auto", "shared"), k = b5bCountWaits();
+  try {
+    r.c.watch(); await b5bSleep(10);
+    const armedBefore = b5bArmed(r.w);
+    r.p.dispose(); const n0 = k.n;
+    if (poll) await b5bPoll(k, n0); else await b5bSleep(50);
+    const s = { armedBefore, calls: k.n - n0, ARMED: b5bArmed(r.w), watching: r.c.watching };
+    s.waiters = b5bWaiters(r.w);
+    return s;
+  } finally { k.off(); r.end(); }
+}
+test("B5b A1: P1.dispose() under a sleeping consumer wakes it: waiters 0, ARMED 0, watching true, 0 waitAsync calls in 50 ms", B5B_T, async () => {
+  assert.deepEqual(await b5bA1(mailbox), { armedBefore: 1, calls: 0, ARMED: 0, watching: true, waiters: 0 });
+});
+test("B5b A1 control: dropNoNotify (drop() stores STATE 1 without the notify) -> ARMED 1, 1 waiter", B5B_T, async () => {
+  const s = await b5bA1(await b5bMb("dropNoNotify"));
+  assert.equal(s.ARMED, 1, b5bShow(s)); assert.equal(s.waiters, 1, b5bShow(s));
+});
+test("B5b A1 control: armRetired (arms on a SAB with STATE 1) -> an endless arm loop, > 1000 waitAsync calls (polled, 2 s deadline)", B5B_T, async () => {
+  const s = await b5bA1(await b5bMb("armRetired"), true);
+  assert.ok(s.calls > 1000, b5bShow(s));
+});
+
+// --- A2 Arming window ---------------------------------------------------------------------------------------------
+// Leg "end": a wrapper on waitAsync ends P1 just before the real call: waiters 0, ARMED 0; docOrder 1 and 1.
+// Leg "load": push + P1's end right after arm()'s TAIL load (Atomics.load index TAIL after the store of ARMED 1):
+// delivered 1; docOrder 0. Leg "late": push right AFTER the real waitAsync call returns: delivered 1; armLate 0.
+async function b5bA2(mb) {
+  const out = {};
+  {
+    const r = b5bRig(mb, "auto", "shared"), RW = Atomics.waitAsync; let n = 0;
+    try {
+      await b5bSleep(5);
+      Atomics.waitAsync = function (...a) { if (++n === 1) r.p.dispose(); return RW.apply(Atomics, a); };
+      r.c.watch(); await b5bSleep(15); Atomics.waitAsync = RW;
+      out.end = { calls: n, ARMED: b5bArmed(r.w) }; out.end.waiters = b5bWaiters(r.w);
+    } finally { Atomics.waitAsync = RW; r.end(); }
+  }
+  {
+    const r = b5bRig(mb, "auto", "shared"), RL = Atomics.load, RS = Atomics.store; let on = false, done = false;
+    try {
+      await b5bSleep(5);
+      Atomics.store = function (a, i, x) { if (i === ARMED && x === 1) on = true; return RS.call(Atomics, a, i, x); };
+      Atomics.load = function (a, i) { const x = RL.call(Atomics, a, i); if (on && !done && i === TAIL) { done = true; r.put(); r.p.dispose(); } return x; };
+      r.c.watch(); await b5bSleep(15);
+    } finally { Atomics.load = RL; Atomics.store = RS; }
+    out.load = { hook: done, accepted: r.n, delivered: r.got.length }; r.end();
+  }
+  {
+    const r = b5bRig(mb, "auto", "shared"), RW = Atomics.waitAsync; let n = 0;
+    try {
+      await b5bSleep(5);
+      Atomics.waitAsync = function (...a) { const q = RW.apply(Atomics, a); if (++n === 1) r.put(); return q; };
+      r.c.watch(); await b5bSleep(15);
+    } finally { Atomics.waitAsync = RW; }
+    out.late = { accepted: r.n, delivered: r.got.length }; r.end();
+  }
+  return out;
+}
+test("B5b A2: the arming window: P1 ends before the real call -> 0 / 0; a push in the window is delivered (TAIL load, after the call)", B5B_T, async () => {
+  assert.deepEqual(await b5bA2(mailbox), { end: { calls: 1, ARMED: 0, waiters: 0 }, load: { hook: true, accepted: 1, delivered: 1 }, late: { accepted: 1, delivered: 1 } });
+});
+test("B5b A2 control: docOrder (STATE read before the wait) -> stranded waiter (ARMED 1, 1 waiter) and the push after the TAIL load lost", B5B_T, async () => {
+  const s = await b5bA2(await b5bMb("docOrder"));
+  assert.deepEqual([s.end.ARMED, s.end.waiters, s.load.accepted, s.load.delivered], [1, 1, 1, 0], b5bShow(s));
+});
+test("B5b A2 control: armLate (ARMED 1 stored after the wait) -> the push right after the real call is not delivered", B5B_T, async () => {
+  const s = await b5bA2(await b5bMb("armLate"));
+  assert.deepEqual([s.late.accepted, s.late.delivered], [1, 0], b5bShow(s));
+});
+
+// --- A3 One wait per edge -----------------------------------------------------------------------------------------
+// CAP 1024, 50 bursts of B (1, 10, 1000), each waited out: 1 arm from watch() + 1 per burst = 51 waitAsync calls.
+// oneRecPerWake (one record per pass): 1 + 50 * 1000 = 50,001 in the 1000 leg.
+async function b5bA3burst(mb, B) {
+  const r = b5bRig(mb, "auto", "shared", { L: { capacity: 1024, words: 1 } }); let k = null;
+  try {
+    await b5bSleep(5); k = b5bCountWaits(); r.c.watch(); await b5bSleep(5);
+    for (let i = 0; i < 50; i++) {
+      for (let j = 0; j < B; j++) r.put();
+      let g = 0; while (r.got.length < r.n && g++ < 200000) await b5bTick();
+      await b5bTick(); await b5bTick();
+    }
+    return { calls: k.n, accepted: r.n, delivered: r.got.length };
+  } finally { if (k) k.off(); r.end(); }
+}
+for (const B of [1, 10, 1000]) {
+  test("B5b A3: 50 bursts of " + B + " -> 51 waitAsync calls, all delivered", B5B_T, async () => {
+    assert.deepEqual(await b5bA3burst(mailbox, B), { calls: 51, accepted: 50 * B, delivered: 50 * B });
+  });
+}
+test("B5b A3 control: oneRecPerWake -> 50,001 waitAsync calls in the 1000 leg", B5B_T, async () => {
+  const s = await b5bA3burst(await b5bMb("oneRecPerWake"), 1000);
+  assert.equal(s.calls, 50001, b5bShow(s));
+});
+// One fallback record still on its way, one SAB record behind it (FBN 1), then watch(): no arm (C3 step 4, fourth line)
+// -> 0 waitAsync calls in 50 ms; the fallback record's arrival schedules the pass: 2 of 2. noFbnCheck: about 30,000.
+async function b5bA3fbn(mb, poll = false) {
+  const r = b5bRig(mb, "manual", "auto"); let k = null;
+  try {
+    r.w.b.pump(); r.w.a.pump(1);
+    const z = [r.put()]; const held = r.w.b.q.splice(0);
+    r.w.a.pump(); const att = r.p.attached; z.push(r.put());
+    await b5bSleep(2); k = b5bCountWaits(); r.c.watch(); if (poll) await b5bPoll(k, 0); else await b5bSleep(50);
+    const s = { pushes: z.join(), attached: att, held: held.map((m) => m[0]).join(), calls: k.n, before: r.got.length };
+    k.off(); for (const m of held) r.w.b.emit(m[0], m[1]);
+    await b5bSleep(10); s.after = r.got.length;
+    return s;
+  } finally { if (k) k.off(); r.end(); }
+}
+test("B5b A3: a fallback record on its way, a SAB record behind it, watch(): 0 waitAsync calls in 50 ms, then 2 of 2", B5B_T, async () => {
+  const s = await b5bA3fbn(mailbox);   // s.held is rig context (what the queue held), not a plan value
+  assert.ok(/lw:mb:rec/.test(s.held), b5bShow(s));
+  assert.deepEqual([s.pushes, s.attached, s.calls, s.before, s.after], ["0,0", true, 0, 0, 2], b5bShow(s));
+});
+test("B5b A3 control: noFbnCheck (arms with fallback records owed) -> an arm loop, > 1000 waitAsync calls (polled, 2 s deadline)", B5B_T, async () => {
+  const s = await b5bA3fbn(await b5bMb("noFbnCheck"), true);
+  assert.ok(s.calls > 1000, b5bShow(s));
+});
+
+// --- A4 Stop and start ----------------------------------------------------------------------------------------------
+// (i) unwatch() + watch() in one tick: 1 waiter; noCount 2. (ii) unwatch(): waiters 0, ARMED 0, watching false;
+// unwatchNoSettle 1. (iii) unwatch() inside onRecord of record 2 of 3: delivered 3, watching false, ARMED 0, waiters 0,
+// and 3 pushes later still 3; noUnwatchCheck 6, ARMED 1. (iv) watch() on a lane asleep: 1 waiter (noAsleepCheck 2);
+// then one push: delivered 1 (noAsleepCheck 0).
+async function b5bA4(mb) {
+  const out = {};
+  { const r = b5bRig(mb, "auto", "shared");
+    try { r.c.watch(); await b5bSleep(5); r.c.unwatch(); r.c.watch(); await b5bSleep(10); out.restart = { waiters: b5bWaiters(r.w) }; } finally { r.end(); } }
+  { const r = b5bRig(mb, "auto", "shared");
+    try { r.c.watch(); await b5bSleep(10); r.c.unwatch(); await b5bSleep(5); out.unwatch = { ARMED: b5bArmed(r.w), watching: r.c.watching }; out.unwatch.waiters = b5bWaiters(r.w); } finally { r.end(); } }
+  { const r = b5bRig(mb, "auto", "shared", { on: (q, x) => { if (x === 2) q.c.unwatch(); } });
+    try {
+      await b5bSleep(5); r.c.watch(); await b5bSleep(5);
+      for (let i = 0; i < 3; i++) r.put(); await b5bSleep(10);
+      const s = { delivered: r.got.length, watching: r.c.watching, ARMED: b5bArmed(r.w) };
+      for (let i = 0; i < 3; i++) r.put(); await b5bSleep(10);
+      s.later = r.got.length; s.ARMEDlater = b5bArmed(r.w); s.waiters = b5bWaiters(r.w); out.inRecord = s;
+    } finally { r.end(); } }
+  { const r = b5bRig(mb, "auto", "shared");
+    try { await b5bSleep(5); r.c.watch(); await b5bSleep(5); r.c.watch(); await b5bSleep(5); out.asleep = { waiters: b5bWaiters(r.w) }; } finally { r.end(); } }
+  { const r = b5bRig(mb, "auto", "shared");
+    try { await b5bSleep(5); r.c.watch(); await b5bSleep(5); r.c.watch(); await b5bSleep(5); r.put(); await b5bSleep(15); out.asleepPush = { delivered: r.got.length }; out.asleepPush.waiters = b5bWaiters(r.w); } finally { r.end(); } }
+  return out;
+}
+const B5B_A4 = {
+  restart: { waiters: 1 }, unwatch: { ARMED: 0, watching: false, waiters: 0 },
+  inRecord: { delivered: 3, watching: false, ARMED: 0, later: 3, ARMEDlater: 0, waiters: 0 },
+  asleep: { waiters: 1 }, asleepPush: { delivered: 1, waiters: 1 },
+};
+test("B5b A4: stop and start: restart 1 waiter; unwatch() 0 / 0 / false; unwatch() in onRecord 3 of 3, stays 3; watch() while asleep 1 waiter, push delivered", B5B_T, async () => {
+  assert.deepEqual(await b5bA4(mailbox), B5B_A4);
+});
+test("B5b A4 control: noCount (every wake runs a pass) -> 2 waiters after unwatch() + watch()", B5B_T, async () => {
+  const s = await b5bA4(await b5bMb("noCount")); assert.equal(s.restart.waiters, 2, b5bShow(s));
+});
+test("B5b A4 control: unwatchNoSettle -> 1 waiter after unwatch()", B5B_T, async () => {
+  const s = await b5bA4(await b5bMb("unwatchNoSettle")); assert.equal(s.unwatch.waiters, 1, b5bShow(s));
+});
+test("B5b A4 control: noUnwatchCheck (a pass arms after unwatch()) -> 6 delivered, ARMED 1", B5B_T, async () => {
+  const s = await b5bA4(await b5bMb("noUnwatchCheck"));
+  assert.deepEqual([s.inRecord.later, s.inRecord.ARMEDlater], [6, 1], b5bShow(s));
+});
+test("B5b A4 control: noAsleepCheck (arms beside a sleeping waiter) -> 2 waiters, the push not delivered", B5B_T, async () => {
+  const s = await b5bA4(await b5bMb("noAsleepCheck"));
+  assert.deepEqual([s.asleep.waiters, s.asleepPush.delivered], [2, 0], b5bShow(s));
+});
+
+// --- A5 Fallback and fairness ----------------------------------------------------------------------------------------
+// (a) Synchronous transport, "transfer", CAP 64, pushes in watch()'s own turn: 200 of 200, 0 callbacks inside push().
+// syncRec: callbacks inside push() > 0 (it delivers 200 of 200 too, so the count is no gate). noRecPoke: 64 delivered
+// of 128 accepted, then FULL.
+async function b5bA5sync(mb) {
+  const w = b5bWire("sync"), L = { capacity: 64, words: 1 }; let got = 0, acc = 0, full = 0, inside = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "transfer", onRecord() { got++; } }), p = mb(w.a, L, { role: "producer", mode: "transfer" });
+  try {
+    c.watch();
+    // inside: a callback ran during push() itself (counted around the call only, never across the await).
+    while (acc < 200 && full < 5) { const g = got, z = p.push([1], 0); if (got !== g) inside++; if (z === 0) { acc++; full = 0; } else { full++; await b5bTick(); } }
+    await b5bSleep(5);
+    return { accepted: acc, delivered: got, full: full >= 5, inside };
+  } finally { c.dispose(); p.dispose(); }
+}
+test("B5b A5: sync transport, transfer: 200 of 200, 0 callbacks inside push()", B5B_T, async () => {
+  assert.deepEqual(await b5bA5sync(mailbox), { accepted: 200, delivered: 200, full: false, inside: 0 });
+});
+test("B5b A5 control: syncRec (the rec listener runs the pass in place) -> callbacks inside push()", B5B_T, async () => {
+  const s = await b5bA5sync(await b5bMb("syncRec")); assert.ok(s.inside > 0, b5bShow(s));
+});
+test("B5b A5 control: noRecPoke (a record does not schedule a pass) -> 64 of 128, then FULL", B5B_T, async () => {
+  const s = await b5bA5sync(await b5bMb("noRecPoke"));
+  assert.deepEqual([s.accepted, s.delivered, s.full], [128, 64, true], b5bShow(s));
+});
+// (b) onRecord pushes the next record, 200 times, Node's wake: setImmediate turns seen before the last one > 0 (199).
+// syncLoop (drains again in place before arming): 0.
+async function b5bA5loop(mb) {
+  let im = 0, run = true, last = -1;
+  const r = b5bRig(mb, "auto", "shared", { on: (q, x) => { if (x < 200) q.put(); else { last = im; run = false; } } });
+  try {
+    await b5bSleep(5); r.c.watch(); await b5bSleep(5);
+    const f = () => { if (run) { im++; setImmediate(f); } }; setImmediate(f); im = 0;
+    r.put(); await b5bSleep(50); run = false;
+    return { got: r.got.length, turns: last };
+  } finally { run = false; r.end(); }
+}
+test("B5b A5: onRecord pushes the next record: 200 delivered, setImmediate turns before the last > 0", B5B_T, async () => {
+  const s = await b5bA5loop(mailbox); assert.equal(s.got, 200, b5bShow(s)); assert.ok(s.turns > 0, b5bShow(s));
+});
+test("B5b A5 control: syncLoop -> 0 setImmediate turns before the last record", B5B_T, async () => {
+  const s = await b5bA5loop(await b5bMb("syncLoop")); assert.deepEqual([s.got, s.turns], [200, 0], b5bShow(s));
+});
+// (c) Fairness under both wakes (port3e/rb/a5.mjs): onRecord pushes the next, 200 times, CAP 64, sync wire.
+// At once: got 200, turns > 0 (198); neverSet 0, clearFirst 0, dropped got 1. Node's wake: turns > 0 (199), 0
+// channels made; neverClear: channels made > 0.
+async function b5bA5fair(mb, atOnce) {
+  const RMC = globalThis.MessageChannel; let made = 0;
+  globalThis.MessageChannel = class extends RMC { constructor() { super(); made++; } };
+  const unwake = b5bWake(atOnce), w = b5bWire("sync"), L = { capacity: 64, words: 1 }; let got = 0, turns = 0, last = -1, on = true, p = null, c = null;
+  try {
+    c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { last = turns; if (++got < 200) p.push([1], 0); } });
+    p = mb(w.a, L, { role: "producer", mode: "shared" });
+    c.watch(); await b5bTick();
+    const im = () => { turns++; if (on) setImmediate(im); }; setImmediate(im);
+    p.push([1], 0); await b5bSleep(120); on = false;
+    return { got, turns: last, made };
+  } finally { on = false; if (c) c.dispose(); if (p) p.dispose(); unwake(); globalThis.MessageChannel = RMC; }
+}
+test("B5b A5: fairness, at-once wake: 200 delivered, setImmediate turns > 0; Node's wake: turns > 0, 0 channels", B5B_T, async () => {
+  const a = await b5bA5fair(mailbox, true), n = await b5bA5fair(mailbox, false);
+  assert.equal(a.got, 200, b5bShow(a)); assert.ok(a.turns > 0, b5bShow(a));
+  assert.equal(n.got, 200, b5bShow(n)); assert.ok(n.turns > 0, b5bShow(n)); assert.equal(n.made, 0, b5bShow(n));
+});
+test("B5b A5 control: neverSet (own never set) -> 0 turns under the at-once wake", B5B_T, async () => {
+  const s = await b5bA5fair(await b5bMb("neverSet"), true); assert.equal(s.turns, 0, b5bShow(s)); assert.equal(s.got, 200, b5bShow(s));
+});
+test("B5b A5 control: clearFirst (own set before the notify) -> 0 turns under the at-once wake", B5B_T, async () => {
+  const s = await b5bA5fair(await b5bMb("clearFirst"), true); assert.equal(s.turns, 0, b5bShow(s)); assert.equal(s.got, 200, b5bShow(s));
+});
+test("B5b A5 control: dropped (the deferred task does not poke) -> got 1 under the at-once wake", B5B_T, async () => {
+  const s = await b5bA5fair(await b5bMb("dropped"), true); assert.equal(s.got, 1, b5bShow(s));
+});
+test("B5b A5 control: neverClear (own never cleared) -> channels made under Node's wake", B5B_T, async () => {
+  const s = await b5bA5fair(await b5bMb("neverClear"), false); assert.ok(s.made > 0, b5bShow(s));
+});
+// (d) unwatch() between the wake and the deferred task (wake3d/order.mjs), 2 records: delivered 1; noCancel 2.
+async function b5bA5cancel(mb) {
+  const st = b5bStubChannel(), unwake = b5bWake(true), w = b5bWire("sync"), L = { capacity: 8, words: 1 }; let got = 0, p = null, c = null;
+  try {
+    c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { if (++got === 1) p.push([2], 0); } });
+    p = mb(w.a, L, { role: "producer", mode: "shared" });
+    c.watch(); await b5bTick(); p.push([1], 0); await b5bTick();
+    const waiting = st.tasks.length; c.unwatch();
+    for (const t of st.tasks.splice(0)) t.onmessage();
+    await b5bTick();
+    return { got, waiting };
+  } finally { if (c) c.dispose(); if (p) p.dispose(); unwake(); st.off(); }
+}
+test("B5b A5: unwatch() between the at-once wake and the deferred task: 1 of 2 delivered", B5B_T, async () => {
+  assert.deepEqual(await b5bA5cancel(mailbox), { got: 1, waiting: 1 });
+});
+test("B5b A5 control: noCancel (the task runs the pass without testing watching) -> 2", B5B_T, async () => {
+  const s = await b5bA5cancel(await b5bMb("noCancel")); assert.equal(s.got, 2, b5bShow(s));
+});
+// (e) 400 records, onRecord pushes the next, tasks fired by hand, watch() once before each task (order.mjs `chain`):
+// 400 delivered, never more than 1 task waiting. noHop: 199 waiting at once.
+async function b5bA5chain(mb) {
+  const st = b5bStubChannel(), unwake = b5bWake(true), w = b5bWire("sync"), L = { capacity: 8, words: 1 }; let got = 0, p = null, c = null;
+  try {
+    c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { if (++got < 400) p.push([1], 0); } });
+    p = mb(w.a, L, { role: "producer", mode: "shared" });
+    c.watch(); await b5bTick(); p.push([1], 0);
+    for (let k = 0; k < 2000 && got < 400; k++) { c.watch(); await b5bTick(); await st.fire(); }
+    return { got, peak: st.peak };
+  } finally { if (c) c.dispose(); if (p) p.dispose(); unwake(); st.off(); }
+}
+test("B5b A5: chain of 400 under the at-once wake, watch() before each task: 400 delivered, at most 1 task waiting", B5B_T, async () => {
+  const s = await b5bA5chain(mailbox); assert.equal(s.got, 400, b5bShow(s)); assert.ok(s.peak <= 1, b5bShow(s));
+});
+test("B5b A5 control: noHop (no one-task latch) -> 199 tasks waiting at once", B5B_T, async () => {
+  const s = await b5bA5chain(await b5bMb("noHop")); assert.equal(s.peak, 199, b5bShow(s));
+});
+// (f) watch() inside a drain() by hand on a SAB lane not watched: the next push is delivered (2 of 2).
+// inDrain (watch() tests `draining` instead of `inPass`): 1 of 2.
+async function b5bA5hand(mb) {
+  const w = b5bWire("sync"), L = { capacity: 8, words: 1 }; let got = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { got++; c.watch(); } }), p = mb(w.a, L, { role: "producer", mode: "shared" });
+  try {
+    p.push([1], 0); c.drain(); await b5bSleep(5); const first = got;
+    p.push([2], 0); await b5bSleep(5);
+    return { first, after: got, watching: c.watching };
+  } finally { c.dispose(); p.dispose(); }
+}
+test("B5b A5: watch() inside a drain() by hand on an unwatched SAB lane: the next push is delivered", B5B_T, async () => {
+  assert.deepEqual(await b5bA5hand(mailbox), { first: 1, after: 2, watching: true });
+});
+test("B5b A5 control: inDrain -> the next push is not delivered (1 of 2)", B5B_T, async () => {
+  const s = await b5bA5hand(await b5bMb("inDrain")); assert.equal(s.after, 1, b5bShow(s));
+});
+// (g) Child process (rejections). A post() that throws inside a pass whose onRecord called watch(): the retry still
+// comes, next push 0 (manual wire, "transfer", CAP 4, window spent); noRetry: next push 1.
+const B5B_A5_RETRY = `
+  const w = b5bWire("manual"), L = { capacity: 4, words: 1 }; let got = 0, n = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "transfer", onRecord() { got++; c.watch(); } }), p = mb(w.a, L, { role: "producer", mode: "transfer" });
+  w.pump(); c.watch(); await b5bSleep(3);
+  for (let i = 0; i < 4; i++) p.push([1], 0); const full = p.push([1], 0);
+  w.hook = (e, t) => (e === "C" && t === "lw:mb:ack" && n++ === 0 ? 1 : 0);
+  w.pump(); await b5bSleep(5); w.pump();
+  const out = { full, got, watching: c.watching, next: p.push([1], 0) }; c.dispose(); p.dispose(); return out;`;
+test("B5b A5: a throwing post() in a pass whose onRecord called watch(): the retry comes, next push 0 (child)", B5B_T, () => {
+  assert.deepEqual(b5bChild(SRC, B5B_A5_RETRY), { full: 1, got: 4, watching: true, next: 0, rej: 1 });
+});
+test("B5b A5 control: noRetry -> next push 1 (child)", B5B_T, () => {
+  const s = b5bChild(b5bText("noRetry"), B5B_A5_RETRY); assert.equal(s.next, 1, b5bShow(s));
+});
+// (h) Child process. A post() that calls watch() and throws, every time, its own bound 1,000: exactly 2 attempts (the
+// pass and its one free retry). spentInPass (watch() restores the free retry inside a pass): 1,000 of 1,000.
+const B5B_A5_SPENT = `
+  const w = b5bWire("manual"), L = { capacity: 8, words: 1 }; let got = 0, n = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "transfer", onRecord() { got++; } }), p = mb(w.a, L, { role: "producer", mode: "transfer" });
+  w.pump(); c.watch(); await b5bSleep(3);
+  w.hook = (e, t) => { if (e === "C" && t === "lw:mb:ack" && n < 1000) { n++; c.watch(); return 1; } return 0; };
+  p.push([1], 0); w.b.pump(); await b5bSleep(20);
+  const out = { attempts: n, got, watching: c.watching }; w.hook = null; c.dispose(); p.dispose(); return out;`;
+test("B5b A5: a post() that calls watch() and throws every time: exactly 2 attempts (child)", B5B_T, () => {
+  const s = b5bChild(SRC, B5B_A5_SPENT);
+  assert.deepEqual([s.attempts, s.got, s.watching], [2, 1, true], b5bShow(s));
+});
+test("B5b A5 control: spentInPass -> 1,000 of 1,000 attempts at the bound (child)", B5B_T, () => {
+  const s = b5bChild(b5bText("spentInPass"), B5B_A5_SPENT); assert.equal(s.attempts, 1000, b5bShow(s));
+});
+
+// --- A6 Replacement -------------------------------------------------------------------------------------------------
+// (a) port3e/rb/c5.mjs's 5 scripts x 4 mode pairs, fixed (f64 W 3) and slab (i32 W 1, slotWords 5), FIFO async wire:
+// the watch delivers 25 (scripts 2 and 3: 28), drain() by hand afterwards 0, no record wrong. stopOnState (STATE 1 ends
+// the watch): stuck in the 20 rows whose P1 is "auto" (plan A6 (a): 20 of 20 on the async wire).
+// Records: word 0 (fixed) or meta word 0 (slab) = tag * 2^24 + seq; other words are exact small values of (tag, seq).
+const B5B_SC = ["P1 drained, P2 5 ms later", "P1 drained, P2 in the same turn", "P1 3 left, P2 in the same turn", "P1 3 left, P2 5 ms later", "P1 drained, P2 made while the wake is pending"];
+async function b5bC5row(mb, sc, m1, m2, lay) {
+  const w = b5bWire("auto"), slab = lay.slotWords !== undefined, A = lay.type === "f64" ? Float64Array : Int32Array, W = lay.words, SW = lay.slotWords || 0;
+  const mt = new A(W + 2), src = new A(SW + 3), val = (tag, seq, k) => tag * 1000 + seq * 16 + k, lenOf = (seq) => seq % (SW + 1);
+  const st = { got: 0, bad: 0, tag: 1, seq: 0 };
+  const onRecord = (v, off, n, m, mo) => {
+    const key = slab ? m[mo] : v[off], tag = Math.floor(key / 0x1000000), seq = key % 0x1000000;
+    if (tag > st.tag) { st.tag = tag; st.seq = 0; }
+    if (tag !== st.tag || seq !== st.seq + 1) st.bad++;
+    st.seq = seq;
+    if (slab) { if (n !== lenOf(seq)) st.bad++; else for (let j = 0; j < n; j++) if (v[off + j] !== val(tag, seq, j)) st.bad++; }
+    else for (let k = 1; k < W; k++) if (v[off + k] !== val(tag, seq, k)) st.bad++;
+    st.got++;
+  };
+  const push = (p, tag, seq) => {
+    mt[2] = tag * 0x1000000 + seq; for (let k = 1; k < W; k++) mt[2 + k] = val(tag, seq, k);
+    if (!slab) return p.push(mt, 2);
+    const n = lenOf(seq); for (let j = 0; j < n; j++) src[3 + j] = val(tag, seq, j);
+    return p.pushSlab(src, 3, n, mt, 2);
+  };
+  const c = mb(w.b, lay, { role: "consumer", onRecord }); c.watch();
+  let p = mb(w.a, lay, { role: "producer", mode: m1 }), acc = 0; const ps = [p];
+  try {
+    await b5bSleep(2);
+    const put = async (tag, n) => { for (let i = 1; i <= n; i++) { let z; const t = Date.now(); while ((z = push(p, tag, i)) === 1 && Date.now() - t < 60) await b5bSleep(1); if (z !== 0) break; acc++; } };
+    await put(1, 5); await b5bSleep(3); const idle = st.got === 5;
+    if (sc === 2 || sc === 3) for (let i = 6; i <= 8; i++) if (push(p, 1, i) === 0) acc++;
+    p.dispose(); if (sc === 0 || sc === 3) await b5bSleep(5); if (sc === 4) await null;
+    p = mb(w.a, lay, { role: "producer", mode: m2 }); ps.push(p); await put(2, 20); await b5bSleep(4);
+    const got = st.got; p.dispose(); await b5bSleep(4);
+    const hand = c.drain(), want = 25 + (sc === 2 || sc === 3 ? 3 : 0);
+    return { ok: idle && acc === want && got === want && hand === 0 && st.bad === 0, idle, acc, got, hand, bad: st.bad };
+  } finally { c.dispose(); for (const q of ps) q.dispose(); }
+}
+async function b5bA6a(mb) {
+  const missing = [], slabL = { capacity: 8, words: 1, slotWords: 5 }, fixedL = { capacity: 8, words: 3, type: "f64" };
+  for (const lay of [slabL, fixedL]) for (const [m1, m2] of [["auto", "auto"], ["transfer", "auto"], ["auto", "transfer"], ["transfer", "transfer"]]) for (let sc = 0; sc < 5; sc++) {
+    const r = await b5bC5row(mb, sc, m1, m2, lay);
+    if (!r.ok) missing.push((lay === slabL ? "slab " : "fixed ") + m1 + "->" + m2 + " " + B5B_SC[sc] + ": " + b5bShow(r));
+  }
+  return missing;
+}
+test("B5b A6 (a): 5 replacement scripts x 4 mode pairs x fixed / slab: the watch delivers 25 or 28, drain() by hand 0", B5B_T, async () => {
+  assert.deepEqual(await b5bA6a(mailbox), []);
+});
+test("B5b A6 (a) control: stopOnState (STATE 1 ends the watch) -> the 20 rows with an \"auto\" P1 stuck", B5B_T, async () => {
+  const m = await b5bA6a(await b5bMb("stopOnState"));
+  assert.equal(m.length, 20, m.join("\n")); assert.ok(m.every((x) => / auto->/.test(x)), m.join("\n"));
+});
+// (b) P1 never tears down (STATE 0), consumer asleep, a raw gen-2 offer arrives, then 4 records written raw: old SAB
+// ARMED 0 and waiters 0, delivered 4. adoptNoSettle: 1 waiter on the old SAB, delivered 0.
+// The gen-2 SAB copies P1's layout words (64..95) and sets GEN 2: the consumer accepts it as the same layout.
+async function b5bA6b(mb) {
+  const r = b5bRig(mb, "auto", "shared");
+  try {
+    r.c.watch(); await b5bSleep(10);
+    const old = r.w.sabs[0], o = b5bHdr(old), s2 = new SharedArrayBuffer(old.byteLength), h = new Int32Array(s2);
+    for (let k = 64; k < 96; k++) h[k] = o[k];
+    h[GEN] = 2; h[STATE] = 0; h[ARMED] = 0;
+    r.w.b.emit("lw:mb:sab", { id: 0, gen: 2, sab: s2 }); await b5bSleep(10);
+    const pv = new Int32Array(s2, 384, 8);
+    for (let i = 0; i < 4; i++) { pv[i] = i + 1; Atomics.store(h, TAIL, i + 1); if (Atomics.load(h, ARMED)) Atomics.notify(h, TAIL, 1); }
+    await b5bSleep(10);
+    return { oldARMED: Atomics.load(o, ARMED), oldWaiters: Atomics.notify(o, TAIL, Infinity), got: r.got.join() };
+  } finally { r.end(); }
+}
+test("B5b A6 (b): a raw gen-2 offer under a sleeping consumer: old SAB settled (ARMED 0, 0 waiters), 4 delivered", B5B_T, async () => {
+  assert.deepEqual(await b5bA6b(mailbox), { oldARMED: 0, oldWaiters: 0, got: "1,2,3,4" });
+});
+test("B5b A6 (b) control: adoptNoSettle -> 1 waiter left on the old SAB, 0 delivered", B5B_T, async () => {
+  const s = await b5bA6b(await b5bMb("adoptNoSettle"));
+  assert.deepEqual([s.oldWaiters, s.got], [1, ""], b5bShow(s));
+});
+// (c) SAB lane: P1 pushes 3 and disposes, P2's offer is parked, THEN watch(): all of P2 delivered (4).
+// adoptNoPoke: 0 of P2. (C16: parked BEFORE watch(), so no pending wake hides the mutant.)
+async function b5bA6c(mb) {
+  const r = b5bRig(mb, "auto", "shared");
+  try {
+    await b5bSleep(5); for (let i = 0; i < 3; i++) r.put(); r.p.dispose(); r.mk(); await b5bSleep(5);
+    r.c.watch(); await b5bSleep(20);
+    const z = []; for (let i = 0; i < 4; i++) z.push(r.put()); await b5bSleep(20);
+    return { P2pushes: z.join(), P2delivered: r.got.length - 3 };
+  } finally { r.end(); }
+}
+test("B5b A6 (c): P2's offer parked before watch(): P1's 3 and all 4 of P2 delivered", B5B_T, async () => {
+  assert.deepEqual(await b5bA6c(mailbox), { P2pushes: "0,0,0,0", P2delivered: 4 });
+});
+test("B5b A6 (c) control: adoptNoPoke -> 0 of P2", B5B_T, async () => {
+  const s = await b5bA6c(await b5bMb("adoptNoPoke")); assert.equal(s.P2delivered, 0, b5bShow(s));
+});
+// (d) The consumer watches first, the producer comes later and pushes only once attached: all 4 delivered.
+// offerNoPoke: 0.
+async function b5bA6d(mb) {
+  const r = b5bRig(mb, "auto", "shared", { noP: true });
+  try {
+    r.c.watch(); await b5bSleep(5); r.mk();
+    for (let i = 0; i < 50 && !r.p.attached; i++) await b5bTick();
+    const att = r.p.attached; for (let i = 0; i < 4; i++) r.put(); await b5bSleep(10);
+    return { attached: att, accepted: r.n, got: r.got.length };
+  } finally { r.end(); }
+}
+test("B5b A6 (d): watch() first, producer later: 4 of 4 delivered", B5B_T, async () => {
+  assert.deepEqual(await b5bA6d(mailbox), { attached: true, accepted: 4, got: 4 });
+});
+test("B5b A6 (d) control: offerNoPoke -> 0 delivered", B5B_T, async () => {
+  const s = await b5bA6d(await b5bMb("offerNoPoke")); assert.equal(s.got, 0, b5bShow(s));
+});
+
+// --- A7 terminate() (b5bSeal = the consumer half of retireLanes()) ------------------------------------------------------
+// Armed and idle: waiters 0; sealNoSettle 1. Idle "transfer": watching false; sealNoPoke true. Inside record 2 of 6 on
+// the SAB lane: delivered 6; noSecondDrain 2 (on "transfer" it delivers 6, so the leg is a SAB leg).
+async function b5bA7(mb) {
+  const out = {};
+  { const r = b5bRig(mb, "auto", "shared");
+    try { r.c.watch(); await b5bSleep(5); b5bSeal(r.w); await b5bSleep(5); out.idle = { watching: r.c.watching }; out.idle.waiters = b5bWaiters(r.w); } finally { r.end(); } }
+  { const r = b5bRig(mb, "auto", "transfer");
+    try { r.c.watch(); await b5bSleep(5); b5bSeal(r.w); await b5bSleep(5); out.transfer = { watching: r.c.watching }; } finally { r.end(); } }
+  { const r = b5bRig(mb, "auto", "shared", { on: (q, x) => { if (x === 2) b5bSeal(q.w); } });
+    try { await b5bSleep(5); r.c.watch(); await b5bSleep(5); for (let i = 0; i < 6; i++) r.put(); await b5bSleep(10); out.inRecord = { delivered: r.got.length, watching: r.c.watching }; } finally { r.end(); } }
+  return out;
+}
+test("B5b A7: terminate(): armed idle lane 0 waiters; idle transfer lane stops watching; inside record 2 of 6 all 6 delivered", B5B_T, async () => {
+  assert.deepEqual(await b5bA7(mailbox), { idle: { watching: false, waiters: 0 }, transfer: { watching: false }, inRecord: { delivered: 6, watching: false } });
+});
+test("B5b A7 control: sealNoSettle -> 1 waiter on the armed idle lane", B5B_T, async () => {
+  const s = await b5bA7(await b5bMb("sealNoSettle")); assert.equal(s.idle.waiters, 1, b5bShow(s));
+});
+test("B5b A7 control: sealNoPoke -> the idle transfer lane keeps watching", B5B_T, async () => {
+  const s = await b5bA7(await b5bMb("sealNoPoke")); assert.equal(s.transfer.watching, true, b5bShow(s));
+});
+test("B5b A7 control: noSecondDrain -> 2 of 6 delivered on the SAB lane", B5B_T, async () => {
+  const s = await b5bA7(await b5bMb("noSecondDrain")); assert.equal(s.inRecord.delivered, 2, b5bShow(s));
+});
+
+// =====================================================================================================================
+// B5b H2 (wave 5, lane L, batch H2): ASSERTIONS A8-A13 of .handoff/b5/plan.md, part "B5b plan", then A5's last legs
+// (q1's five schedules; watch() in onRecord on a real thread) and F17 (the fixed drain()'s HEAD release store).
+// Same rules as H1's section above: every expected value is the plan's, each control runs the SAME gate on a mutant
+// spliced from this Worker.js (B5B_MUT, extended below; an anchor that does not match once fails closed in G0).
+// =====================================================================================================================
+Object.assign(B5B_MUT, {
+  noLiveCheck: [["if (dead || sealed || !canWait || typeof Atomics.waitAsync !== \"function\") return false;", "if (dead || sealed || !canWait) return false;"]],
+  noCtorCheck: [["if (dead || sealed || !canWait || typeof Atomics.waitAsync !== \"function\") return false;", "if (dead || sealed || typeof Atomics.waitAsync !== \"function\") return false;"]],
+  armNoReset: [["} catch (e) { Atomics.store(hv, 72, 0); watching = false; throw e; }", "} catch (e) { throw e; }"]],
+  cachedWait: [["var watching = false, own", "var W0 = canWait ? Atomics.waitAsync.bind(Atomics) : null, watching = false, own"],
+    ["var q = Atomics.waitAsync(hv, 32, Atomics.load(hv, 32));", "var q = W0(hv, 32, Atomics.load(hv, 32));"], ["var q = Atomics.waitAsync(hv, 32, h);", "var q = W0(hv, 32, h);"]],
+  throwKeepsWatch: [["if (posting) posting = false;\n        else { watching = false; settle(); }", "if (posting) posting = false;\n        else { settle(); }"]],
+  noCatchSettle: [["if (posting) posting = false;\n        else { watching = false; settle(); }", "if (posting) posting = false;\n        else { watching = false; }"]],
+  postEndsWatch: [["if (posting) posting = false;\n", "if (posting) { posting = false; watching = false; settle(); }\n"]],
+  retryAlways: [["if (!spent) { spent = true; poke(); }", "if (true) { spent = true; poke(); }"]],
+  armOnHead: [["{ var tt = Atomics.load(hv, 32); arm(hv, tt); }", "arm(hv, Atomics.load(hv, 0));"]],
+  failArmNoState: [["wv === null && st === 0) { var tt", "wv === null) { var tt"]],
+  pokeLate: [["acked = 0; sw = 0;\n    poke();\n    serve();", "acked = 0; sw = 0;\n    serve();\n    poke();"],
+    ["poke();\n      if (g === (cg || 1)) serve(); else adopt();", "if (g === (cg || 1)) serve(); else adopt();\n      poke();"]],
+  killNoSettle: [["var x = nx;\n    watching = false; settle();", "var x = nx;\n    watching = false;"]],
+  settleAfterPost: [["var x = nx;\n    watching = false; settle();", "var x = nx;\n    watching = false;"],
+    ["    else if (!sealed) transport.post(\"lw:mb:bye\", { id: id, gen: cg });\n  }", "    else if (!sealed) transport.post(\"lw:mb:bye\", { id: id, gen: cg });\n    settle();\n  }"]],
+  watchKeepsSpent: [["watching = true; if (!inPass) { spent = false; poke(); }", "watching = true; if (!inPass) { poke(); }"]],
+  watchNoPass: [["watching = true; if (!inPass) { spent = false; poke(); }", "if (watching) return true; watching = true; if (!inPass) { spent = false; poke(); }"]],
+  disposeNoSettle: [["took = pv !== null || fbTail !== 0;\n      watching = false; settle();", "took = pv !== null || fbTail !== 0;\n      watching = false;"]],
+  sealNeither: [["if (disposed || sealed) return;\n    settle();\n    poke();", "if (disposed || sealed) return;"]],
+  pokeStrict: [["function poke() { if ((watching || inPass) && !due)", "function poke() { if (watching && !due)"]],
+  plainHeadStore: [["h = (h + 1) | 0;\n          Atomics.store(hv, 0, h);", "h = (h + 1) | 0;\n          hv[0] = h;"]],
+});
+// b5bChild with node flags and a mutant text; same contract (body returns an object, out.rej = unhandled rejections).
+function b5bChildX(text, body, args = []) {
+  const f = join(tmpdir(), "lw-b5b2-" + process.pid + "-" + (b5bSeq++) + ".mjs");
+  writeFileSync(f, text);
+  const prog = [
+    "const { mailbox: mb, defineWorker } = await import(" + JSON.stringify(pathToFileURL(f).href) + ");",
+    "let rej = 0; process.on('unhandledRejection', () => { rej++; });",
+    "const b5bWire = " + b5bWire.toString() + ";",
+    "const b5bSleep = " + b5bSleep.toString() + ";",
+    "const b5bTick = " + b5bTick.toString() + ";",
+    "const hdr = (s) => new Int32Array(s, 0, 96), waitersOf = (s) => Atomics.notify(hdr(s), 32, Infinity);",
+    "const LEAK = " + JSON.stringify(import.meta.resolve("@zakkster/lite-leak")) + ", GCP = " + JSON.stringify(import.meta.resolve("@zakkster/lite-gc-profiler")) + ";",
+    "const out = await (async () => {\n" + body + "\n})();",
+    "out.rej = rej; console.log(JSON.stringify(out)); process.exit(0);",
+  ].join("\n");
+  try {
+    const r = spawnSync(process.execPath, [...args, "--input-type=module", "-e", prog], { encoding: "utf8", timeout: 90000 });
+    if (r.status !== 0) throw new Error("B5b child exit " + r.status + ": " + r.stderr);
+    return JSON.parse(r.stdout.trim().split("\n").pop());
+  } finally { unlinkSync(f); }
+}
+const b5bMut = (name) => (name ? b5bText(name) : SRC);
+
+// --- A8 waitAsync (C14) ----------------------------------------------------------------------------------------------
+// removed before watch(): false, ARMED 0, watching false, drain() 5 (noLiveCheck: true). Missing at construction,
+// restored before watch(): false (noCtorCheck: true). A wrapper installed after construction counts arms > 0
+// (cachedWait: 0). wake "manual": false, ARMED 0; "auto": true, ARMED 1.
+async function b5bA8(mb) {
+  const out = {}, RW = Atomics.waitAsync;
+  { const r = b5bRig(mb, "auto", "shared");
+    try {
+      await b5bSleep(5); for (let i = 0; i < 5; i++) r.put();
+      Atomics.waitAsync = undefined; const ret = r.c.watch(); Atomics.waitAsync = RW;
+      out.removed = { ret, ARMED: b5bArmed(r.w), watching: r.c.watching, drain: r.c.drain() };
+    } finally { Atomics.waitAsync = RW; r.end(); } }
+  { let r = null;
+    try { Atomics.waitAsync = undefined; r = b5bRig(mb, "auto", "shared"); Atomics.waitAsync = RW; await b5bSleep(5); out.ctor = { ret: r.c.watch() }; }
+    finally { Atomics.waitAsync = RW; if (r) r.end(); } }
+  { const r = b5bRig(mb, "auto", "shared"); await b5bSleep(5); const k = b5bCountWaits();
+    try { r.c.watch(); await b5bSleep(10); out.wrapper = { arms: k.n }; } finally { k.off(); r.end(); } }
+  for (const wake of ["manual", "auto"]) {
+    const r = b5bRig(mb, "auto", "shared", { wake });
+    try { await b5bSleep(5); const ret = r.c.watch(); await b5bSleep(10); out[wake] = { ret, ARMED: b5bArmed(r.w) }; } finally { r.end(); }
+  }
+  return out;
+}
+test("B5b A8: waitAsync removed before watch() / missing at construction / wrapped after / wake manual vs auto", B5B_T, async () => {
+  assert.deepEqual(await b5bA8(mailbox), { removed: { ret: false, ARMED: 0, watching: false, drain: 5 }, ctor: { ret: false }, wrapper: { arms: 1 },
+    manual: { ret: false, ARMED: 0 }, auto: { ret: true, ARMED: 1 } });
+});
+test("B5b A8 control: noLiveCheck -> watch() returns true with waitAsync removed", B5B_T, async () => {
+  const s = await b5bA8(await b5bMb("noLiveCheck")); assert.equal(s.removed.ret, true, b5bShow(s));
+});
+test("B5b A8 control: noCtorCheck -> watch() returns true when waitAsync was missing at construction", B5B_T, async () => {
+  const s = await b5bA8(await b5bMb("noCtorCheck")); assert.equal(s.ctor.ret, true, b5bShow(s));
+});
+test("B5b A8 control: cachedWait (waitAsync bound at construction) -> 0 arms seen by a later wrapper", B5B_T, async () => {
+  const s = await b5bA8(await b5bMb("cachedWait")); assert.equal(s.wrapper.arms, 0, b5bShow(s));
+});
+// Removed while asleep (child): the next record arrives, then 1 rejection, watching false, ARMED 0; the one after it
+// needs drain() (1). armNoReset: watching true, ARMED 1.
+const B5B_A8_ASLEEP = `
+  const w = b5bWire("auto"), L = { capacity: 8, words: 1 }; let got = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { got++; } }), p = mb(w.a, L, { role: "producer", mode: "shared" });
+  await b5bSleep(5); c.watch(); await b5bSleep(5);
+  const RW = Atomics.waitAsync, armed = Atomics.load(hdr(w.sabs[0]), 72); Atomics.waitAsync = undefined;
+  p.push([1], 0); await b5bSleep(10);
+  const o = { armed, got, watching: c.watching, ARMED: Atomics.load(hdr(w.sabs[0]), 72), rejNow: rej };
+  p.push([2], 0); await b5bSleep(10); o.after = got; o.drain = c.drain(); Atomics.waitAsync = RW; c.dispose(); p.dispose(); return o;`;
+test("B5b A8: waitAsync removed while asleep: the next record arrives, 1 rejection, watching false, ARMED 0; drain() 1 (child)", B5B_T, () => {
+  assert.deepEqual(b5bChildX(SRC, B5B_A8_ASLEEP), { armed: 1, got: 1, watching: false, ARMED: 0, rejNow: 1, after: 1, drain: 1, rej: 1 });
+});
+test("B5b A8 control: armNoReset -> watching true, ARMED 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("armNoReset"), B5B_A8_ASLEEP); assert.deepEqual([s.watching, s.ARMED], [true, 1], b5bShow(s));
+});
+
+// --- A9 Throwing onRecord (C10), 6 records, child ------------------------------------------------------------------
+const B5B_A9 = `
+  const L = { capacity: 8, words: 1 }, out = {};
+  const lane = (kind, cm, pm, on) => { const w = b5bWire(kind), r = { w, got: [] }; r.c = mb(w.b, L, { role: "consumer", mode: cm, onRecord: (x, f) => on(r, x[f]) }); r.p = mb(w.a, L, { role: "producer", mode: pm }); return r; };
+  const end = (r) => { try { r.c.dispose(); } catch (e) {} try { r.p.dispose(); } catch (e) {} if (r.p2) try { r.p2.dispose(); } catch (e) {} };
+  const thrAt = (k) => (r, x) => { if (x === k && !r.thrown) { r.thrown = true; throw new Error("rec " + k); } r.got.push(x); };
+  { // watched pass throws at record 3
+    const r = lane("auto", "shared", "shared", thrAt(3)), r0 = rej; await b5bSleep(5);
+    for (let i = 1; i <= 6; i++) r.p.push([i], 0); r.c.watch(); await b5bSleep(15);
+    out.pass = { got: r.got.length, watching: r.c.watching, rej: rej - r0, waiters: waitersOf(r.w.sabs[0]), drain: r.c.drain() }; end(r); }
+  { // drain() by hand throws on a watched, sleeping lane
+    const r = lane("auto", "shared", "shared", thrAt(3)), r0 = rej; await b5bSleep(5); r.c.watch(); await b5bSleep(5);
+    for (let i = 1; i <= 6; i++) r.p.push([i], 0); let err = null; try { r.c.drain(); } catch (e) { err = e.message; } await b5bSleep(15);
+    out.hand = { err, got: r.got.length, watching: r.c.watching, rej: rej - r0, waiters: waitersOf(r.w.sabs[0]) }; end(r); }
+  { // terminate() inside record 2, which throws, in a drain() by hand on a watched lane
+    const on = (r, x) => { if (x === 2 && !r.thrown) { r.thrown = true; r.w.b.__lwMb.consumer.forEach((f) => f && f()); throw new Error("rec 2"); } r.got.push(x); };
+    const r = lane("auto", "shared", "shared", on); await b5bSleep(5); r.c.watch(); await b5bSleep(5);
+    for (let i = 1; i <= 6; i++) r.p.push([i], 0); let err = null; try { r.c.drain(); } catch (e) { err = e.message; } await b5bSleep(15);
+    out.sealed = { err, got: r.got.length, drain: r.c.drain(), order: r.got.join() }; end(r); }
+  for (const how of ["drain()", "watch()"]) { // P2 parked behind P1's 2 records, onRecord throws once
+    const r = lane("sync", "auto", "shared", thrAt(1)); await b5bSleep(5); r.c.watch(); await b5bSleep(5);
+    r.p.push([1], 0); r.p.push([2], 0); r.p.dispose(); r.p2 = mb(r.w.a, L, { role: "producer", mode: "shared" }); await b5bSleep(15);
+    const o = { watching: r.c.watching, push: r.p2.push([3], 0) };
+    if (how === "drain()") o.drain = r.c.drain(); else { r.c.watch(); await b5bSleep(15); }
+    o.got = r.got.length; o.after = r.p2.push([4], 0); out[how] = o; end(r); }
+  for (const how of ["pass", "drain()"]) { // C10's settle: auto, asleep on the SAB, the attaching ack not handled yet, one fallback record throws
+    const r = lane("manual", "auto", "auto", thrAt(1)), r0 = rej; r.w.b.pump(); r.w.a.pump(1); r.c.watch(); await b5bSleep(5);
+    const armed = Atomics.load(hdr(r.w.sabs[0]), 72), z = r.p.push([1], 0); r.w.b.pump(); let err = null;
+    if (how === "drain()") { try { r.c.drain(); } catch (e) { err = e.message; } }
+    await b5bSleep(10);
+    out[how === "pass" ? "catchPass" : "catchHand"] = { armed, z, err, watching: r.c.watching, ARMED: Atomics.load(hdr(r.w.sabs[0]), 72), waiters: waitersOf(r.w.sabs[0]), rej: rej - r0 }; end(r); }
+  return out;`;
+const B5B_A9_REF = {
+  pass: { got: 2, watching: false, rej: 1, waiters: 0, drain: 4 },
+  hand: { err: "rec 3", got: 2, watching: false, rej: 0, waiters: 0 },
+  sealed: { err: "rec 2", got: 1, drain: 5, order: "1,2,3,4,5,6" },
+  "drain()": { watching: false, push: 1, drain: 2, got: 2, after: 0 },
+  "watch()": { watching: false, push: 1, got: 2, after: 0 },
+  catchPass: { armed: 1, z: 0, err: null, watching: false, ARMED: 0, waiters: 0, rej: 1 },
+  catchHand: { armed: 1, z: 0, err: "rec 1", watching: false, ARMED: 0, waiters: 0, rej: 0 },
+};
+test("B5b A9: a throwing onRecord ends the watch: in a pass, in a drain() by hand, with terminate() inside, P2 parked, C10's settle (child)", B5B_T, () => {
+  const s = b5bChildX(SRC, B5B_A9); delete s.rej; assert.deepEqual(s, B5B_A9_REF);
+});
+test("B5b A9 control: throwKeepsWatch -> watching true after a throw in a pass and in a drain() by hand (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("throwKeepsWatch"), B5B_A9); assert.deepEqual([s.pass.watching, s.hand.watching], [true, true], b5bShow(s));
+});
+test("B5b A9 control: noCatchSettle -> ARMED 1, 1 waiter after the fallback record's throw, in the pass and by hand (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("noCatchSettle"), B5B_A9);
+  assert.deepEqual([s.catchPass.ARMED, s.catchPass.waiters, s.catchHand.ARMED, s.catchHand.waiters], [1, 1, 1, 1], b5bShow(s));
+});
+
+// --- A10 Throwing post, one leg per site and depth (C11), child ------------------------------------------------------
+// HOW = 1: throws before sending; 2: after sending. Mutant values are for HOW 1 only.
+const b5bA10a = (HOW) => `
+  const w = b5bWire("manual"), L = { capacity: 4, words: 1 }, got = []; let n = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "transfer", onRecord(x, f) { got.push(x[f]); } }), p = mb(w.a, L, { role: "producer", mode: "transfer" });
+  w.pump(); c.watch(); await b5bSleep(3); let acc = 0;
+  for (let i = 1; i <= 4; i++) if (p.push([i], 0) === 0) acc++; const full = p.push([9], 0);
+  w.hook = (e, t) => (e === "C" && t === "lw:mb:ack" && n++ === 0 ? ${HOW} : 0);
+  w.pump(); await b5bSleep(5); w.pump(); await b5bSleep(5);
+  const next = p.push([5], 0); if (next === 0) acc++; w.pump(); await b5bSleep(5);
+  const o = { full, watching: c.watching, next, delivered: got.length, accepted: acc, repeated: got.length - new Set(got).size }; c.dispose(); p.dispose(); return o;`;
+test("B5b A10 (a): fbDrain's ack throws, transfer, CAP 4, window spent: watching true, 1 rejection, next push 0, 0 lost, 0 repeated (child)", B5B_T, () => {
+  const ref = { full: 1, watching: true, next: 0, delivered: 5, accepted: 5, repeated: 0, rej: 1 };
+  assert.deepEqual(b5bChildX(SRC, b5bA10a(1)), ref); assert.deepEqual(b5bChildX(SRC, b5bA10a(2)), ref);
+});
+test("B5b A10 (a) control: postEndsWatch -> watching false, push 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("postEndsWatch"), b5bA10a(1)); assert.deepEqual([s.watching, s.next], [false, 1], b5bShow(s));
+});
+test("B5b A10 (a) control: noRetry -> push 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("noRetry"), b5bA10a(1)); assert.equal(s.next, 1, b5bShow(s));
+});
+test("B5b A10 (a) control: noRecPoke -> 0 delivered, next push 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("noRecPoke"), b5bA10a(1)); assert.deepEqual([s.delivered, s.next], [0, 1], b5bShow(s));
+});
+// (b) adopt()'s answer in drain()'s finally, P1 with 3 left: P2 push 0, 3 + n delivered.
+const b5bA10b = (HOW) => `
+  const w = b5bWire("sync"), L = { capacity: 8, words: 1 }, got = []; let n = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "auto", onRecord(x, f) { got.push(x[f]); } }), p = mb(w.a, L, { role: "producer", mode: "shared" });
+  await b5bSleep(3); c.watch(); await b5bSleep(3);
+  w.hook = (e, t, d) => (e === "C" && t === "lw:mb:ack" && d.gen === 2 && n++ === 0 ? ${HOW} : 0);
+  for (let i = 1; i <= 3; i++) p.push([i], 0); p.dispose(); const p2 = mb(w.a, L, { role: "producer", mode: "shared" }); await b5bSleep(15);
+  const push = p2.push([4], 0); let acc = 3 + (push === 0 ? 1 : 0); for (let i = 5; i <= 6; i++) if (p2.push([i], 0) === 0) acc++; await b5bSleep(10);
+  const o = { attempts: n, push, delivered: got.length, accepted: acc, order: got.join() }; c.dispose(); p2.dispose(); return o;`;
+test("B5b A10 (b): adopt()'s answer throws in drain()'s finally, P1 with 3 left: P2 push 0, 3 + n delivered (child)", B5B_T, () => {
+  for (const how of [1, 2]) {
+    const s = b5bChildX(SRC, b5bA10b(how)); delete s.rej; delete s.attempts;
+    assert.deepEqual(s, { push: 0, delivered: 6, accepted: 6, order: "1,2,3,4,5,6" }, "HOW " + how);
+  }
+});
+// (c) The answer inside the offer listener, P2 gen 2: push 0. pokeLate (both C7 schedules after serve()): push 1.
+const b5bA10c = (HOW) => `
+  const w = b5bWire("manual"), L = { capacity: 8, words: 1 }, got = []; let n = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "auto", onRecord(x, f) { got.push(x[f]); } }), p = mb(w.a, L, { role: "producer", mode: "shared" });
+  w.pump(); c.watch(); await b5bSleep(3); p.push([1], 0); await b5bSleep(5); w.pump(); p.dispose(); w.pump(); await b5bSleep(3);
+  const p2 = mb(w.a, L, { role: "producer", mode: "shared" });
+  w.hook = (e, t, d) => (e === "C" && t === "lw:mb:ack" && d.gen === 2 && n++ === 0 ? ${HOW} : 0);
+  let thrown = null; try { w.b.pump(); } catch (e) { thrown = e.message; }
+  await b5bSleep(5); w.pump(); await b5bSleep(5); w.pump();
+  const o = { thrown, got: got.length, push: p2.push([2], 0) }; c.dispose(); p2.dispose(); return o;`;
+test("B5b A10 (c): the answer throws inside the offer listener, P2 gen 2: push 0 (child)", B5B_T, () => {
+  assert.deepEqual(b5bChildX(SRC, b5bA10c(1)), { thrown: "post before", got: 1, push: 0, rej: 0 });
+  assert.deepEqual(b5bChildX(SRC, b5bA10c(2)), { thrown: "post after", got: 1, push: 0, rej: 0 });
+});
+test("B5b A10 (c) control: pokeLate (both C7 schedules after serve()) -> push 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("pokeLate"), b5bA10c(1)); assert.equal(s.push, 1, b5bShow(s));
+});
+// (d) The answer nested in fbDrain's ack post, a dispatch that swallows listener errors: P2 push 0, 0 lost; pokeLate
+// push 1. "After sending": 4 of 4 delivered (P1's 1 + P2's 3); pokeLate 2 of 4, its push is 0 too.
+const b5bA10d = (HOW) => `
+  const w = b5bWire("sync"), L = { capacity: 8, words: 1 }, got = []; let n = 0, p2 = null, acc = 0; w.swallow = true;
+  const c = mb(w.b, L, { role: "consumer", mode: "auto", onRecord(x, f) { got.push(x[f]); } }); let p = mb(w.a, L, { role: "producer", mode: "transfer" });
+  c.watch(); await b5bSleep(3);
+  w.hook = (e, t, d) => {
+    if (e === "C" && t === "lw:mb:ack" && d.gen === 1 && !p2) { p.dispose(); p2 = mb(w.a, L, { role: "producer", mode: "auto" }); return 0; }
+    return e === "C" && t === "lw:mb:ack" && d.gen === 2 && n++ === 0 ? ${HOW} : 0; };
+  if (p.push([1], 0) === 0) acc++; await b5bSleep(10);
+  const push = p2.push([2], 0); if (push === 0) acc++; for (let i = 3; i <= 4; i++) if (p2.push([i], 0) === 0) acc++; await b5bSleep(10);
+  const o = { push, delivered: got.length, accepted: acc }; c.dispose(); p2.dispose(); return o;`;
+test("B5b A10 (d): the answer nested in fbDrain's ack post throws (swallowing dispatch): P2 push 0, 0 lost; after sending 4 of 4 (child)", B5B_T, () => {
+  const a = b5bChildX(SRC, b5bA10d(1)), b = b5bChildX(SRC, b5bA10d(2));
+  assert.deepEqual([a.push, a.delivered - a.accepted], [0, 0], b5bShow(a)); assert.deepEqual([b.push, b.delivered, b.accepted], [0, 4, 4], b5bShow(b));
+});
+test("B5b A10 (d) control: pokeLate -> push 1 before sending; after sending fewer than 4 of 4 delivered (plan: 2), push 0 (child)", B5B_T, () => {
+  const t = b5bText("pokeLate"), a = b5bChildX(t, b5bA10d(1)), b = b5bChildX(t, b5bA10d(2));
+  assert.equal(a.push, 1, b5bShow(a)); assert.equal(b.push, 0, b5bShow(b)); assert.ok(b.delivered < b.accepted, b5bShow(b));
+});
+// (e) kill()'s nak with the consumer asleep (one SAB record read first): watching false, waiters 0; settleAfterPost 1.
+// The nak needs an offer waiting at kill(): record 2 is written raw (TAIL, no notify), a raw gen-2 offer parks behind
+// it, then a fallback record after the switch kills the lane from the rec listener (not from drain(), whose catch
+// would settle too). The post throws before sending.
+async function b5bA10e(mb) {
+  const r = b5bRig(mb, "manual", "shared");
+  try {
+    r.w.pump(); r.c.watch(); await b5bSleep(5); r.put(); await b5bSleep(10);
+    const sab = r.w.sabs[0], h = b5bHdr(sab), o = { read: r.got.length, armed: Atomics.load(h, ARMED) };
+    new Int32Array(sab, 384, 8)[1] = 2; Atomics.store(h, TAIL, 2);
+    const s2 = new SharedArrayBuffer(sab.byteLength), h2 = new Int32Array(s2); for (let k = 64; k < 96; k++) h2[k] = h[k]; h2[GEN] = 2;
+    r.w.b.emit("lw:mb:sab", { id: r.c.id, gen: 2, sab: s2 });
+    r.w.hook = (e, t) => (e === "C" && t === "lw:mb:nak" ? 1 : 0);
+    try { r.w.b.emit("lw:mb:rec", { id: r.c.id, gen: 1, v: new Int32Array([9]) }); } catch (e) { o.thrown = e.message; }
+    o.watching = r.c.watching; o.waiters = Atomics.notify(h, TAIL, Infinity); r.w.hook = null;
+    return o;
+  } finally { r.end(); }
+}
+test("B5b A10 (e): kill()'s nak throws, consumer asleep: watching false, waiters 0", B5B_T, async () => {
+  assert.deepEqual(await b5bA10e(mailbox), { read: 1, armed: 1, thrown: "post before", watching: false, waiters: 0 });
+});
+test("B5b A10 (e) control: settleAfterPost -> 1 waiter", B5B_T, async () => {
+  const s = await b5bA10e(await b5bMb("settleAfterPost")); assert.equal(s.waiters, 1, b5bShow(s));
+});
+// (f) Bounded retries (the hook throws on every consumer ack up to BOUND 1000; `attempts` counts every ack post).
+const B5B_A10F = `
+  const L = { capacity: 4, words: 1 }, out = {}, BOUND = 1000;
+  const lane = (kind, cm, pm) => { const w = b5bWire(kind), r = { w, n: 0, got: [] }; r.c = mb(w.b, L, { role: "consumer", mode: cm, onRecord: (x, f) => r.got.push(x[f]) }); r.p = mb(w.a, L, { role: "producer", mode: pm }); r.throwing = (k) => { w.hook = (e, t) => (e === "C" && t === "lw:mb:ack" ? (++r.n <= k ? 1 : 0) : 0); }; return r; };
+  const end = (r) => { r.w.hook = null; try { r.c.dispose(); } catch (e) {} try { r.p.dispose(); } catch (e) {} };
+  { // 1 fallback record, transfer: 2 attempts, watching true; a second record: 3
+    const r = lane("sync", "transfer", "transfer"); r.c.watch(); await b5bSleep(3); r.throwing(BOUND);
+    r.p.push([1], 0); await b5bSleep(20); const one = r.n; r.p.push([2], 0); await b5bSleep(20);
+    out.fb = { one, two: r.n, watching: r.c.watching }; end(r); }
+  { // a SAB record as the event: auto lane, 1 fallback record before the attach, then one SAB record: 3
+    const r = lane("manual", "auto", "auto"); r.w.b.pump(); r.w.a.pump(1); r.c.watch(); await b5bSleep(3); r.throwing(BOUND);
+    r.p.push([1], 0); r.w.b.pump(); await b5bSleep(20); const one = r.n; r.w.a.pump(); const att = r.p.attached, z = r.p.push([2], 0); await b5bSleep(20);
+    out.sab = { one, att, z, two: r.n, watching: r.c.watching }; end(r); }
+  { // SAB lane, one fallback record whose ack is owed, P1 disposed: 2
+    const r = lane("manual", "auto", "auto"); r.w.b.pump(); r.w.a.pump(1); r.c.watch(); await b5bSleep(3); r.throwing(BOUND);
+    r.p.push([1], 0); r.w.a.pump(); const att = r.p.attached; r.p.dispose(); await b5bSleep(5); r.w.b.pump(); await b5bSleep(20);
+    out.ended = { att, n: r.n }; end(r); }
+  { // 3 failures, watch() after the second: 4 attempts, push 0
+    const r = lane("manual", "transfer", "transfer"); r.w.pump(); r.c.watch(); await b5bSleep(3);
+    for (let i = 1; i <= 4; i++) r.p.push([i], 0); r.throwing(3); r.w.b.pump(); await b5bSleep(10); const two = r.n;
+    r.c.watch(); await b5bSleep(10); r.w.pump(); await b5bSleep(5);
+    out.rewatch = { two, n: r.n, push: r.p.push([5], 0) }; end(r); }
+  for (const how of ["watch()", "drain()"]) { // stall (Q-W9): CAP 4, transfer, window spent, two failures
+    const r = lane("manual", "transfer", "transfer"); r.w.pump(); r.c.watch(); await b5bSleep(3);
+    for (let i = 1; i <= 4; i++) r.p.push([i], 0); r.throwing(2); r.w.b.pump(); await b5bSleep(10); r.w.pump();
+    const o = { n: r.n, push: r.p.push([5], 0) }; await b5bTick(); r.w.pump(); o.later = r.p.push([5], 0);
+    if (how === "watch()") o.ret = r.c.watch(); else o.ret = r.c.drain(); await b5bSleep(10); r.w.pump(); await b5bSleep(5);
+    o.after = r.p.push([5], 0); for (let i = 6; i <= 8; i++) r.p.push([i], 0); r.w.pump(); await b5bSleep(10); r.w.pump(); await b5bSleep(5);
+    o.order = r.got.join(); o.watching = r.c.watching; out[how] = o; end(r); }
+  return out;`;
+const B5B_A10F_REF = {
+  fb: { one: 2, two: 3, watching: true }, sab: { one: 2, att: true, z: 0, two: 3, watching: true }, ended: { att: true, n: 2 },
+  rewatch: { two: 2, n: 4, push: 0 },
+  "watch()": { n: 2, push: 1, later: 1, ret: true, after: 0, order: "1,2,3,4,5,6,7,8", watching: true },
+  "drain()": { n: 2, push: 1, later: 1, ret: 0, after: 0, order: "1,2,3,4,5,6,7,8", watching: true },
+};
+test("B5b A10 (f): a post() that keeps throwing: 2 attempts per event, 3 with a second (fallback or SAB), 2 with STATE 1; watch() restores one retry; the stall and its repair (child)", B5B_T, () => {
+  const s = b5bChildX(SRC, B5B_A10F); delete s.rej; assert.deepEqual(s, B5B_A10F_REF);
+});
+test("B5b A10 (f) control: retryAlways -> 1001 attempts on one fallback record (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("retryAlways"), B5B_A10F); assert.equal(s.fb.one, 1001, b5bShow(s.fb));
+});
+test("B5b A10 (f) control: armOnHead -> 1001 attempts with a SAB record as the event (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("armOnHead"), B5B_A10F); assert.equal(s.sab.two, 1001, b5bShow(s.sab));
+});
+test("B5b A10 (f) control: failArmNoState -> 1001 attempts after P1 ended (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("failArmNoState"), B5B_A10F); assert.equal(s.ended.n, 1001, b5bShow(s.ended));
+});
+test("B5b A10 (f) control: watchKeepsSpent -> 3 attempts, push 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("watchKeepsSpent"), B5B_A10F); assert.deepEqual([s.rewatch.n, s.rewatch.push], [3, 1], b5bShow(s.rewatch));
+});
+test("B5b A10 (f) control: watchNoPass (watch() on a watching lane schedules nothing) -> the stall stays: push 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("watchNoPass"), B5B_A10F); assert.equal(s["watch()"].after, 1, b5bShow(s["watch()"]));
+});
+
+// --- A13 kill() --------------------------------------------------------------------------------------------------------
+// A fallback record after the switch (one SAB record read first) kills a sleeping lane: waiters 0, watching false.
+// killNoSettle: 1, counted while the consumer's bye is still queued (manual wire).
+async function b5bA13(mb) {
+  const r = b5bRig(mb, "manual", "shared");
+  try {
+    r.w.pump(); r.c.watch(); await b5bSleep(5); r.put(); await b5bSleep(10);
+    const h = b5bHdr(r.w.sabs[0]), o = { read: r.got.length, armed: Atomics.load(h, ARMED) };
+    r.w.b.emit("lw:mb:rec", { id: r.c.id, gen: 1, v: new Int32Array([9]) });
+    o.bye = r.w.a.q.filter((m) => m[0] === "lw:mb:bye").length; o.watching = r.c.watching; o.attached = r.c.attached; o.waiters = Atomics.notify(h, TAIL, Infinity);
+    return o;
+  } finally { r.end(); }
+}
+test("B5b A13: a fallback record after the switch kills a sleeping lane: waiters 0, watching false (bye still queued)", B5B_T, async () => {
+  assert.deepEqual(await b5bA13(mailbox), { read: 1, armed: 1, bye: 1, watching: false, attached: false, waiters: 0 });
+});
+test("B5b A13 control: killNoSettle -> 1 waiter while the bye is queued", B5B_T, async () => {
+  const s = await b5bA13(await b5bMb("killNoSettle")); assert.equal(s.waiters, 1, b5bShow(s));
+});
+
+// --- A11 Dead producer, real worker (C13; .handoff/b5/b5b/dead.mjs = port3e/rb/a11.mjs) --------------------------------
+// The producer runs on a real worker_threads thread behind a real WorkerHandle (defineWorker().spawn(), with the
+// browser Worker / Blob / URL shimmed onto worker_threads in the child, as dead.mjs does), and exits with no teardown.
+// Leg "exit": 5 records: after 200 ms delivered 5, watching true, ARMED 1, waiters 1. Leg "raw": record 6 and TAIL
+// written raw, no notify, then exit: delivered 5; then drain() 1 and watching stays true, or handle.terminate()
+// delivers 6, watching false, waiters 0. Control sealNeither (both seal wakes removed): terminate() -> 5, waiters 1.
+async function b5bA11Body(mailbox, defineWorker) {
+  const { Worker: NW } = await import("node:worker_threads");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), hdr = (s) => new Int32Array(s, 0, 96), out = {};
+  const src = new Map(); let un = 0, last = null;
+  globalThis.Blob = class { constructor(p) { this.s = p.join(""); } };
+  URL.createObjectURL = (b) => { const u = "blob:a11/" + ++un; src.set(u, b.s); return u; }; URL.revokeObjectURL = () => {};
+  const PRE = "const { parentPort } = require(\"node:worker_threads\"); let H = null; const self = { postMessage(d, t) { if (d && d.d && d.d.sab) globalThis.__sab = d.d.sab; parentPort.postMessage(d, t); }, close() {}, get onmessage() { return H; }, set onmessage(f) { if (!H) parentPort.on(\"message\", (data) => H({ data })); H = f; } }; globalThis.__exit = () => process.exit(0); new Function(\"self\", SRC)(self);";
+  globalThis.Worker = class {
+    constructor(u) { this.onmessage = null; this.onerror = null; this.w = new NW(PRE.replace("SRC", () => JSON.stringify(src.get(u))), { eval: true, execArgv: [] });
+      this.dead = new Promise((r) => this.w.on("exit", r)); this.w.on("message", (data) => { if (data && data.d && data.d.sab) this.sab = data.d.sab; if (this.onmessage) this.onmessage({ data }); }); last = this; }
+    postMessage(d, t) { this.w.postMessage(d, t); } terminate() { return this.w.terminate(); } };
+  for (const [leg, raw, then] of [["exit", false, "count"], ["drain", true, "drain()"], ["terminate", true, "terminate()"]]) {
+    const got = [];
+    const h = defineWorker((ctx) => { let p = null, n = 0; ctx.on("make", () => { p = ctx.mailbox({ capacity: 8, words: 1 }, { role: "producer", mode: "shared" }); });
+      ctx.on("go", (m) => { for (let i = 0; i < 5; i++) ctx.post("code", p.push([++n], 0));
+        if (m.raw) { const t = new Int32Array(globalThis.__sab, 0, 96); new Int32Array(globalThis.__sab, 384, 8)[5] = 6; setTimeout(() => { Atomics.store(t, 32, 6); globalThis.__exit(); }, 60); }
+        else setTimeout(() => globalThis.__exit(), 60); }); }).spawn();
+    let codes = ""; h.on("code", (c) => { codes += c; }); const T = last;
+    const c = mailbox(h, { capacity: 8, words: 1 }, { role: "consumer", mode: "shared", onRecord: (x, f) => got.push(x[f]) });
+    c.watch(); h.post("make", 0); const t0 = Date.now(); while (!c.attached && Date.now() - t0 < 3000) await sleep(2); await sleep(20);
+    h.post("go", { raw }); await Promise.race([T.dead, sleep(3000)]); await sleep(200);
+    const o = { codes, delivered: got.length, watching: c.watching, ARMED: hdr(T.sab)[72] };
+    if (then === "count") o.waiters = Atomics.notify(hdr(T.sab), 32, Infinity);
+    else if (then === "drain()") { o.drain = c.drain(); await sleep(20); o.then = { watching: c.watching }; }
+    else { h.terminate(); await sleep(20); o.then = { delivered: got.length, watching: c.watching, waiters: Atomics.notify(hdr(T.sab), 32, Infinity) }; }
+    out[leg] = o; c.dispose(); h.terminate();
+  }
+  return out;
+}
+const B5B_A11 = "return await (" + b5bA11Body.toString() + ")(mb, defineWorker);";
+test("B5b A11: a producer thread that dies with no teardown, behind a real WorkerHandle: asleep; drain() 1 keeps watching; terminate() delivers 6 (child)", B5B_T, () => {
+  const s = b5bChildX(SRC, B5B_A11);
+  assert.deepEqual(s, {
+    exit: { codes: "00000", delivered: 5, watching: true, ARMED: 1, waiters: 1 },
+    drain: { codes: "00000", delivered: 5, watching: true, ARMED: 1, drain: 1, then: { watching: true } },
+    terminate: { codes: "00000", delivered: 5, watching: true, ARMED: 1, then: { delivered: 6, watching: false, waiters: 0 } }, rej: 0 });
+});
+test("B5b A11 control: sealNeither (seal() without settle() and poke()) -> terminate() leaves 5 delivered, 1 waiter (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("sealNeither"), B5B_A11); assert.deepEqual([s.terminate.then.delivered, s.terminate.then.waiters], [5, 1], b5bShow(s.terminate));
+});
+
+// --- A12 Retention and GC (child with --expose-gc, three settles, LEDGER D6) -----------------------------------------
+// 256 lanes each ended by unwatch(), dispose(), terminate() or producer end: waiters 0 (while the end's messages are
+// still queued, and after they arrived) and tracker.size() 0, tracking each lane's onRecord function (the engine does
+// not hold the consumer object: tracking that one reads 0 even with 256 lanes asleep). Controls: disposeNoSettle >= 1
+// waiter while its bye is queued; a lane dropped while asleep stays tracked (>= 1). 20,000 messages in 200 bursts
+// through watch(): <= 8.00 B retained per message, 0 major GCs; control: an onRecord that keeps one object per message
+// fails the 8 B line.
+async function b5bA12Body(mb, b5bWire, LEAK, GCP, ends, steadyRuns) {
+  const { createLeakTracker } = await import(LEAK), { GcProfiler } = await import(GCP);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), NOOP = function () {}, out = {};
+  const settle = async () => { for (let i = 0; i < 3; i++) { globalThis.gc(); await sleep(25); } };
+  const W = (s) => Atomics.notify(new Int32Array(s, 0, 96), 32, Infinity);
+  for (const end of ends) {
+    const N = 256, tr = createLeakTracker({ name: "a12", onLeak() {}, onWarning() {} }); let queued = 0, arrived = 0;
+    await (async () => { for (let i = 0; i < N; i++) {
+      const w = b5bWire("manual"), L = { capacity: 8, words: 1 }, on = (x, o) => x[o + i * 0];
+      const c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord: on }), p = mb(w.a, L, { role: "producer", mode: "shared" });
+      w.pump(); c.watch(); await 0; await 0; await 0; tr.track(on, NOOP, "lane");
+      if (end === "unwatch()") c.unwatch(); else if (end === "dispose()") c.dispose(); else if (end === "terminate()") w.b.__lwMb.consumer.forEach((f) => f && f()); else if (end === "producer ends") p.dispose();
+      if (end !== "dropped asleep") { queued += W(w.sabs[0]); w.pump(); arrived += W(w.sabs[0]); }
+    } })();
+    await sleep(20); await settle(); out[end] = { queued, arrived, tracked: tr.size() };
+  }
+  for (const [mode, keep] of steadyRuns) {
+    const w = b5bWire("sync"), L = { capacity: 256, words: 1 }, kept = []; let got = 0;
+    const c = mb(w.b, L, { role: "consumer", mode, onRecord: keep ? (x, o) => { got++; kept.push({ v: x[o] }); } : () => { got++; } }), p = mb(w.a, L, { role: "producer", mode }), s = new Int32Array(1);
+    c.watch(); await sleep(5);
+    const run = async (bursts) => { for (let b = 0; b < bursts; b++) { for (let i = 0; i < 100; i++) { s[0] = i; if (p.push(s, 0) !== 0) throw new Error("FULL"); } let g = 0; while (c.pending !== 0 && g++ < 1000) await new Promise((r) => setImmediate(r)); w.posts.length = 0; } };
+    await run(60); await settle();
+    const gc = new GcProfiler().start(), h0 = process.memoryUsage().heapUsed, g0 = got; await run(200); await sleep(50); const sm = gc.summary(); gc.stop(); w.posts.length = 0; await settle();
+    out[mode + (keep ? " keep" : "")] = { messages: got - g0, perMsg: (process.memoryUsage().heapUsed - h0) / (got - g0), majors: sm.gc.major };
+    c.dispose(); p.dispose();
+  }
+  return out;
+}
+const b5bA12 = (text, ends, runs) => b5bChildX(text, "return await (" + b5bA12Body.toString() + ")(mb, b5bWire, LEAK, GCP, " + JSON.stringify(ends) + ", " + JSON.stringify(runs) + ");", ["--expose-gc"]);
+test("B5b A12: 256 lanes x 4 ends: waiters 0, onRecord tracker.size() 0; 20,000 messages through watch(): <= 8 B per message, 0 majors (child, --expose-gc)", B5B_T, (t) => {
+  const s = b5bA12(SRC, ["unwatch()", "dispose()", "terminate()", "producer ends"], [["shared", false], ["transfer", false]]);
+  for (const e of ["unwatch()", "dispose()", "terminate()", "producer ends"]) assert.deepEqual(s[e], { queued: 0, arrived: 0, tracked: 0 }, e + " " + b5bShow(s));
+  for (const m of ["shared", "transfer"]) t.diagnostic("A12 " + m + ": " + s[m].perMsg.toFixed(3) + " B retained per message over " + s[m].messages + " messages, " + s[m].majors + " major GCs");
+  for (const m of ["shared", "transfer"]) { const x = s[m]; assert.equal(x.messages, 20000, b5bShow(x)); assert.ok(x.perMsg <= 8, m + " " + b5bShow(x)); assert.equal(x.majors, 0, m + " " + b5bShow(x)); }
+});
+test("B5b A12 control: a lane dropped while asleep stays tracked; an onRecord that keeps one object per message fails 8 B (child, --expose-gc)", B5B_T, () => {
+  const s = b5bA12(SRC, ["dropped asleep"], [["shared", true]]);
+  assert.ok(s["dropped asleep"].tracked >= 1, b5bShow(s)); assert.ok(s["shared keep"].perMsg > 8, b5bShow(s));
+});
+test("B5b A12 control: disposeNoSettle -> >= 1 waiter while the bye is queued, 0 once it arrived (child, --expose-gc)", B5B_T, () => {
+  const s = b5bA12(b5bText("disposeNoSettle"), ["dispose()"], []);
+  assert.ok(s["dispose()"].queued >= 1, b5bShow(s)); assert.equal(s["dispose()"].arrived, 0, b5bShow(s));
+});
+
+// --- A5 leftovers of H1 ------------------------------------------------------------------------------------------------
+// (i) port3e/rb/q1.mjs: unwatch(), an event, watch() inside one pass, five schedules: all delivered, judged before any
+// later push. Control pokeStrict (poke() tests `watching` alone): 1 of 2, 3, 4, 3, 4. (Ported legs, q1's wire = b5bWire.)
+async function b5bQ1Body(mb, wire, sleep, tick) {
+  const mkp = (r, mode) => { r.p = mb(r.w.a, r.L, { role: "producer", mode }); return r.p; };
+  const put = (r) => { const z = r.p.push([r.n + 1], 0); if (z === 0) r.n++; return z; };
+  const how = (c, ev) => { c.unwatch(); ev(); c.watch(); }; how.split = (c, ev) => { c.unwatch(); ev(); };
+  async function offerLeg(where, m1) {
+    const r = { w: wire("sync"), L: { capacity: 8, words: 1 }, n: 0, got: [] }; let arm = true; const swap = () => { r.p.dispose(); mkp(r, "auto"); };
+    const c = mb(r.w.b, r.L, { role: "consumer", mode: "auto", onRecord: (v, o) => { r.got.push(v[o]); if (!arm) return; if (where === "onRecord") { arm = false; how(c, swap); } else if (where === "answer") { arm = false; how.split(c, swap); } } }); mkp(r, m1);
+    r.w.hook = (e, t) => { if (e === "C" && t === "lw:mb:ack" && where === "ack" && arm && r.got.length > 0) { arm = false; how(c, swap); } else if (e === "C" && t === "lw:mb:ack" && where === "answer" && !arm && !c.watching) c.watch(); return 0; };
+    c.watch(); await tick(); await tick(); put(r); await sleep(10); put(r); await sleep(5); put(r); put(r); await sleep(10); return { c, at: r.got.length + " of " + r.n };
+  }
+  const legs = [
+    async () => { const r = { w: wire("sync"), L: { capacity: 8, words: 1 }, n: 0, got: [] }, c = mb(r.w.b, r.L, { role: "consumer", mode: "transfer", onRecord: (v, o) => r.got.push(v[o]) }); mkp(r, "transfer"); c.watch(); await tick();
+      let once = true; r.w.hook = (e, t) => { if (e === "C" && t === "lw:mb:ack" && once) { once = false; how(c, () => put(r)); } return 0; }; put(r); await sleep(10); return { c, at: r.got.length + " of " + r.n }; },
+    async () => { const r = { w: wire("manual"), L: { capacity: 8, words: 1 }, n: 0, got: [] }, c = mb(r.w.b, r.L, { role: "consumer", mode: "auto", onRecord: (v, o) => r.got.push(v[o]) }); mkp(r, "auto");
+      r.w.b.pump(); r.w.a.pump(1); put(r); put(r); r.w.a.pump(); put(r); const recs = r.w.b.q.splice(0).filter((m) => m[0] === "lw:mb:rec"); c.watch(); await sleep(3);
+      let once = true; r.w.hook = (e, t) => { if (e === "C" && t === "lw:mb:ack" && once) { once = false; how(c, () => r.w.b.emit(recs[1][0], recs[1][1])); } return 0; }; r.w.b.emit(recs[0][0], recs[0][1]); await sleep(10); return { c, at: r.got.length + " of " + r.n }; },
+    async () => offerLeg("ack", "transfer"),
+    async () => { const r = { w: wire("manual"), L: { capacity: 8, words: 1 }, n: 0, got: [] }; let once = true, off = null; mkp(r, "auto"); r.w.b.q.length = 0;
+      const c = mb(r.w.b, r.L, { role: "consumer", mode: "auto", onRecord: (v, o) => { r.got.push(v[o]); if (once) { once = false; how(c, () => r.w.b.emit(off[0], off[1])); } } });
+      r.w.a.pump(); off = r.w.b.q.shift(); put(r); c.watch(); r.w.b.pump(); await sleep(10); r.w.pump(); await sleep(10); put(r); put(r); await sleep(10); return { c, at: r.got.length + " of " + r.n }; },
+    async () => offerLeg("answer", "shared"),
+  ];
+  const at = [];
+  for (const leg of legs) { const x = await leg(); at.push(x.at); try { x.c.dispose(); } catch (e) { /* end of leg */ } }
+  return { at };
+}
+const B5B_Q1 = "return await (" + b5bQ1Body.toString() + ")(mb, b5bWire, b5bSleep, b5bTick);";
+test("B5b A5: unwatch(), an event, watch() inside one pass, q1's five schedules: all delivered (child)", B5B_T, () => {
+  assert.deepEqual(b5bChildX(SRC, B5B_Q1).at, ["2 of 2", "3 of 3", "4 of 4", "3 of 3", "4 of 4"]);
+});
+test("B5b A5 control: pokeStrict (poke() tests `watching` alone) -> 1 of 2, 3, 4, 3, 4 (child)", B5B_T, () => {
+  assert.deepEqual(b5bChildX(b5bText("pokeStrict"), B5B_Q1).at, ["1 of 2", "1 of 3", "1 of 4", "1 of 3", "1 of 4"]);
+});
+// (ii) watch(), or unwatch() + watch(), in onRecord for every record; one thread, onRecord pushes the next, 200 times,
+// both wakes: 200 delivered, setImmediate turns before the last > 0 (ref 199 / 198). pokeInPass (watch() always pokes):
+// 0 turns under both wakes. Same rig as H1's b5bA5fair, plus the call in onRecord.
+async function b5bA5re(mb, atOnce, re) {
+  const unwake = b5bWake(atOnce), w = b5bWire("sync"), L = { capacity: 64, words: 1 }; let got = 0, turns = 0, last = -1, on = true, p = null, c = null;
+  try {
+    c = mb(w.b, L, { role: "consumer", mode: "shared", onRecord() { last = turns; if (re) c.unwatch(); c.watch(); if (++got < 200) p.push([1], 0); } });
+    p = mb(w.a, L, { role: "producer", mode: "shared" });
+    c.watch(); await b5bTick();
+    const im = () => { turns++; if (on) setImmediate(im); }; setImmediate(im);
+    p.push([1], 0); await b5bSleep(120); on = false;
+    return { got, turns: last };
+  } finally { on = false; if (c) c.dispose(); if (p) p.dispose(); unwake(); }
+}
+test("B5b A5: watch() / unwatch() + watch() in onRecord, one thread, both wakes: 200 delivered, setImmediate turns > 0", B5B_T, async () => {
+  for (const atOnce of [false, true]) for (const re of [false, true]) {
+    const s = await b5bA5re(mailbox, atOnce, re); assert.equal(s.got, 200, b5bShow([atOnce, re, s])); assert.ok(s.turns > 0, b5bShow([atOnce, re, s]));
+  }
+});
+test("B5b A5 control: pokeInPass (watch() always pokes) -> 0 turns under both wakes", B5B_T, async () => {
+  const mb = await b5bMb("pokeInPass");
+  for (const atOnce of [false, true]) { const s = await b5bA5re(mb, atOnce, true); assert.equal(s.turns, 0, b5bShow([atOnce, s])); assert.equal(s.got, 200, b5bShow([atOnce, s])); }
+});
+
+// --- F17 (RULINGS-w4.md Q-I1): the fixed drain()'s HEAD release store -------------------------------------------------
+// Atomics.store hooked on the lane's SAB at index HEAD: a drain of 3 stores 1, 2, 3. plainHeadStore (`hv[0] = h;`): none.
+async function b5bF17(mb) {
+  const r = b5bRig(mb, "sync", "shared"), RS = Atomics.store, heads = [];
+  try {
+    await b5bSleep(3); r.put(); r.put(); r.put(); const sab = r.w.sabs[0];
+    Atomics.store = function (a, i, x) { if (i === HEAD && a.buffer === sab) heads.push(x); return RS.call(Atomics, a, i, x); };
+    const n = r.c.drain(); Atomics.store = RS;
+    return { n, heads, got: r.got.join(), HEAD: Atomics.load(b5bHdr(sab), HEAD) };
+  } finally { Atomics.store = RS; r.end(); }
+}
+test("B5b F17: the fixed drain() releases HEAD with Atomics.store: a drain of 3 stores 1, 2, 3", B5B_T, async () => {
+  assert.deepEqual(await b5bF17(mailbox), { n: 3, heads: [1, 2, 3], got: "1,2,3", HEAD: 3 });
+});
+test("B5b F17 control: plainHeadStore (`hv[0] = h;`) -> no HEAD store through Atomics", B5B_T, async () => {
+  const s = await b5bF17(await b5bMb("plainHeadStore")); assert.deepEqual(s.heads, [], b5bShow(s));
+});
+
+// =====================================================================================================================
+// B5b R1 fixes (wave 5, lane L): the gates B5b Review 1 found missing. Expected values are the plan's (C1, C8, C10,
+// C11, RISK B3b-2, A9, A10), derived by hand from those rules (each block says how); a control runs the SAME gate on a
+// mutant spliced from this Worker.js (B5B_MUT, extended below; G0 checks every anchor matches once) and must fail it
+// by behaviour.
+// =====================================================================================================================
+Object.assign(B5B_MUT, {
+  wakeValueOpen: [["  if (wake !== \"auto\" && wake !== \"manual\") throw new Error(P + \" options.wake must be 'auto' or 'manual'\");\n", ""]],
+  wakeProducerOpen: [["  if (role === \"producer\" && options.wake !== undefined) throw new Error(P + \" options.wake is consumer-only\");\n", ""]],
+  postingNoClear: [["    if (cg === g) acked = fbHead;\n    posting = false;\n", "    if (cg === g) acked = fbHead;\n"]],
+  postingSticky: [["if (posting) posting = false;", "if (posting) {}"]],
+  noSpentReset: [["      }\n    }\n    spent = false;\n    if (!watching) return;", "      }\n    }\n    if (!watching) return;"]],
+  noFailArm: [["\n        else if (pv !== null && !sealed && i32 === hv && wv === null && st === 0) { var tt = Atomics.load(hv, 32); arm(hv, tt); }", ""]],
+  watchDeadOpen: [["if (dead || sealed || !canWait || typeof Atomics.waitAsync !== \"function\") return false;", "if (sealed || !canWait || typeof Atomics.waitAsync !== \"function\") return false;"]],
+  watchSealedOpen: [["if (dead || sealed || !canWait || typeof Atomics.waitAsync !== \"function\") return false;", "if (dead || !canWait || typeof Atomics.waitAsync !== \"function\") return false;"]],
+  disposeKeepsWatching: [["took = pv !== null || fbTail !== 0;\n      watching = false; settle();", "took = pv !== null || fbTail !== 0;\n      settle();"]],
+  disposeSettleLate: [["took = pv !== null || fbTail !== 0;\n      watching = false; settle();", "took = pv !== null || fbTail !== 0;\n      watching = false;"],
+    ["      offAll(os, orr, null, null, true);", "      settle();\n      offAll(os, orr, null, null, true);"]],
+});
+
+// --- 1. wake validation (C1) -----------------------------------------------------------------------------------------
+// C1: any `wake` other than "auto" / "manual" throws; `wake` on a producer throws, like onRecord; "manual" is accepted
+// and watch() then returns false (C14). wakeValueOpen (no value check): all three construct. wakeProducerOpen: the
+// producer constructs.
+function b5bR1Wake(mb) {
+  const L = { capacity: 8, words: 1 }, out = {};
+  const mk = (end, o) => { try { const x = mb(end, L, o); x.dispose(); return "ok"; } catch (e) { return e.message; } };
+  for (const [k, v] of [["Manual", "Manual"], ["null", null], ["1", 1]]) out[k] = mk(b5bWire("sync").b, { role: "consumer", mode: "shared", wake: v, onRecord() {} });
+  out.producer = mk(b5bWire("sync").a, { role: "producer", mode: "shared", wake: "auto" });
+  const w = b5bWire("sync"), c = mb(w.b, L, { role: "consumer", mode: "shared", wake: "manual", onRecord() {} });
+  out.manual = { watch: c.watch(), watching: c.watching }; c.dispose();
+  return out;
+}
+test("B5b R1 1: wake \"Manual\" / null / 1 on a consumer throws; wake on a producer throws; \"manual\" is accepted, watch() false", B5B_T, () => {
+  const s = b5bR1Wake(mailbox);
+  for (const k of ["Manual", "null", "1"]) assert.match(s[k], /options\.wake must be 'auto' or 'manual'/, k + " " + b5bShow(s));
+  assert.match(s.producer, /options\.wake is consumer-only/, b5bShow(s));
+  assert.deepEqual(s.manual, { watch: false, watching: false });
+});
+test("B5b R1 1 control: wakeValueOpen (line 708's check dropped) -> \"Manual\", null and 1 all construct", B5B_T, async () => {
+  const s = b5bR1Wake(await b5bMb("wakeValueOpen")); assert.deepEqual([s.Manual, s.null, s["1"]], ["ok", "ok", "ok"], b5bShow(s));
+});
+test("B5b R1 1 control: wakeProducerOpen (line 709's check dropped) -> a producer with wake \"auto\" constructs", B5B_T, async () => {
+  const s = b5bR1Wake(await b5bMb("wakeProducerOpen")); assert.equal(s.producer, "ok", b5bShow(s));
+});
+
+// --- 2. The posting flag is cleared (C10 / C11), child ---------------------------------------------------------------
+// C11: fbDrain() sets the flag before its ack post and clears it after; drain()'s catch reads and clears it; a throw
+// with the flag set is a post throw, any other is onRecord's, which ends the watch (C10). So:
+// transfer: record 1 delivered, its ack posts fine (1 ack); onRecord throws on record 2 in a watched pass -> watching
+//   false, 1 rejection, the record stays (drain() 1). postingNoClear (the clear after a good post deleted): the throw
+//   reads as a post throw -> watching true.
+// shared: record 1 a fallback record (ack fine, consumer asleep after it, ARMED 1), record 2 a SAB record that throws
+//   in the pass onWake runs -> watching false, ARMED 0, waiters 0, 1 rejection. postingNoClear: watching true, and the
+//   retry pass arms again (ARMED 1, 1 waiter).
+// b1: the first ack post throws before sending, with record 4 arriving inside it; the retry pass then runs onRecord(4),
+//   which throws -> watching false, 2 rejections, 1 attempt, then drain() 1. postingSticky (the catch leaves the flag
+//   set): watching true. (A retry that posts fine clears the flag itself, so the onRecord throw must come first.)
+// b2: two ack failures (the retry spent), then record 5 throws in its pass -> watching false, 3 rejections.
+//   postingSticky: watching true.
+const B5B_R1_POST = `
+  const L = { capacity: 8, words: 1 }, out = {};
+  const acks = (w) => w.posts.filter((m) => m[0] === "C" && m[1] === "lw:mb:ack").length;
+  const thrAt = (k, got, st) => (x, f) => { const v = x[f]; if (v === k && !st.t) { st.t = true; throw new Error("rec " + k); } got.push(v); };
+  { const w = b5bWire("sync"), got = [], st = {}, on = thrAt(2, got, st);
+    const c = mb(w.b, L, { role: "consumer", mode: "transfer", onRecord: on }), p = mb(w.a, L, { role: "producer", mode: "transfer" });
+    c.watch(); await b5bSleep(3); const r0 = rej, a0 = acks(w);
+    p.push([1], 0); await b5bSleep(10);
+    const o = { one: { got: got.length, acks: acks(w) - a0, rej: rej - r0, watching: c.watching } };
+    p.push([2], 0); await b5bSleep(10);
+    o.got = got.length; o.watching = c.watching; o.rej = rej - r0; o.drain = c.drain(); out.transfer = o; c.dispose(); p.dispose(); }
+  { const w = b5bWire("manual"), got = [], st = {}, on = thrAt(2, got, st);
+    const c = mb(w.b, L, { role: "consumer", mode: "auto", onRecord: on }), p = mb(w.a, L, { role: "producer", mode: "auto" });
+    w.b.pump(); w.a.pump(1); c.watch(); await b5bSleep(3); const r0 = rej, a0 = acks(w);
+    const z1 = p.push([1], 0); w.b.pump(); await b5bSleep(10);
+    const sab = w.sabs[0], o = { z1, one: { got: got.length, acks: acks(w) - a0, ARMED: Atomics.load(hdr(sab), 72) } };
+    w.a.pump(); o.att = p.attached; o.z2 = p.push([2], 0); await b5bSleep(10);
+    o.got = got.length; o.watching = c.watching; o.ARMED = Atomics.load(hdr(sab), 72); o.waiters = waitersOf(sab); o.rej = rej - r0; out.shared = o; c.dispose(); p.dispose(); }
+  { const w = b5bWire("manual"), L4 = { capacity: 4, words: 1 }, got = [], st = {}, on = thrAt(4, got, st); let n = 0;
+    const c = mb(w.b, L4, { role: "consumer", mode: "transfer", onRecord: on }), p = mb(w.a, L4, { role: "producer", mode: "transfer" });
+    w.pump(); c.watch(); await b5bSleep(3); const r0 = rej;
+    for (let i = 1; i <= 3; i++) p.push([i], 0);
+    w.hook = (e, t) => { if (e === "C" && t === "lw:mb:ack" && n++ === 0) { p.push([4], 0); w.b.pump(); return 1; } return 0; };
+    w.b.pump(); await b5bSleep(10);
+    const o = { attempts: n, got: got.join(), watching: c.watching, rej: rej - r0 }; o.drain = c.drain(); o.after = got.join();
+    out.b1 = o; w.hook = null; c.dispose(); p.dispose(); }
+  { const w = b5bWire("manual"), got = [], st = {}, on = thrAt(5, got, st); let n = 0;
+    const c = mb(w.b, L, { role: "consumer", mode: "transfer", onRecord: on }), p = mb(w.a, L, { role: "producer", mode: "transfer" });
+    w.pump(); c.watch(); await b5bSleep(3); const r0 = rej;
+    for (let i = 1; i <= 4; i++) p.push([i], 0);
+    w.hook = (e, t) => (e === "C" && t === "lw:mb:ack" && n++ < 2 ? 1 : 0);
+    w.b.pump(); await b5bSleep(10); const two = { attempts: n, watching: c.watching, rej: rej - r0 };
+    const z5 = p.push([5], 0); w.b.pump(); await b5bSleep(10);
+    out.b2 = { two, z5, got: got.join(), watching: c.watching, rej: rej - r0 }; w.hook = null; c.dispose(); p.dispose(); }
+  return out;`;
+const B5B_R1_POST_REF = {
+  transfer: { one: { got: 1, acks: 1, rej: 0, watching: true }, got: 1, watching: false, rej: 1, drain: 1 },
+  shared: { z1: 0, one: { got: 1, acks: 1, ARMED: 1 }, att: true, z2: 0, got: 1, watching: false, ARMED: 0, waiters: 0, rej: 1 },
+  b1: { attempts: 1, got: "1,2,3", watching: false, rej: 2, drain: 1, after: "1,2,3,4" },
+  b2: { two: { attempts: 2, watching: true, rej: 2 }, z5: 0, got: "1,2,3,4", watching: false, rej: 3 },
+};
+test("B5b R1 2: the posting flag is cleared after a good ack and by the catch: a later onRecord throw ends the watch (transfer, shared, after 1 and 2 post failures) (child)", B5B_T, () => {
+  const s = b5bChildX(SRC, B5B_R1_POST); delete s.rej; assert.deepEqual(s, B5B_R1_POST_REF);
+});
+test("B5b R1 2 control: postingNoClear (`posting = false;` after the ack deleted) -> watching true on both lanes, the SAB lane armed again (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("postingNoClear"), B5B_R1_POST);
+  assert.deepEqual([s.transfer.watching, s.shared.watching, s.shared.ARMED, s.shared.waiters], [true, true, 1, 1], b5bShow(s));
+});
+test("B5b R1 2 control: postingSticky (the catch leaves the flag set) -> watching true after the onRecord throw in b1 and b2 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("postingSticky"), B5B_R1_POST); assert.deepEqual([s.b1.watching, s.b2.watching], [true, true], b5bShow(s));
+});
+
+// --- 3. A completed pass restores the one free retry (C11), child ----------------------------------------------------
+// transfer, CAP 4, window spent; event 1: the ack throws once, the retry posts it (2 attempts); the window reopens;
+// event 2 (4 more, spent again): the ack throws once more -> C11 gives 2 attempts again (the retry was restored by the
+// completed retry pass), next push 0, 8 delivered, 2 rejections. noSpentReset (`spent = false;` after the pass
+// deleted): event 2 gets no retry -> 1 attempt, the window stays spent, next push 1.
+const B5B_R1_SPENT = `
+  const w = b5bWire("manual"), L = { capacity: 4, words: 1 }, got = []; let n = 0, once = false;
+  const c = mb(w.b, L, { role: "consumer", mode: "transfer", onRecord(x, f) { got.push(x[f]); } }), p = mb(w.a, L, { role: "producer", mode: "transfer" });
+  w.pump(); c.watch(); await b5bSleep(3); const r0 = rej;
+  w.hook = (e, t) => { if (e === "C" && t === "lw:mb:ack") { n++; if (once) { once = false; return 1; } } return 0; };
+  const ev = async (from) => { let acc = 0; for (let i = from; i < from + 4; i++) if (p.push([i], 0) === 0) acc++; const full = p.push([99], 0);
+    once = true; const n0 = n; w.pump(); await b5bSleep(10); w.pump(); await b5bSleep(5); return { acc, full, attempts: n - n0 }; };
+  const o = { e1: await ev(1) }; o.e2 = await ev(5); o.delivered = got.join(); o.next = p.push([9], 0); o.rej2 = rej - r0;
+  w.hook = null; c.dispose(); p.dispose(); return o;`;
+test("B5b R1 3: a completed pass restores the free retry: a second event whose ack throws once gets 2 attempts, next push 0 (child)", B5B_T, () => {
+  assert.deepEqual(b5bChildX(SRC, B5B_R1_SPENT), { e1: { acc: 4, full: 1, attempts: 2 }, e2: { acc: 4, full: 1, attempts: 2 }, delivered: "1,2,3,4,5,6,7,8", next: 0, rej2: 2, rej: 2 });
+});
+test("B5b R1 3 control: noSpentReset (`spent = false;` after the pass deleted) -> 1 attempt on the second event, next push 1 (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("noSpentReset"), B5B_R1_SPENT); assert.deepEqual([s.e2.attempts, s.next], [1, 1], b5bShow(s));
+});
+
+// --- 4. After a failure with the retry spent, arm on the current TAIL (C11), child -----------------------------------
+// auto lane, asleep on the SAB, the ack post throws (up to 1000 times). Event 1, a fallback record: a pass and its
+// retry fail beside the sleeping waiter (wv set: no failure arm) -> 2 attempts, 0 waitAsync calls. Event 2, a SAB
+// record: onWake clears wv and runs a pass with the retry spent; it fails -> C11 arms on the current TAIL: exactly 1
+// waitAsync call, ARMED 1, 3 attempts (A10 (f)). Event 3, a later SAB record, wakes that arm: 4 attempts, 1 more arm.
+// The two SAB records stay behind the owed ack until drain() by hand (2). noFailArm (the failure arm deleted): event 2
+// arms nothing (0 calls, ARMED 0), event 3 is never seen -> 3 attempts.
+const B5B_R1_FAILARM = `
+  const w = b5bWire("manual"), L = { capacity: 4, words: 1 }, got = []; let n = 0, arms = 0;
+  const c = mb(w.b, L, { role: "consumer", mode: "auto", onRecord(x, f) { got.push(x[f]); } }), p = mb(w.a, L, { role: "producer", mode: "auto" });
+  w.b.pump(); w.a.pump(1); c.watch(); await b5bSleep(3);
+  const sab = w.sabs[0], RW = Atomics.waitAsync, A = () => Atomics.load(hdr(sab), 72);
+  w.hook = (e, t) => (e === "C" && t === "lw:mb:ack" ? (++n <= 1000 ? 1 : 0) : 0);
+  Atomics.waitAsync = function (...a) { arms++; return RW.apply(Atomics, a); };
+  const o = { asleep: A() };
+  p.push([1], 0); w.b.pump(); await b5bSleep(20); o.e1 = { n, arms, ARMED: A() };
+  w.a.pump(); o.att = p.attached; let a0 = arms; o.z2 = p.push([2], 0); await b5bSleep(20); o.e2 = { n, arms: arms - a0, ARMED: A() };
+  a0 = arms; o.z3 = p.push([3], 0); await b5bSleep(20); o.e3 = { n, arms: arms - a0, ARMED: A() };
+  Atomics.waitAsync = RW; w.hook = null; o.got = got.join(); o.drain = c.drain(); o.after = got.join();
+  c.dispose(); p.dispose(); return o;`;
+test("B5b R1 4: a failing pass reached through onWake with the retry spent arms once on the current TAIL; a later SAB push is seen (child)", B5B_T, () => {
+  const s = b5bChildX(SRC, B5B_R1_FAILARM); delete s.rej;
+  assert.deepEqual(s, { asleep: 1, e1: { n: 2, arms: 0, ARMED: 1 }, att: true, z2: 0, e2: { n: 3, arms: 1, ARMED: 1 }, z3: 0, e3: { n: 4, arms: 1, ARMED: 1 },
+    got: "1", drain: 2, after: "1,2,3" });
+});
+test("B5b R1 4 control: noFailArm (the failure arm deleted) -> 0 arms after event 2, the later push unseen: 3 attempts (child)", B5B_T, () => {
+  const s = b5bChildX(b5bText("noFailArm"), B5B_R1_FAILARM); assert.deepEqual([s.e2.arms, s.e2.ARMED, s.e3.n], [0, 0, 3], b5bShow(s));
+});
+
+// --- 5. watch() and watching after the lane ends (C1, C8) ------------------------------------------------------------
+// C8: dispose() and kill() set watching false; terminate() ends the watch in its last pass; watch() returns false on
+// a dead or sealed lane (C1). watchDeadOpen (`dead || ` dropped): watch() true after dispose() and after kill().
+// watchSealedOpen (`sealed || ` dropped): true after terminate(). disposeKeepsWatching: watching true after dispose().
+async function b5bR1Ended(mb) {
+  const out = {};
+  { const r = b5bRig(mb, "auto", "shared");
+    try { r.c.watch(); await b5bSleep(10); const before = r.c.watching; r.c.dispose(); out.dispose = { before, watching: r.c.watching, watch: r.c.watch() }; } finally { r.end(); } }
+  { const r = b5bRig(mb, "manual", "shared");   // A13's lane: a fallback record after the switch kills it
+    try {
+      r.w.pump(); r.c.watch(); await b5bSleep(5); r.put(); await b5bSleep(10);
+      r.w.b.emit("lw:mb:rec", { id: r.c.id, gen: 1, v: new Int32Array([9]) });
+      out.kill = { read: r.got.length, attached: r.c.attached, watching: r.c.watching, watch: r.c.watch() };
+    } finally { r.end(); } }
+  { const r = b5bRig(mb, "auto", "shared");
+    try { r.c.watch(); await b5bSleep(10); b5bSeal(r.w); await b5bSleep(5); out.terminate = { watching: r.c.watching, watch: r.c.watch() }; } finally { r.end(); } }
+  return out;
+}
+test("B5b R1 5: after dispose() watching false and watch() false; after kill() and after terminate() watch() false", B5B_T, async () => {
+  assert.deepEqual(await b5bR1Ended(mailbox), { dispose: { before: true, watching: false, watch: false },
+    kill: { read: 1, attached: false, watching: false, watch: false }, terminate: { watching: false, watch: false } });
+});
+test("B5b R1 5 control: watchDeadOpen (`dead || ` dropped in watch()) -> watch() true after dispose() and after kill()", B5B_T, async () => {
+  const s = await b5bR1Ended(await b5bMb("watchDeadOpen")); assert.deepEqual([s.dispose.watch, s.kill.watch], [true, true], b5bShow(s));
+});
+test("B5b R1 5 control: watchSealedOpen (`sealed || ` dropped in watch()) -> watch() true after terminate()", B5B_T, async () => {
+  const s = await b5bR1Ended(await b5bMb("watchSealedOpen")); assert.equal(s.terminate.watch, true, b5bShow(s));
+});
+test("B5b R1 5 control: disposeKeepsWatching (`watching = false;` dropped in dispose()) -> watching true after dispose()", B5B_T, async () => {
+  const s = await b5bR1Ended(await b5bMb("disposeKeepsWatching")); assert.equal(s.dispose.watching, true, b5bShow(s));
+});
+
+// --- 6. The bye post throws (RISK B3b-2, C8, C11) --------------------------------------------------------------------
+// Manual wire, shared lane, watched, asleep after reading one SAB record (A13's lane); the transport throws before
+// sending the consumer's lw:mb:bye. dispose(): C8 settles before the bye -> the throw reaches the caller, watching
+// false, waiters 0. disposeSettleLate (settle() after the bye post, before the last offAll): the throw skips it -> 1
+// waiter. kill() from a fallback record after the switch: its bye throws out of the rec listener -> the same, and
+// settleAfterPost (the existing mutant) -> 1 waiter.
+async function b5bR1Bye(mb, where) {
+  const r = b5bRig(mb, "manual", "shared");
+  try {
+    r.w.pump(); r.c.watch(); await b5bSleep(5); r.put(); await b5bSleep(10);
+    const h = b5bHdr(r.w.sabs[0]), o = { read: r.got.length, armed: Atomics.load(h, ARMED) };
+    r.w.hook = (e, t) => (e === "C" && t === "lw:mb:bye" ? 1 : 0);
+    try { if (where === "dispose") r.c.dispose(); else r.w.b.emit("lw:mb:rec", { id: r.c.id, gen: 1, v: new Int32Array([9]) }); } catch (e) { o.thrown = e.message; }
+    r.w.hook = null;
+    o.byes = r.w.posts.filter((m) => m[0] === "C" && m[1] === "lw:mb:bye").length; o.watching = r.c.watching; o.waiters = Atomics.notify(h, TAIL, Infinity);
+    return o;
+  } finally { r.end(); }
+}
+test("B5b R1 6: dispose()'s bye throws on a sleeping lane: the throw reaches the caller, watching false, waiters 0; kill()'s bye the same", B5B_T, async () => {
+  const ref = { read: 1, armed: 1, thrown: "post before", byes: 1, watching: false, waiters: 0 };
+  assert.deepEqual(await b5bR1Bye(mailbox, "dispose"), ref); assert.deepEqual(await b5bR1Bye(mailbox, "kill"), ref);
+});
+test("B5b R1 6 control: disposeSettleLate (settle() after the bye post) -> 1 waiter after the throwing dispose()", B5B_T, async () => {
+  const s = await b5bR1Bye(await b5bMb("disposeSettleLate"), "dispose"); assert.deepEqual([s.thrown, s.waiters], ["post before", 1], b5bShow(s));
+});
+test("B5b R1 6 control: settleAfterPost -> 1 waiter after kill()'s throwing bye", B5B_T, async () => {
+  const s = await b5bR1Bye(await b5bMb("settleAfterPost"), "kill"); assert.deepEqual([s.thrown, s.waiters], ["post before", 1], b5bShow(s));
+});
+
+// A10 (b) still has no must-fail control: noRetry, adoptNoPoke and both together pass its leg (push 0, 6 of 6, 2 attempts,
+// HOW 1 and 2; .handoff/b5/b5b/r1fix/probe.log). Reported as DESIGN, not gated here.

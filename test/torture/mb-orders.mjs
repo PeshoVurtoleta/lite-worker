@@ -9,6 +9,7 @@
 //   --bound <n>       forced switches allowed, instead of the row's own number
 //   --build <file>    the text under test, instead of this tree's Worker.js
 //   --mutant <id>     that text with one CONTROLS splice; alone, it walks the control's row
+//   --at-once         the other wake, see `watched`; with --only, --mutant or --replay
 //
 // Exit 0 = green, 1 = a bad order or a failed check, 2 = usage, or a trace that is not
 // possible. MO_SPIN=0 turns off the short spin before each wait (one shared core).
@@ -22,6 +23,10 @@
 // is still queued is delivered, the consumer drains, and a live lane takes three more
 // pushes. Then the order is judged. Microtasks run after each operation, as they do
 // between two messages of a real MessagePort; a post() made there is a park like any other.
+// A watched consumer is never drained by hand in the finale (a drain() would hide a lost
+// wake): it must deliver by itself, and is judged at every rest. Only a `seals` row drains
+// after terminate(), and whatever that finds is a verdict. On a watched row an operation
+// ends when every promise job has run (one setImmediate), not only the microtasks.
 //
 // Verdicts, in this order of precedence:
 //   threw    an error nobody injected, or an Atomics method the shim does not know
@@ -31,13 +36,16 @@
 //   lost     a live lane did not deliver everything it accepted
 //   full     the last push() still says FULL: the lane never opens again
 //   closed   the last push() gives a code that is neither FULL nor the row's `end`
+//   stranded a waiter asleep on a SAB that has ended (after order, watched rows only)
+//   asleep   all is quiet, and an accepted record was not delivered (the same)
 // A red row does not judge lost or closed, and a `leaves` row says full before lost. Two accepted limits have a verdict of their own
 // in judge(): a why 7 and a lw:mb:bye whose post() threw before it was sent.
 //
 // The checker is checked first: its judging on canned results (checkJudging), and its walk
-// on a small text that is not Worker.js, against order counts found another way (checkWalk).
-// That check sees only what the small text meets: a walk that goes wrong only deep in an
-// order, past 12,244 orders, or at an operation or message the text lacks would still pass.
+// on two small texts that are not Worker.js, against order counts found another way
+// (checkWalk); the second one waits, so it has wakes and tasks. That check sees only what
+// the small texts meet: a walk that goes wrong only deep in an order, past 12,244 orders,
+// or at an operation, message or event the texts lack would still pass.
 //
 // What this tier cannot see. It walks the order of the mailbox's Atomics calls and
 // posts between two threads, up to the stated number of forced switches, and nothing
@@ -48,8 +56,13 @@
 // operations, in order; real postMessage timing, a transport that delivers inside
 // post(), and so a post() nested in another, are not covered (tests "PR-1 A16", "PR-1b
 // A23" and "PR-1b A26" in test/mailbox.test.js nest posts). Two threads, one transport
-// each, one lane, i32, two words (tKill's consumer has one), or one word and a slot of two;
-// no waiting. The final pushes and drains of each order run one whole call at a time. A lw:mb:rec post
+// each, one lane, i32, two words (tKill's consumer has one), or one word and a slot of two.
+// Waiting is walked, on the watched rows, but its wake is a model in the shim, not a real
+// one: waitAsync() compares and sleeps in one step, notify() makes a wake that is an event
+// of its own (Cw), and the consumer's task to itself is one too (Ct). Real wake timing, a
+// wake the engine gives late or twice, and which order a browser gives a self-notify are not
+// covered: the rows walk Node's order and "at once" (--at-once), and no other.
+// The final pushes and drains of each order run one whole call at a time. A lw:mb:rec post
 // that throws after it was sent is not armed here: it breaks the lane today, and `npm run
 // orders` shows it on its own red line. Layout refusals (why 1 to 5) are not walked, nor
 // is why 7 sent from inside the lw:mb:rec listener: two honest ends do not get there. Of
@@ -92,6 +105,7 @@ const WAIT_MS = 10000, WAITS = 12;      // silence: WAITS waits in a row, so a s
 //   PM CM  make a lane      PP  push one record      PX CX  dispose      CD  drain
 //   CS     what terminate() does to a consumer       Pm Cm  deliver the next message to P / C
 //   CT     make a lane, one try; CM after it makes one only if that try threw
+//   CW CU  watch(), unwatch()      Cw  a wake runs      Ct  a task the consumer posted to itself
 //   ~      deliver every message, both ways
 //
 //   setup     moves made before the walk, one whole operation at a time
@@ -105,6 +119,10 @@ const WAIT_MS = 10000, WAITS = 12;      // silence: WAITS waits in a row, so a s
 //   refuse    the consumer is made in mode "transfer", so it refuses the SAB
 //   wordsC    the words of the consumer's layout, where it is not the producer's
 //   slab      both ends use a slab lane: words 1, slotWords 2, records of 1 or 2 slot words
+//   watched   the consumer delivers by itself, and nobody calls drain() in the finale. The tier
+//             and --long walk such a row twice: a notify() from the consumer's own thread wakes
+//             it through a task, as in Node, or inside the call (at once)
+//   seals     a watched row with terminate(): only a drain() by hand after the seal may not find more
 //   end       the code of the last push(): 0 a live lane, 4 a retired one, null not judged
 //   leaves    with end 0: a consumer ends, and another follows. RETIRED is then as good as a
 //             live lane, if the producer had sent: what it accepted may miss up to 2 x CAP
@@ -190,6 +208,22 @@ export const SCENARIOS = [
   { name: "stHand", cap: 2, slab: true, setup: FB1, start: AT_FB1, p: "P", c: "D", bound: 2, throws: 1, end: 0, saw: "fb sab" },
   { name: "sSealT", cap: 2, slab: true, setup: FB1, start: AT_FB1, p: "P", c: "SD", bound: 2, end: null, saw: "fb sab seal" },
 
+  // A watched consumer: no drain() by hand, not even in the finale. Walked under both wakes.
+  { name: "wArm", cap: 1, watched: true, setup: ATTACH, start: AT_ATTACH, p: "P", c: "W", bound: 2, end: 0, saw: "sab" },
+  { name: "wArmEnd", cap: 1, watched: true, setup: ATTACH, start: AT_ATTACH, p: "PX", c: "W", bound: 2, end: 4, saw: "sab" },
+  { name: "wAsleep", cap: 1, watched: true, setup: ATTACH + " CW", start: AT_ATTACH, p: "PPX", c: "", bound: 2, end: 4, saw: "sab" },
+  { name: "wRun2", cap: 2, watched: true, setup: ATTACH + " CW", start: AT_ATTACH, p: "PPP", c: "", bound: 2, end: 0, saw: "sab" },
+  { name: "wRepl", cap: 1, watched: true, setup: ATTACH + " CW", start: AT_ATTACH, p: "PXMP", c: "", bound: 1, end: 0, saw: "sab" },
+  { name: "wStop", cap: 1, watched: true, setup: ATTACH + " CW", start: AT_ATTACH, p: "P", c: "UW", bound: 2, end: 0, saw: "sab" },
+  { name: "wTwice", cap: 1, watched: true, setup: ATTACH + " CW", start: AT_ATTACH, p: "PP", c: "W", bound: 2, end: 0, saw: "sab" },
+  { name: "wDrain", cap: 2, watched: true, setup: ATTACH, start: AT_ATTACH, p: "PP", c: "WD", bound: 2, end: 0, saw: "sab" },
+  { name: "wSeal", cap: 2, watched: true, seals: true, setup: ATTACH, start: AT_ATTACH, p: "PP", c: "WS", bound: 2, end: null, saw: "sab" },
+  { name: "wSealA", cap: 2, watched: true, seals: true, setup: ATTACH + " CW", start: AT_ATTACH, p: "PP", c: "S", bound: 2, end: null, saw: "sab" },
+  { name: "wSlab", cap: 1, watched: true, slab: true, setup: ATTACH, start: AT_ATTACH, p: "PX", c: "W", bound: 2, end: 4, saw: "sab" },
+  { name: "wSlab2", cap: 2, watched: true, slab: true, setup: ATTACH + " CW", start: AT_ATTACH, p: "PPP", c: "", bound: 2, end: 0, saw: "sab" },
+  { name: "wtRef", cap: 1, watched: true, refuse: true, setup: FB1, start: "P waiting, C refused, queued 0/3, pushed 1, got 0",
+    p: "P", c: "W", bound: 1, throws: 1, end: 0, saw: "fb" },
+
   // --long only.
   { name: "handover", cap: 2, setup: "PM CM", start: AT_BOTH, p: "PPP", c: "DD", bound: 2, end: 0, saw: "fb sab", long: true },
   { name: "sealTD", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "DSD", bound: 2, end: null, saw: "fb sab seal", long: true },
@@ -207,6 +241,9 @@ export const SCENARIOS = [
     p: "P", c: "TM", bound: 1, throws: 2, end: 0, leaves: true, noBye: 1, long: true },
   { name: "tTry2", cap: 1, setup: "PM Cm", start: "P waiting, C none, queued 0/0, pushed 0, got 0",
     p: "P", c: "TM", bound: 2, throws: 2, end: 0, leaves: true, noBye: 1, long: true },
+  { name: "wHand", cap: 2, watched: true, setup: FB1, start: AT_FB1, p: "P", c: "W", bound: 2, end: 0, saw: "fb sab", long: true },
+  { name: "wtHand", cap: 2, watched: true, setup: FB1, start: AT_FB1, p: "P", c: "W", bound: 1, throws: 1, end: 0, saw: "fb sab", long: true },
+  { name: "wSealFb", cap: 2, watched: true, seals: true, setup: FB1, start: AT_FB1, p: "P", c: "WS", bound: 1, end: null, saw: "fb", long: true },
   // push() says it accepted nothing, and the record arrives.
   { name: "recAfter", cap: 2, setup: FB1, start: AT_FB1, p: "P", c: "D", bound: 2, throws: 1, arms: "rec after",
     end: 0, red: "order", long: true },
@@ -228,6 +265,8 @@ export const SITES = [
   { site: "sab offer@P", sides: "before after" },
   { site: "hello makeMailbox@M", sides: "before after" },
   { site: "ack fbDrain@D", sides: "before after" },
+  { site: "ack fbDrain@m", sides: "before after" },
+  { site: "ack fbDrain@W", sides: "before after" },
   { site: "ack serve@m", sides: "before after" },
   { site: "ack serve@D", sides: "before after" },
   { site: "nak6 serve@m", sides: "before after" },
@@ -249,6 +288,8 @@ export const SITES = [
 //   need   where the last throw of the bad order must be, one order for each entry;
 //          NO_THROW = an order in which nothing threw; left out = any order
 //   text   a piece of the error's text, for the verdict threw
+//   once   walked with the wake at once
+//   long   only with --long
 // The walk stops when it has them all, and each order found is then replayed alone, on
 // fresh threads, and must give the same verdict. The twin of a control is the row itself.
 // ---------------------------------------------------------------------------
@@ -321,6 +362,18 @@ export const CONTROLS = [
   { id: "sHeadFirst", row: "sSteady1", want: "order", cut: [[S_GIVE + S_NEXT, S_NEXT + S_GIVE.replace("ln,", "v[r + uw],")]] },
   { id: "noFbn", row: "sHandT", want: "lost", cut: [["Atomics.store(i32, 33, fbn);", ";"]] },
   { id: "noUndo", row: "stHand", want: "lost", need: ["rec slow@P before"], cut: [["        if (fbn !== last) { credit++; fbn = (fbn - 1) | 0; }\n", ""]] },
+  // A consumer that waits. docOrder: STATE read before waitAsync, not after. armLate: ARMED
+  // stored after waitAsync. dropped: the task that a wake at once puts off does nothing.
+  { id: "docOrder", row: "wArmEnd", want: "stranded", cut: [["      var q = Atomics.waitAsync(hv, 32, h);\n", "      if (Atomics.load(hv, 65) !== 0) { Atomics.store(hv, 72, 0); return; }\n      var q = Atomics.waitAsync(hv, 32, h);\n"],
+    ["      if (Atomics.load(hv, 65) !== 0) settle();\n", ""]] },
+  { id: "dropNoNotify", row: "wAsleep", want: "stranded", cut: [["Atomics.store(i32, 65, 1); Atomics.notify(i32, 32, 1); }", "Atomics.store(i32, 65, 1); }"]] },
+  { id: "armLate", row: "wArm", want: "asleep", cut: [["      Atomics.store(hv, 72, 1);\n      if (Atomics.load(hv, 32) !== h)", "      if (Atomics.load(hv, 32) !== h)"],
+    ["      wait(hv, q);\n", "      wait(hv, q); Atomics.store(hv, 72, 1);\n"]] },
+  { id: "noRetry", row: "wtRef", want: "full", cut: [["{ spent = true; poke(); }", "{ spent = true; }"]] },
+  { id: "dropped", row: "wRun2", want: "asleep", once: true, cut: [["function turn() { hop = false; poke(); }", "function turn() { hop = false; }"]] },
+  { id: "noRecPoke", row: "wHand", want: "asleep", long: true, cut: [["      if (cg === 0) cg = m.gen | 0;\n      poke();\n", "      if (cg === 0) cg = m.gen | 0;\n"]] },
+  { id: "jobThrows", row: "wArm", want: "threw", text: "not the injected error",
+    cut: [["function soon() { due = false; if (watching) pass(); }", 'function soon() { due = false; if (watching) pass(); throw new Error("not the injected error"); }']] },
   // The checker itself: an unknown method must not pass behind a try / catch, and a walk
   // that was cut short must not count as one that finished.
   { id: "unknownMethod", row: "steady1", want: "threw", text: "Atomics.sub",
@@ -344,9 +397,9 @@ function cut(text, control) {
 
 // ---------------------------------------------------------------------------
 // Tokens: the thread, then "." one step, "!" the post throws before it sends, "?" after,
-// "m" the next message is delivered, or the operation that starts (a letter of OPS).
+// "m" the next message is delivered, "w" a wake, "t" a task, or the operation that starts (a letter of OPS).
 // ---------------------------------------------------------------------------
-const tokenOf = (t, c) => "PC"[t] + (c === T.STEP || c === T.RUSH ? "." : c === T.BEFORE ? "!" : c === T.AFTER ? "?" : c === T.DELIVER ? "m" : T.OPS[c - T.RUN]);
+const tokenOf = (t, c) => "PC"[t] + (c === T.STEP || c === T.RUSH ? "." : c === T.BEFORE ? "!" : c === T.AFTER ? "?" : c === T.DELIVER ? "m" : c === T.WAKE ? "w" : c === T.TASK ? "t" : T.OPS[c - T.RUN]);
 const words = (s) => s.split(/\s+/).filter((w) => w !== "");
 /** The operations of one thread ("PPX"), as commands. */
 const script = (s) => Array.from(s, (o) => {
@@ -376,7 +429,7 @@ async function open(text) {
   const run = { ctl: new Int32Array(sab), bytes: new Uint8Array(sab), threads: [], lost: null };
   try {
     // On one line with the text, so the line numbers of an error are those of Worker.js.
-    writeFileSync(file, "const Atomics = globalThis.__mbAtomics; " + text);
+    writeFileSync(file, "const Atomics = globalThis.__mbAtomics, MessageChannel = globalThis.__mbChannel; " + text);
     const href = pathToFileURL(realpathSync(file)).href;
     [ch.port1, ch.port2].forEach((port, t) => {
       const w = new NodeWorker(THREAD, { workerData: { mbOrders: { t, sab, port, file: href, spin: SPIN } }, transferList: [port] });
@@ -434,7 +487,12 @@ function whole(run, t, c) {
 
 function flush(run) {
   const { ctl } = run;
-  for (let n = 0; ctl[T.INBOX] + ctl[T.INBOX + 1] > 0;) {
+  for (let n = 0; ctl[T.INBOX] + ctl[T.INBOX + 1] + ctl[T.WAKES + 1] + ctl[T.TASKS] > 0;) {
+    for (const [w, c] of [[T.TASKS, T.TASK], [T.WAKES + 1, T.WAKE]]) {
+      if (ctl[w] === 0) continue;
+      if (++n > 1000) throw fail("MO: the consumer never stops waking itself");
+      whole(run, 1, c);
+    }
     for (let t = 0; t < 2; t++) {
       while (ctl[T.INBOX + t] > 0) {
         if (++n > 1000) throw fail("MO: the two ends never stop sending messages");
@@ -454,16 +512,18 @@ function stateOf(run) {
 // ---------------------------------------------------------------------------
 // One order: setup, the walk of both scripts, finale, verdict.
 // ---------------------------------------------------------------------------
-const plan = (row) => ({ ...row, throws: row.throws || 0, moves: moves(row.setup), scripts: [script(row.p), script(row.c)] });
+const plan = (row, atOnce) => ({ ...row, atOnce: !!atOnce, throws: row.throws || 0, moves: moves(row.setup), scripts: [script(row.p), script(row.c)] });
 
 /** Setup errors abort the tier: they are not orders, so they are never counted. */
 function begin(run, row, check) {
   const { ctl } = run;
-  for (const w of [T.LIVE, T.ERR, T.TORN, T.SEEN, T.PUSHES, T.GOT]) ctl[w] = 0;
+  for (const w of [T.LIVE, T.ERR, T.TORN, T.SEEN, T.PUSHES, T.GOT, T.STRANDED, T.LATE]) ctl[w] = 0;
   ctl[T.CAP] = row.cap;
   ctl[T.REFUSE] = row.refuse ? 1 : 0;
   ctl[T.WORDS_C] = row.wordsC || 2;
   ctl[T.SLAB] = row.slab ? 1 : 0;
+  ctl[T.WATCHED] = row.watched ? 1 : 0;
+  ctl[T.AT_ONCE] = row.atOnce ? 1 : 0;
   whole(run, 0, T.RESET); whole(run, 1, T.RESET);
   for (const m of row.moves) if (m === null) flush(run); else whole(run, m[0], m[1]);
   if (ctl[T.ERR] !== 0) throw fail("MO " + row.name + ": setup error: " + errorText(run));
@@ -475,6 +535,14 @@ function begin(run, row, check) {
 function finale(run, row) {
   const drain3 = () => { for (let k = 0; k < 3; k++) { whole(run, 1, DRAIN); flush(run); } };
   flush(run);
+  if (row.watched) {
+    const rest = () => { let a = 0; for (let k = 0; k < run.ctl[T.PUSHES]; k++) if (run.ctl[T.PUSH_AT + 3 * k + 1] === 0) a++; if (a !== run.ctl[T.GOT]) run.ctl[T.LATE]++; };
+    whole(run, 1, T.LOOK);
+    if (row.seals) { const n = run.ctl[T.GOT]; whole(run, 1, DRAIN); run.ctl[T.LATE] = run.ctl[T.GOT] - n; return; }
+    rest();
+    if (row.end !== null) for (let k = 0; k < 3; k++) { whole(run, 0, PUSH); flush(run); rest(); }
+    return;
+  }
   drain3();
   if (row.end === null) return;
   for (let k = 0; k < 3; k++) { whole(run, 0, PUSH); flush(run); drain3(); }
@@ -497,6 +565,11 @@ function judge(run, row, sites) {
     return code === 1 ? "full" : "";
   }
   if (got.length > accepted.length || got.some((v, k) => v !== accepted[k])) return "order";
+  if (row.watched) {
+    if (ctl[T.STRANDED] > 0) return "stranded";
+    if (row.seals) return ctl[T.LATE] > 0 ? "asleep" : "";
+    if (ctl[T.LATE] > 0 || got.length !== accepted.length) return "asleep";
+  }
   if (row.end === null) return "";
   const missing = accepted.length - got.length, threwAt = (what, side) => sites.some((s) => s.startsWith(what + " ") && s.endsWith(" " + side));
   // The accepted limit of the bye: its post() is tried once. If it threw before it was sent,
@@ -542,6 +615,8 @@ function runOrder(run, row, bound, pick, check, each) {
       if (at[t] === T.IDLE) {
         if (next[t] < scripts[t].length) enabled.push([t, scripts[t][next[t]]]);
         if (ctl[T.INBOX + t] > 0) enabled.push([t, T.DELIVER]);
+        if (ctl[T.WAKES + t] > 0) enabled.push([t, T.WAKE]);
+        if (t === 1 && ctl[T.TASKS] > 0) enabled.push([t, T.TASK]);
         continue;
       }
       enabled.push([t, T.STEP]);
@@ -592,7 +667,7 @@ function walk(run, row, bound, orderCap, seen) {
     }
     return at[i++];
   };
-  const r = { orders: 0, steps: 0, bad: 0, verdicts: {}, sites: new Set(), first: null, saw: false, stopped: false, capped: false };
+  const r = { orders: 0, steps: 0, bad: 0, wakes: 0, tasks: 0, verdicts: {}, sites: new Set(), first: null, saw: false, stopped: false, capped: false };
   const saw = words(row.saw || "").reduce((bits, w) => bits | T.SAW[w], 0);
   for (;;) {
     i = 0;
@@ -600,6 +675,7 @@ function walk(run, row, bound, orderCap, seen) {
     if (i !== n.length) throw fail("MO " + row.name + ": an order ended before its last choice (not deterministic)");
     r.orders++;
     r.steps += o.path.length;
+    if (row.watched) for (const m of o.path) { if (m[1] === T.WAKE) r.wakes++; else if (m[1] === T.TASK) r.tasks++; }
     r.saw = r.saw || (run.ctl[T.SEEN] & saw) === saw;
     for (const s of o.sites) r.sites.add(s);
     if (o.verdict !== "") {
@@ -639,7 +715,7 @@ function replay(run, row, trace) {
 // ---------------------------------------------------------------------------
 const exhausted = (r) => !r.capped && !r.stopped;
 const command = (src, name, trace) => "node test/torture/mb-orders.mjs" + (src.build ? " --build " + src.build : "") +
-  (src.mutant ? " --mutant " + src.mutant : "") + " --replay " + name + ' "' + trace + '"';
+  (src.mutant ? " --mutant " + src.mutant : "") + (src.atOnce ? " --at-once" : "") + " --replay " + name + ' "' + trace + '"';
 const tally = (r) => Object.entries(r.verdicts).map(([v, n]) => n + " " + v).join(", ");
 const sideKeys = (long) => SITES.filter((s) => long || !s.long).flatMap((s) => words(s.sides).map((side) => s.site + " " + side));
 
@@ -664,7 +740,7 @@ function rowProblem(row, r, src) {
 const secondsSince = (t0) => ((Date.now() - t0) / 1000).toFixed(1) + " s";
 
 async function checkRow(run, text, name, opt, reached) {
-  const row = plan(SCENARIOS.find((s) => s.name === name)), bound = opt.bound === undefined ? row.bound : opt.bound;
+  const row = plan(SCENARIOS.find((s) => s.name === name), opt.atOnce), bound = opt.bound === undefined ? row.bound : opt.bound;
   const t0 = Date.now(), r = walk(run, row, bound, opt.orderCap || ORDER_CAP);
   let problem = rowProblem(row, r, opt), again = "";
   if (problem === "" && row.twice) {
@@ -676,7 +752,8 @@ async function checkRow(run, text, name, opt, reached) {
   }
   for (const s of r.sites) reached.add(s);
   log("    MO " + name.padEnd(11) + " " + r.orders + " orders " + (exhausted(r) ? "exhausted" : r.capped ? "CAPPED" : "STOPPED") + ", bound " + bound +
-    ", " + r.steps + " steps, " + (row.red ? "red: " : "") + r.bad + " bad" + (r.bad ? " (" + tally(r) + ")" : "") + again + ", " + secondsSince(t0));
+    ", " + r.steps + " steps, " + (row.red ? "red: " : "") + r.bad + " bad" + (r.bad ? " (" + tally(r) + ")" : "") +
+    (row.watched ? ", " + (row.atOnce ? "at once, " : "") + r.wakes + " wakes, " + r.tasks + " tasks" : "") + again + ", " + secondsSince(t0));
   if (problem !== "") throw fail("MO " + name + ": " + problem);
 }
 
@@ -692,8 +769,8 @@ async function checkReplays(mutant, control, row, traces, src) {
 }
 
 async function checkControl(text, control, opt) {
-  const row = plan(SCENARIOS.find((s) => s.name === control.row)), name = "MO " + control.id + " on " + control.row;
-  const mutant = cut(text, control), src = { build: opt.build, mutant: control.id }, t0 = Date.now();
+  const row = plan(SCENARIOS.find((s) => s.name === control.row), control.once), name = "MO " + control.id + " on " + control.row;
+  const mutant = cut(text, control), src = { build: opt.build, mutant: control.id, atOnce: control.once }, t0 = Date.now();
   if (control.cut.length > 0 && mutant === text) throw fail(name + ": the mutant equals the text under test (decorative)");
   const found = new Map((control.need || ["any"]).map((k) => [k, null]));
   const r = await withRun(mutant, (run) => walk(run, row, row.bound, control.orderCap || ORDER_CAP, (o) => {
@@ -737,14 +814,14 @@ function checkSites(reached, long) {
 /** Canned results, no threads: each must be refused, with the text that names its fault. */
 function checkJudging() {
   const red = { name: "canned", red: "order" }, green = { name: "canned", cap: 1, end: 0, saw: "sab" };
-  const leaves = { ...green, leaves: true, noBye: 1 }, kill = { ...green, end: 4, noBye: 1 };
+  const leaves = { ...green, leaves: true, noBye: 1 }, kill = { ...green, end: 4, noBye: 1 }, watched = { ...green, watched: true };
   const result = (over) => ({ orders: 9, bad: 0, verdicts: {}, sites: new Set(), first: null, saw: true, stopped: false, capped: false, ...over });
   const bad = (verdict) => ({ bad: 1, verdicts: { [verdict]: 1 }, first: { verdict, trace: "PP", text: "" } });
   // One producer: push 1 was accepted, push 2 gave `code`, `got` was delivered.
-  const judged = (row, got, code = 0, sites = [], first = 0) => {
+  const judged = (row, got, code = 0, sites = [], first = 0, stranded = 0, late = 0) => {
     const ctl = new Int32Array(T.CTL_BYTES / 4);
     ctl.set([1, first, 1, 2, code, 1], T.PUSH_AT); ctl[T.PUSHES] = 2;
-    ctl.set(got, T.GOT_AT); ctl[T.GOT] = got.length;
+    ctl.set(got, T.GOT_AT); ctl[T.GOT] = got.length; ctl[T.STRANDED] = stranded; ctl[T.LATE] = late;
     return judge({ ctl }, row, sites);
   };
   const unsent = ["bye -@X before"], sent = ["bye -@X after"], other = ["ack fbDrain@D before"];
@@ -775,6 +852,11 @@ function checkJudging() {
     ["kill(), FULL for good, the bye not sent", judged(kill, [], 1, unsent), ""],
     ["kill(), FULL for good, another message not sent", judged(kill, [], 1, other), "full"],
     ["FULL for good in a row without `noBye`", judged({ ...kill, noBye: undefined }, [], 1, unsent), "full"],
+    ["a watched lane that delivered all", judged(watched, [1, 2]), ""],
+    ["a watched lane that is quiet with a record missing", judged(watched, [1]), "asleep"],
+    ["a waiter left on a SAB that ended", judged(watched, [1, 2], 0, [], 0, 1), "stranded"],
+    ["a watched lane that was quiet with a record missing at a rest, then caught up", judged(watched, [1, 2], 0, [], 0, 0, 1), "asleep"],
+    ["a terminated watched lane whose drain() by hand still found a record", judged({ ...watched, seals: true }, [1, 2], 0, [], 0, 0, 1), "asleep"],
     ["a site that SITES lacks", rowProblem(green, result({ sites: new Set(["nak3 serve@m before"]) }), {}), "new post site"],
     ["a site that no row reached", siteProblem(missing, false), "not reached by any row"],
     ["a row without its deliveries", rowProblem(green, result({ saw: false }), {}), "no order made the deliveries"],
@@ -785,10 +867,10 @@ function checkJudging() {
 
 // The walk itself, on a text that is not Worker.js. Its ends meet what a walk can get wrong:
 // a message that arrives while the other end is inside an operation, a store, a post() on
-// each side after a forced switch, and a post() made in a microtask. The counts come from a second enumerator, which has
-// choice rules of its own and no RUSH (mo-fixed-enum.mjs, kept with the lane's hand-off
-// files, not in the repo). After a change of this text or of where the shim parks, count
-// again that way, never with walk().
+// each side after a forced switch, and a post() made in a microtask. The counts come from a
+// second enumerator, which has choice rules of its own and no RUSH, and from a model with no
+// threads (mo-fixed-enum.mjs, kept with the lane's hand-off files, not in the repo). After a
+// change of these texts or of where the shim parks, count again that way, never with walk().
 const FIXED = `export const mailbox = (tr, layout, options) => {
   const a = new Int32Array(1);
   tr.__lwMb = { [options.role]: new Map([[0, null]]) };
@@ -812,6 +894,36 @@ const FIXED_ORDERS = [       // p, c, bound, orders
   ["PP", "X", 2, 2731],
   ["P", "DX", 2, 2498],
 ];
+// The same for waiting (C17). A shared word 32 that push() stores and notifies, a consumer that
+// waits on it (W), or waits and notifies itself (D), and a woken consumer that defers to a
+// task once it notified itself. The three rows: a message and a wake waiting together; a wake
+// while the producer is still inside its push(); at once, the task beside a message or a
+// producer step. Counts from the second enumerator, never from walk().
+const FIXED_W = `export const mailbox = (tr, layout, options) => {
+  let a = null, v = 0, own = false;
+  tr.__lwMb = { [options.role]: new Map([[0, null]]) };
+  if (options.role === "producer") { a = new Int32Array(new SharedArrayBuffer(384)); tr.post("lw:mb:sab", { sab: a.buffer }); }
+  tr.on("lw:mb:sab", (m) => { a = new Int32Array(m.sab); });
+  tr.on("lw:mb:rec", () => { Atomics.load(a, 0); });
+  const task = () => { const ch = new MessageChannel(); ch.port1.onmessage = () => { ch.port1.close(); Atomics.load(a, 1); }; ch.port2.postMessage(0); };
+  const woke = () => { Atomics.load(a, 0); if (own) { own = false; task(); } };
+  const arm = () => { const q = Atomics.waitAsync(a, 32, Atomics.load(a, 32)); if (q.async) q.value.then(woke); };
+  return {
+    attached: true,
+    push() { tr.post("lw:mb:rec", 0); Atomics.store(a, 32, ++v); Atomics.notify(a, 32, 1); Atomics.load(a, 0); return 1; },
+    watch() { arm(); },
+    drain() { own = true; arm(); Atomics.notify(a, 32, 1); return 0; },
+    dispose() {},
+  };
+};
+`;
+const FIXED_W_ROW = { name: "fixedW", cap: 1, watched: true, start: "P attached, C attached, queued 0/0, pushed 0, got 0", end: null };
+const FIXED_W_ORDERS = [     // name, setup, p, c, bound, at once, orders
+  ["wakeMsg", "PM CM ~ CW", "PP", "", 2, false, 490],
+  ["inPush", "PM CM ~ CW", "PP", "W", 1, false, 1220],
+  ["task", "PM CM ~", "P", "D", 2, true, 380],
+  ["taskW", "PM CM ~", "P", "D", 1, false, 150],
+];
 
 async function checkWalk() {
   const t0 = Date.now(), rows = FIXED_ORDERS.map(([p, c]) => plan({ ...FIXED_ROW, p, c }));
@@ -825,6 +937,15 @@ async function checkWalk() {
   if (got.some((r, k) => !exhausted(r) || r.orders !== FIXED_ORDERS[k][3] || distinct[k].size !== r.orders)) {
     throw fail("MO self-check: the walk lost or added orders on the fixed text: " + text + "; not " + FIXED_ORDERS.map((f) => f[3]).join(", "));
   }
+  // Waiting: wakes and tasks are events of their own (C17).
+  const wRows = FIXED_W_ORDERS.map(([, setup, p, c, , once]) => plan({ ...FIXED_W_ROW, setup, p, c }, once));
+  const wDistinct = wRows.map(() => new Set());
+  const wGot = await withRun(FIXED_W, (run) => wRows.map((row, k) =>
+    walk(run, row, FIXED_W_ORDERS[k][4], FIXED_W_ORDERS[k][6] + 1, (o) => { wDistinct[k].add(traceOf(o)); return false; })));
+  const wText = wGot.map((r, k) => FIXED_W_ORDERS[k][0] + " " + r.orders + (exhausted(r) ? "" : ", not exhausted")).join(", ");
+  if (wGot.some((r, k) => !exhausted(r) || r.orders !== FIXED_W_ORDERS[k][6] || wDistinct[k].size !== r.orders)) {
+    throw fail("MO self-check: the walk lost or added orders on the watched fixed text: " + wText + "; not " + FIXED_W_ORDERS.map((f) => f[6]).join(", "));
+  }
   // A good order passed off as a lost record: the replay must disagree.
   let said = "";
   try { await withRun(FIXED, (run) => walk(run, { ...rows[0], start: "another state" }, 0, 1)); } catch (e) { said = e.message; }
@@ -832,7 +953,7 @@ async function checkWalk() {
   said = "";
   try { await checkReplays(FIXED, { id: "self-check", row: "fixed", want: "lost" }, rows[0], [trace], {}); } catch (e) { said = e.message; }
   if (!said.includes("the replay says ''")) throw fail("MO self-check: a replay that disagrees gives '" + said + "'");
-  log("    MO self-check: judging ok, replay ok, fixed text " + text + ", " + secondsSince(t0));
+  log("    MO self-check: judging ok, replay ok, fixed text " + text + ", watched " + wText + ", " + secondsSince(t0));
 }
 
 async function runTier(text, opt) {
@@ -842,11 +963,17 @@ async function runTier(text, opt) {
   const reached = new Set();
   const rows = async (list) => {
     const run = await open(text);
-    try { for (const s of list) await checkRow(run, text, s.name, opt, reached); } finally { await close(run); }
+    try {
+      for (const s of list) {
+        await checkRow(run, text, s.name, opt, reached);
+        // A refused SAB has no waiter, so both wakes would walk the same orders.
+        if (s.watched && !s.refuse) await checkRow(run, text, s.name, { ...opt, atOnce: true }, reached);
+      }
+    } finally { await close(run); }
   };
   await rows(SCENARIOS.filter((s) => !s.long));
   checkSites(reached, false);
-  for (const c of CONTROLS) await checkControl(text, c, opt);
+  for (const c of CONTROLS) if (opt.long || !c.long) await checkControl(text, c, opt);
   if (!opt.long) return;
   await rows(SCENARIOS.filter((s) => s.long));
   checkSites(reached, true);
@@ -867,6 +994,7 @@ function parse(argv) {
   for (let k = 0; k < argv.length; k++) {
     const a = argv[k];
     if (a === "--long") opt.long = true;
+    else if (a === "--at-once") opt.atOnce = true;
     else if (a === "--only") opt.only = value(++k).split(",");
     else if (a === "--build") opt.build = value(++k);
     else if (a === "--mutant") opt.mutant = value(++k);
@@ -875,7 +1003,7 @@ function parse(argv) {
       const s = value(++k);
       if (!/^[0-9]$/.test(s)) throw new UsageError("--bound needs a number from 0 to 9");
       opt.bound = Number(s);
-    } else throw new UsageError("unknown option '" + a + "' (--long --only --bound --build --mutant --replay)");
+    } else throw new UsageError("unknown option '" + a + "' (--long --only --bound --build --mutant --at-once --replay)");
   }
   const known = SCENARIOS.map((s) => s.name);
   for (const n of [...(opt.only || []), ...(opt.replay === undefined ? [] : [opt.replay])]) {
@@ -884,6 +1012,7 @@ function parse(argv) {
   if (opt.mutant !== undefined && !CONTROLS.some((c) => c.id === opt.mutant)) {
     throw new UsageError("unknown control '" + opt.mutant + "' (" + [...new Set(CONTROLS.map((c) => c.id))].join(" ") + ")");
   }
+  if (opt.atOnce && !opt.only && !opt.mutant && opt.replay === undefined) throw new UsageError("--at-once needs --only, --mutant or --replay");
   if (opt.long && (opt.only || opt.mutant || opt.replay !== undefined)) throw new UsageError("--long runs alone, or with --build");
   if (opt.only && opt.replay !== undefined) throw new UsageError("--replay names its own row");
   if (opt.bound !== undefined && !opt.only && !opt.mutant) throw new UsageError("--bound needs --only or --mutant");
@@ -896,9 +1025,9 @@ async function main(argv) {
   let text;
   try { text = readFileSync(opt.build || WORKER_JS, "utf8"); } catch (e) { throw new UsageError("cannot read the build: " + e.message); }
   const control = CONTROLS.find((c) => c.id === opt.mutant);
-  if (control !== undefined) { text = cut(text, control); opt.orderCap = control.orderCap; }
+  if (control !== undefined) { text = cut(text, control); opt.orderCap = control.orderCap; if (control.once) opt.atOnce = true; }
   if (opt.replay !== undefined) {
-    const row = plan(SCENARIOS.find((s) => s.name === opt.replay));
+    const row = plan(SCENARIOS.find((s) => s.name === opt.replay), opt.atOnce);
     return withRun(text, (run) => {
       const o = replay(run, row, opt.trace);
       log("MO " + row.name + ": " + (o.verdict || "good") + (o.verdict === "threw" ? ": " + errorText(run) : "") +

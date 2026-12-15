@@ -38,6 +38,12 @@ export const ERR_LEN = 18, SITE_LEN = 19;
 export const RUSHED = 20;     // steps made under the last RUSH
 export const WORDS_C = 21;    // scenario: the words of the consumer's layout (the producer's: 2)
 export const SLAB = 22;       // scenario: 1 = a slab lane: one word less, and a slot of 2 (pushSlab)
+export const WAKES = 23;      // x2: wakes sent to the thread and not yet run (waitAsync)
+export const STRANDED = 25;   // waiters asleep on a SAB whose STATE is 1, noted by LOOK
+export const TASKS = 26;      // tasks the consumer has posted to itself and not yet run
+export const WATCHED = 27;    // scenario: 1 = the consumer watches: an operation ends when every promise job has run
+export const AT_ONCE = 28;    // scenario: 1 = a notify() of the consumer resolves its own waiter inside the call
+export const LATE = 29;       // records that a drain() by hand still found after terminate()
 export const PUSH_AT = 32;    // 3 words per push: value, code, number of the producer
 export const PUSH_MAX = 32;
 export const GOT_AT = 128;    // 1 word per delivered record: its value
@@ -48,12 +54,13 @@ export const SITE_AT = 3072, SITE_MAX = 512;
 // Where a thread waits.
 export const IN_OP = 1, IDLE = 2, POST = 3, DEAD = 4;
 // Commands. RUN + k runs operation k of OPS. RUSH is STEP again and again, up to the next
-// post() or the end of the operation: for a thread that is the only one that can move.
-export const STEP = 1, DELIVER = 2, RESET = 3, BEFORE = 4, AFTER = 5, LOOK = 6, RUSH = 7, RUN = 100;
+// post(), the end of the operation, or the step after a notify() that gave the other thread
+// a wake: for a thread that is the only one that can move, which then it is not.
+export const STEP = 1, DELIVER = 2, RESET = 3, BEFORE = 4, AFTER = 5, LOOK = 6, RUSH = 7, WAKE = 8, TASK = 9, RUN = 100;
 // M make a lane, P push one record, X dispose, D drain, S what terminate() does to a consumer.
 // M tries again in the same block when the constructor throws the injected error. T tries
-// once; the next M then makes the lane if T could not, and else does nothing.
-export const OPS = "MPXDST";
+// once; the next M then makes the lane if T could not, and else does nothing. W watch(), U unwatch().
+export const OPS = "MPXDSTWU";
 
 export const KINDS = ["sab", "hello", "rec", "ack", "nak", "bye"];   // "lw:mb:" + kind
 export const LANE_STATES = ["none", "ended", "attached", "refused", "waiting", "detached"];
@@ -104,7 +111,60 @@ async function run({ t, sab, port, file, spin }) {
   const unknown = (_, k) => trip("the mailbox used Atomics." + String(k) + ", which tier MO does not know");
   const shim = Object.create(new Proxy({}, { get: unknown, has: unknown }));
   shim.load = (a, i) => { point(); return R.load(a, i); };
-  shim.notify = (a, i, n) => { point(); return R.notify(a, i, n); };
+  // Only this shim knows the waiters. Header words 90 and 91 of the lane's SAB, which the
+  // mailbox does not use, count them for both threads: asleep, and notified but not resolved.
+  // notify() moves them from one to the other; the wake is an event of its own (command WAKE),
+  // in any order with the messages, because the two come from different queues. Under AT_ONCE
+  // the consumer's own notify() resolves its waiter inside the call.
+  const SLEEP = 90, WOKEN = 91;
+  let sleepers = [];
+  shim.notify = (a, i, n) => {
+    point();
+    const k = i === 32 && a.length > WOKEN ? Math.min(n === undefined ? Infinity : n, a[SLEEP]) : 0;
+    if (k > 0 && t === 1 && ctl[AT_ONCE] === 1) {
+      for (let j = 0; j < k; j++) {
+        const s = sleepers.filter((x) => x.a.buffer === a.buffer)[a[WOKEN]];
+        sleepers.splice(sleepers.indexOf(s), 1);
+        a[SLEEP]--;
+        s.resolve("ok");
+      }
+    } else if (k > 0) {
+      a[SLEEP] -= k; a[WOKEN] += k; ctl[WAKES + 1] += k;
+      // The consumer can run its wake now, while the producer is still inside its operation.
+      if (t === 0) rush = false;
+    }
+    return k;
+  };
+  // Compare and fall asleep in one step, as the spec does.
+  shim.waitAsync = (a, i, v) => {
+    if (t !== 1 || i !== 32) trip("waitAsync on another thread or word");
+    point();
+    if (R.load(a, i) !== v) return { async: false, value: "not-equal" };
+    a[SLEEP]++;
+    return { async: true, value: new Promise((resolve) => sleepers.push({ a, resolve })) };
+  };
+  const wake = () => {
+    const k = sleepers.findIndex((s) => s.a[WOKEN] > 0);
+    if (k < 0) trip("the wake counter and the sleepers disagree");
+    const [s] = sleepers.splice(k, 1);
+    s.a[WOKEN]--; ctl[WAKES + 1]--;
+    s.resolve("ok");
+  };
+  // The one task source of the mailbox: a MessageChannel with one message. A task is an event
+  // too (command TASK), in any order with wakes and messages.
+  let tasks = [];
+  globalThis.__mbChannel = class {
+    constructor() {
+      const p = this.port1 = { onmessage: null, shut: false, close() { p.shut = true; } };
+      this.port2 = { postMessage() { tasks.push(p); ctl[TASKS]++; } };
+    }
+  };
+  const task = () => {
+    const p = tasks.shift();
+    ctl[TASKS]--;
+    if (p === undefined) trip("the task counter and the tasks disagree");
+    if (!p.shut && p.onmessage !== null) p.onmessage();
+  };
   // A write parks after it too: the plain reads and writes behind it are then a step
   // of their own, and the other thread can run between the two.
   shim.store = (a, i, v) => { point(); const r = R.store(a, i, v); point(); return r; };
@@ -119,6 +179,11 @@ async function run({ t, sab, port, file, spin }) {
     jobs++;
     queue(() => { try { f(); } catch (e) { note(e); } jobs--; });
   };
+
+  // A throw in a promise job is an unhandled rejection. Node reports it only when the
+  // thread goes back to its event loop, which is what rested() waits for.
+  process.on("unhandledRejection", (e) => { if (!wasInjected(e)) note(e); });
+  const rested = () => new Promise((r) => setImmediate(r));
 
   // --- the transport -------------------------------------------------------
   // The name of a post() site: message, calling function @ operation, side of the throw.
@@ -214,6 +279,8 @@ async function run({ t, sab, port, file, spin }) {
     // terminate() reaches a lane through the registry on the transport (retireLanes).
     S: () => { sealed = true; tr.__lwMb.consumer.forEach((f) => { if (f !== null) f(); }); },
     T: () => { tried = once(); },
+    W: () => cur.watch(),
+    U: () => cur.unwatch(),
   };
   const look = () => {
     if (cur === null) return "none";
@@ -226,6 +293,8 @@ async function run({ t, sab, port, file, spin }) {
     R.store(ctl, INBOX + t, 0);
     tr = makeTransport();
     cur = null; made = 0; value = 0; sealed = false; tried = false;
+    sleepers = []; tasks = [];
+    if (t === 1) ctl[WAKES + 1] = ctl[TASKS] = 0;
   };
 
   try {
@@ -236,16 +305,21 @@ async function run({ t, sab, port, file, spin }) {
       park(IDLE);
       const c = cmd;
       if (c === RESET) { reset(); continue; }
-      if (c === LOOK) { ctl[SEE + t] = LANE_STATES.indexOf(look()); continue; }
-      opName = c === DELIVER ? "m" : OPS[c - RUN];
+      if (c === LOOK) {
+        ctl[SEE + t] = LANE_STATES.indexOf(look());
+        if (t === 1) ctl[STRANDED] = new Set(sleepers.filter((s) => s.a[65] === 1 && s.a[SLEEP] > 0).map((s) => s.a.buffer)).size;
+        continue;
+      }
+      opName = c === DELIVER ? "m" : c === WAKE ? "w" : c === TASK ? "t" : OPS[c - RUN];
       loose = 0;
       live = ctl[LIVE] === 1;
       // The injected error ends the operation, as it would end a caller's statement or
       // one event of an event loop. Any other error is a finding.
       try {
-        if (c === DELIVER) tr.deliver(); else ops[opName]();
+        if (c === DELIVER) tr.deliver(); else if (c === WAKE) wake(); else if (c === TASK) task(); else ops[opName]();
       } catch (e) { if (!wasInjected(e)) note(e); }
-      do await null; while (jobs > 0);
+      // `jobs` counts queueMicrotask() only: a chain of promise jobs needs rested(), which is slow.
+      if (ctl[WATCHED] === 1) await rested(); else do await null; while (jobs > 0);
     }
   } catch (e) {
     note(e);

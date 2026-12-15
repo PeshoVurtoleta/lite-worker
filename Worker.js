@@ -449,7 +449,9 @@ function makeFrameChannel(transport, layout, options) {
 // SELF-CONTAINED, like makeFrameChannel: serialized verbatim into the worker
 // runtime via .toString(), so it references only its arguments and globals
 // (SharedArrayBuffer, crossOriginIsolated, Atomics, Int32Array, Float64Array,
-// Object, Math, Map, Error, queueMicrotask).
+// Object, Math, Map, Error, queueMicrotask, Promise, MessageChannel,
+// setTimeout). MessageChannel and setTimeout serve watch() only, each where
+// present: a deferred pass takes the first of them that works (defer()).
 //
 // LAYOUT (Int32 word index; one lane per SAB in this release; a breaking change
 // if it moves -- the torture drives it directly):
@@ -680,7 +682,7 @@ function makeMailbox(transport, layout, options) {
   }
 
   // --- cold validation: every throw fires before the first state write -----
-  plain(options, "options", ["role", "mode", "id", "onRecord"]);
+  plain(options, "options", ["role", "mode", "id", "onRecord", "wake"]);
   plain(layout, "layout", ["capacity", "words", "type", "slotWords"]);
   var role = options.role;
   if (role !== "producer" && role !== "consumer") {
@@ -702,6 +704,9 @@ function makeMailbox(transport, layout, options) {
   if (role === "producer" && onRecord !== undefined) {
     throw new Error(P + " options.onRecord is consumer-only");
   }
+  var wake = options.wake === undefined ? "auto" : options.wake;
+  if (wake !== "auto" && wake !== "manual") throw new Error(P + " options.wake must be 'auto' or 'manual'");
+  if (role === "producer" && options.wake !== undefined) throw new Error(P + " options.wake is consumer-only");
   // slotWords makes a slab lane: an integer >= 1. words may then be 0, and
   // defaults to 0; -0 is taken as 0 (the `words` getter returns it as given).
   // Every end reports slotWords; a fixed lane reports 0, which is not valid as
@@ -829,7 +834,7 @@ function makeMailbox(transport, layout, options) {
     // finds it retired and ignores it; one that attached does not read STATE.
     // The views go too: a listener left by a throwing off() must not pin the SAB.
     var drop = function () {
-      if (i32 !== null) Atomics.store(i32, 65, 1);
+      if (i32 !== null) { Atomics.store(i32, 65, 1); Atomics.notify(i32, 32, 1); }
       sv = null;
       i32 = null; pv = null; meta.sab = null; sab = null;
     };
@@ -1105,6 +1110,78 @@ function makeMailbox(transport, layout, options) {
   // sealed: terminate() ran. hc is then a private copy of the SAB header, and
   // spv holds the payload view while a drain() that was running finishes.
   var sealed = false, hc = null, spv = null;
+  // watch(): one wait machine, cold. A pass runs this lane's own drain() (run),
+  // then arms on the SAB: ARMED = 1, TAIL, waitAsync, THEN STATE. pend counts
+  // waits not yet woken; wv is the header a waiter sleeps on, null when there is
+  // none or it was settled. due: one microtask pass at most is pending (poke).
+  // inPass: a pass is running. spent: a failed pass has used its one free retry.
+  // posting: fbDrain()'s ack post() is running, so a throw that reaches drain()
+  // is the transport's, not onRecord's. own / hop: the self-notify of rewait()
+  // may wake at once (Firefox); the pass after it then takes a task of its own
+  // (defer()). With watch() never called it makes no Atomics call and queues
+  // nothing.
+  var canWait = wake !== "manual" && typeof Atomics !== "undefined" && typeof Atomics.waitAsync === "function";
+  var watching = false, own = false, hop = false, inPass = false, pend = 0, wv = null, due = false, P0 = Promise.resolve(), posting = false, spent = false, run = null;
+  function poke() { if ((watching || inPass) && !due) { due = true; P0.then(soon); } }
+  function soon() { due = false; if (watching) pass(); }
+  function settle() { if (wv !== null) { var x = wv; wv = null; Atomics.store(x, 72, 0); Atomics.notify(x, 32, 1); } }
+  function onWake() {
+    --pend;
+    if (pend !== 0) return;
+    if (wv !== null) { Atomics.store(wv, 72, 0); wv = null; }
+    if (watching) { if (own) defer(); else pass(); }
+  }
+  function wait(hv, q) { wv = hv; pend++; q.value.then(onWake); }
+  function notOwn() { own = false; }
+  function turn() { hop = false; poke(); }
+  function defer() {
+    if (hop) return;
+    hop = true;
+    try {
+      var ch = new MessageChannel();
+      ch.port1.onmessage = function () { ch.port1.close(); turn(); };
+      ch.port2.postMessage(0);
+      return;
+    } catch (e) {}
+    try { setTimeout(turn, 0); return; } catch (e) {}
+    turn();
+  }
+  function rewait(hv) {
+    Atomics.store(hv, 72, 0);
+    for (;;) { var q = Atomics.waitAsync(hv, 32, Atomics.load(hv, 32)); if (q.async) { wait(hv, q); break; } }
+    Atomics.notify(hv, 32, 1);
+    own = true; P0.then(notOwn);
+  }
+  function arm(hv, h) {
+    try {
+      Atomics.store(hv, 72, 1);
+      if (Atomics.load(hv, 32) !== h) return rewait(hv);
+      var q = Atomics.waitAsync(hv, 32, h);
+      if (!q.async) return rewait(hv);
+      wait(hv, q);
+      if (Atomics.load(hv, 65) !== 0) settle();
+    } catch (e) { Atomics.store(hv, 72, 0); watching = false; throw e; }
+  }
+  function pass() {
+    if (draining) return;
+    var hv = pv !== null && !sealed ? i32 : null, st = hv !== null ? Atomics.load(hv, 65) : 0, was = sealed, ok = false;
+    inPass = true;
+    try { run(); if (sealed && !was && watching) run(); ok = true; }
+    finally {
+      inPass = false;
+      if (!ok && watching) {
+        if (!spent) { spent = true; poke(); }
+        else if (pv !== null && !sealed && i32 === hv && wv === null && st === 0) { var tt = Atomics.load(hv, 32); arm(hv, tt); }
+      }
+    }
+    spent = false;
+    if (!watching) return;
+    if (sealed) { watching = false; return; }
+    if (pv === null || i32 !== hv || st !== 0) return;
+    if (sw === 0 && ((fbHead - Atomics.load(hv, 33)) | 0) < 0) return;
+    if (wv !== null) return;
+    arm(hv, Atomics.load(hv, 0));
+  }
   // terminate() calls this: take nothing new, keep what already arrived. An offer
   // that waits is dropped without an answer. drain() still delivers the fallback
   // ring, then the SAB records published by now: always a prefix of what push()
@@ -1117,6 +1194,8 @@ function makeMailbox(transport, layout, options) {
   // flag of a running drain(), not sv.
   function seal() {
     if (disposed || sealed) return;
+    settle();
+    poke();
     sealed = true; vd = true;
     nx = null;
     reg.delete(id);
@@ -1158,6 +1237,7 @@ function makeMailbox(transport, layout, options) {
   // transport when a record it delivered ended the lane.
   function kill() {
     var x = nx;
+    watching = false; settle();
     dead = true; nx = null;
     if (i32 !== null) Atomics.store(i32, 65, 1);
     sv = null;
@@ -1183,10 +1263,12 @@ function makeMailbox(transport, layout, options) {
       c++;
       if (dead) return c;               // disposed or killed from inside the callback
     }
+    posting = true;
     if (!sealed) transport.post("lw:mb:ack", { id: id, gen: cg || 1, delivered: fbHead, attached: pv !== null });
     // That post() may have delivered a new producer's offer: its counts started
     // again, and serve() has set acked (it differs when the answer was lost).
     if (cg === g) acked = fbHead;
+    posting = false;
     return c;
   }
   // The SAB pass of drain() on a slab lane, for the fill records after HEAD: c is
@@ -1275,9 +1357,11 @@ function makeMailbox(transport, layout, options) {
   function adopt() {
     if (fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }
     if (i32 !== null) Atomics.store(i32, 65, 1);
+    settle();
     sv = null;
     i32 = null; pv = null;
     fbHead = 0; fbTail = 0; acked = 0; sw = 0;
+    poke();
     serve();
   }
   try {
@@ -1299,6 +1383,7 @@ function makeMailbox(transport, layout, options) {
       // when that producer ends.
       nx = { gen: g, sab: m.sab };
       // No producer known yet counts as gen 1: adopt() then checks for records left.
+      poke();
       if (g === (cg || 1)) serve(); else adopt();
     });
     offRec = onOff("lw:mb:rec", function (m) {
@@ -1315,6 +1400,7 @@ function makeMailbox(transport, layout, options) {
       // producer had its answer: that producer offers no more, and acks must carry
       // its gen.
       if (cg === 0) cg = m.gen | 0;
+      poke();
     });
     transport.post("lw:mb:hello", { id: id });
   } catch (e) {
@@ -1343,7 +1429,14 @@ function makeMailbox(transport, layout, options) {
   }
 
   reg.set(id, seal);
-  return {
+  var api = {
+    get watching() { return watching; },
+    watch: function () {
+      if (dead || sealed || !canWait || typeof Atomics.waitAsync !== "function") return false;
+      watching = true; if (!inPass) { spent = false; poke(); }
+      return true;
+    },
+    unwatch: function () { watching = false; settle(); },
     role: "consumer", id: id,
     capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
     get pending() { return held(); },
@@ -1408,6 +1501,10 @@ function makeMailbox(transport, layout, options) {
           c++;
           if (pv === null) break;       // disposed, killed or sealed from inside the callback
         }
+      } catch (e) {
+        if (posting) posting = false;
+        else { watching = false; settle(); }
+        throw e;
       } finally {
         draining = false;
         if (spv !== null) reseat();
@@ -1421,6 +1518,7 @@ function makeMailbox(transport, layout, options) {
       // from a sealed lane. With an offer waiting, the producer served has ended and
       // the one that waits has sent nothing.
       var say = !dead && !sealed && nx === null, took = pv !== null || fbTail !== 0;
+      watching = false; settle();
       disposed = true; dead = true; vd = true;
       nx = null;
       // A sealed lane already freed its id; a new lane may hold it now.
@@ -1440,6 +1538,8 @@ function makeMailbox(transport, layout, options) {
       offAll(os, orr, null, null, true);
     }
   };
+  run = api.drain;
+  return api;
 }
 
 // Push outcomes as non-writable statics on a mailbox factory (the export and
