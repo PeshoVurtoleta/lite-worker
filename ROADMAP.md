@@ -1,6 +1,7 @@
 # lite-worker roadmap
 
-Baseline: `main` is 1.4.0 (`7558bac`). Tree clean on 2026-10-18.
+Baseline: 1.4.0 (`7558bac`) is the last release. `main` holds unreleased work on
+top of it: CHANGELOG `[Unreleased]` and the first parts of track M (M3).
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -50,7 +51,7 @@ them is `decisions/0002-mailbox.md` (M-01 to M-12).
   returned in one ack per drain.
 - **E1** `llms.txt:198` fixed now (`[Unreleased]`); no docs-only release.
 
-## Track M -- lossless cross-thread mailbox (design settled 2026-10-18; code not approved)
+## Track M -- lossless cross-thread mailbox (design settled 2026-10-18; M3 in progress)
 
 **Sequencing (maintainer, 2026-10-18):** the lite-signal 1.6.0 release has the highest
 priority. Track M does not start before it ships. It is wave 5 of the suite-wide order
@@ -59,18 +60,19 @@ priority. Track M does not start before it ships. It is wave 5 of the suite-wide
 **Note (maintainer, 2026-10-18, later):** lite-signal 1.6.0 is paused.
 Planning and doc-gap work on track M (M0-M2) may proceed; CODE (M3 and later,
 any `Worker.js` edit) still needs the maintainer's explicit approval.
+That approval was given in October 2026; M3 is in progress.
 
 ### Problem
 
-- `frameChannel` (`Worker.js:148-425`) is single-producer and **latest-wins**.
+- `frameChannel` (`makeFrameChannel` in `Worker.js`) is single-producer and **latest-wins**.
   That is correct for frames and wrong for streams where every item matters.
-- Everything lossless goes through `postMessage`: a structured clone, a
+- At 1.4.0 everything lossless goes through `postMessage`: a structured clone, a
   `MessageEvent` and an event-loop task per message, so it allocates per
   message. lite-worker-pool measured that at ~1.1 KB/job (Node 26) and
   ~1.4 KB/job (Node 22) (`LiteWorkerPool/research/worker-set.md` E10) and
   names a SharedArrayBuffer ring as the fix.
-- No lossless SAB path exists today. There are no `Atomics.wait`,
-  `waitAsync` or `notify` uses in `Worker.js`.
+- At 1.4.0 no lossless SAB path exists, and `Worker.js` has no `Atomics.wait`,
+  `waitAsync` or `notify`. `main` now has the SPSC part of `mailbox()` (M3).
 
 ### Placement (settled: M-D1)
 
@@ -88,9 +90,10 @@ any `Worker.js` edit) still needs the maintainer's explicit approval.
 
 Not a separate package yet, because the hard parts already live here:
 
-- the COOP/COEP negotiation and transfer fallback (`Worker.js:187-211`; shared
-  mode since 1.3.0);
-- the real-SAB-only upgrade check (`Worker.js:327-328`);
+- the COOP/COEP negotiation and transfer fallback (in
+  `makeFrameChannel`; shared mode since 1.3.0);
+- the real-SAB-only upgrade check (the `m.sab instanceof SharedArrayBuffer`
+  guard in `makeFrameChannel`);
 - the reserved `lw:fc:*` handshake that fails closed (decisions/0001, W-10);
 - worker lifecycle: the producer-death recovery in `RESEARCH.md` 4.1 needs
   code that knows a worker was terminated.
@@ -122,7 +125,7 @@ From `RESEARCH.md` section 3:
   producer per lane (M-D5c); a record carries a slot index; the producer alone
   allocates (CAS), consumers free (`Atomics.and`). TLSF stays on hold.
 - **Transfer fallback stays lossless and bounded**, negotiated like
-  `frameChannel` (`Worker.js:187-211`, `:327-328`) behind a fail-closed
+  `frameChannel` (its mode negotiation and real-SAB-only guard) behind a fail-closed
   `lw:mb:*` handshake (decisions/0001, W-10); FULL is kept by a credit window
   (same CAP, one ack per drain; M-D6).
 - **Wake-up:** main drains per frame, or on `Atomics.waitAsync` where
@@ -139,12 +142,24 @@ From `RESEARCH.md` section 3:
 - Hot words written by different threads sit **128 bytes apart**
   (`RESEARCH.md` 4.3).
 
+### Hosted workflows
+
+- `.github/workflows/ci.yml`: the DETERMINISTIC tier below, on every push to
+  `main`, on every pull request, and by hand. x64 Linux and arm64 macOS, Node
+  22 / 24 / 26; the shipped-API tests alone on Node 18.
+- `.github/workflows/nightly.yml`: the long lanes, each night and by hand, never a
+  required check. Firing rates of C1-r and C2-r (REPORTED), and 20 passes of
+  torture tier FT on macOS (arm64). `npm run orders` runs there by hand only,
+  until it has been timed once on each runner.
+- Neither gates a STATISTICAL claim. Which timing claims hosted CI gates, if any,
+  is to be decided before the release; until then they are REPORTED only.
+
 ### Gates (planned)
 
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
-(`test/Worker.test.js`), `npm run torture` (`node --expose-gc
-test/torture.mjs`) and `npm run import-audit` (last bullet below); the last two
-are not part of `npm test`. Full list of the mailbox gates in decisions/0002
+(`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`),
+`npm run torture` (`node --expose-gc test/torture.mjs`) and `npm run import-audit`
+(last bullet below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
 
 - Oracle: per-producer exactly-once, in-order `(producerId, counter)` on every
@@ -200,13 +215,16 @@ REPORTED tier:
 
 ### Order
 
+Release (maintainer, 2026-12-12): after M4, with the SPSC mailbox. MPMC (M5) ships
+in a later minor.
+
 1. **M0 (done 2026-10-18):** consumer confirmed (M-D4): lite-worker-pool
    `createWorkerSet`, both directions.
 2. **M1:** ADR `decisions/0002-mailbox.md` (M-01 to M-12).
 3. **M2:** the torture design (decisions/0002 M-12, expanded in
    decisions/0003) written **before** code. Mutant builds and firing rates
    are M3 / M5 work; M2 is the design.
-4. **M3** (needs the maintainer's explicit approval; E2 passed 2026-10-18):
+4. **M3** (in progress; E2 passed 2026-10-18):
    B0 parity vectors first, then SPSC lanes (Int32 / Float64), the bitmap
    slab, `mailbox()` roles in both directions, both wake-up paths, lifecycle
    retire, transfer fallback.
@@ -217,6 +235,8 @@ REPORTED tier:
    in its own session).
 
 ## Doc errata found during the research
+
+Line numbers of `Worker.js` and `Worker.d.ts` in this section are those of 1.4.0.
 
 - FIXED 2026-10-18 (CHANGELOG `[Unreleased]`; no docs-only release):
   `llms.txt:198` listed `WorkerHandle` as a runtime export. It is declared only

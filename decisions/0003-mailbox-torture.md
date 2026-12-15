@@ -417,9 +417,10 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   is the maintainer's machine only (Apple M4 Pro per `RESEARCH.md` 7.2); the
   actual host is recorded in each run set's provenance.
   2026-12-13: the package has hosted workflows, .github/workflows/ci.yml and
-  nightly.yml, manual runs only for now. The maintainer's machine stays the
-  only host that classifies a control: a firing rate from a shared hosted
-  runner is REPORTED for that runner.
+  nightly.yml, manual runs only at first; since 2026-12 ci.yml also runs on
+  push to main and on pull requests, and nightly.yml each night. The
+  maintainer's machine stays the only host that classifies a control: a
+  firing rate from a shared hosted runner is REPORTED for that runner.
 
 ## T-07 -- Rejected SAB and the pre-verdict rule
 
@@ -481,9 +482,10 @@ Status: B0 froze the copy to `test/torture/frozen/Worker-1.4.0.js`
   MODEL only; the planner's conditional SPLICE twins are dropped.
 - **Q4.** No CI; the reference host is the maintainer's machine only (T-06).
   2026-12-13: the package has hosted workflows, .github/workflows/ci.yml and
-  nightly.yml, manual runs only for now. The maintainer's machine stays the
-  only host that classifies a control: a firing rate from a shared hosted
-  runner is REPORTED for that runner.
+  nightly.yml, manual runs only at first; since 2026-12 ci.yml also runs on
+  push to main and on pull requests, and nightly.yml each night. The
+  maintainer's machine stays the only host that classifies a control: a
+  firing rate from a shared hosted runner is REPORTED for that runner.
 - **E2.** PASSED 2026-10-18: the maintainer read the license at the source
   (1024cores.net): Simplified (2-clause) BSD, (c) 2010-2011 Dmitry Vyukov,
   matching the mirror text in `RESEARCH.md`. Remaining M3 gate: the

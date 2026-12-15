@@ -41,7 +41,8 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
   - `onRaw(fn) -> off`, `offRaw(fn)` -- raw buffers coming back from the worker.
   - `post(type, data?, transfer?)` -- fire-and-forget typed message.
   - `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response.
-    Rejects on handler throw, missing handler, timeout, or terminate. Allocates.
+    Rejects on handler throw, missing handler, timeout, terminate, a payload or a reply
+    that cannot be cloned, a worker error, or a worker that failed to start. Allocates.
   - `on(type, fn) -> off`, `off(type, fn)` -- typed pushes from the worker.
   - `terminate(): this` -- stop the worker, reject pending calls; handle stays re-spawnable.
   - `destroy()` -- idempotent full teardown; handle becomes unusable afterwards.
@@ -52,7 +53,11 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
 Symmetric with the main side: `on(type, (data, reply?) => ...)`, `off`, `onRaw`,
 `offRaw`, `post`, `send`, `close()`. For a `call`, either invoke
 `reply(data, transfer?)` OR return a value / resolving promise (auto-replies when
-`reply` was not called). Throwing rejects the caller's promise.
+`reply` was not called). Throwing rejects the caller's promise. For a `post`, a handler
+that throws, or returns a native promise that rejects, sends one `"error"` message `{ message }`
+to main (`handle.on("error", fn)`); `onError` is not called. A rejection is also thrown
+again in the worker as an `unhandledrejection`, even if the handler had already caught
+that promise; a Node worker thread with default flags ends on it.
 
 ## Ownership: the ping-pong
 
@@ -87,10 +92,13 @@ frames drop (latest-wins) instead of queueing.
   shared mode the writer always has a slot so it returns true and an unread frame is
   superseded in place), `free`, `published` (shared), `dispose()`.
 - Consumer: `read() -> Float32Array | Uint8Array | null` (non-destructive, views cached
-  so it is allocation-free per rAF; in SHARED mode the view aliases live shared memory
-  -- consume it immediately), `readInto(dst) -> boolean` (seqlock-checked tear-free copy,
-  retries if a publish lands mid-copy), `hasNew`, `dropped`, `torn` (shared), `received`,
-  `lastFrame`, `dispose()`.
+  so it is allocation-free per rAF; see the live-view boundary below), `readInto(dst) ->
+  boolean` (copies the newest frame and re-checks the seqlock, up to 4 tries; `false` =
+  nothing published yet, or every try lost the race. After `false`, `dst` may hold part of
+  a lost try: to keep the last frame, read into a second buffer and swap on `true`. In
+  SHARED mode the copy is tear-free by ARM's rules (x86: its load order) and V8's code,
+  not by the JS spec), `hasNew`, `dropped`, `torn` (shared), `received`, `lastFrame`,
+  `dispose()`.
 - Consumer telemetry (v1.4.0): `received` and `lastFrame` mirror the producer's
   `published`/`free`. In TRANSFER mode `received` is arrival-driven -- one count per
   raw frame past the byteLength guard, so `received == frames delivered to onFrame ==
@@ -106,10 +114,14 @@ frames drop (latest-wins) instead of queueing.
   lengths (e.g. `{ bytes: 7 }`). In shared mode the Int32 header is aligned at offset 0
   and slot views stay byte-addressable, so an odd byte length is legal there too. Stride
   (`f32`) layouts are `capacity * stride * 4` bytes by construction and are always 4-aligned.
-- Live-view boundary (both modes): the view read() returns is valid for exactly
-  `count - 1` further produce() calls and is overwritten on the count-th (the pool
-  wraps back to that slot). Structural to a fixed pool -- do NOT hold it across a yield;
-  use readInto(dst) for data that must outlive the read.
+- Live-view boundary. TRANSFER: the view read() returns is yours until the next frame
+  arrives; then its buffer is sent back to the producer, and over a real worker the view
+  detaches (length 0). Messages arrive between tasks, so it is safe to the end of the
+  current task. SHARED: the slot held a complete frame when read() looked. The producer
+  refills that slot on the `count`-th produce() after the one that wrote it, at any time,
+  also while you read it, and nothing tells you; a higher `count` only makes that later.
+  In both modes do NOT hold the view across a yield; use readInto(dst) for data you keep
+  or compare.
 - Both expose `role`, `kind` ("f32"|"bytes"), `stride`, `capacity`, `byteLength`, `count`.
 - Wire protocol: direction carries meaning (no tag/envelope) -- a raw buffer at the
   consumer is a fresh frame; at the producer it is a recycle. So a frameChannel OWNS
@@ -178,9 +190,15 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   on it) uses transfer semantics and needs NO cross-origin isolation (no COOP/COEP).
   Raw payloads must be an ArrayBuffer or an ArrayBuffer view. A SharedArrayBuffer
   frameChannel mode shipped in v1.3.0 (opt-in, needs COOP/COEP); see "Shared mode".
-- No Blob URL leak: the object URL is revoked immediately after the Worker is
-  constructed (the script is already fetched by then), so short-lived workers do
-  not pile up object URLs. `destroy()` still frees the worker thread.
+- No Blob URL leak: the object URL is revoked as soon as the Worker constructor returns
+  or throws (the script is not promised to be fetched by then; the worker still starts in
+  Chromium 156, other engines not tested), so short-lived workers do not pile up object
+  URLs. `destroy()` still frees the worker thread.
+- A failed start is recognised only by a plain `error` event (the CSP blocks the worker, or
+  a "module" worker does not parse): later call()s then reject at once, until terminate() +
+  spawn(). A "classic" worker that does not parse sends an ErrorEvent in Chromium, so later
+  call()s wait for their timeout; the same after `ctx.close()`. Give the first call() a
+  timeout. Run in Chromium 156 only; Safari and Firefox not run.
 
 ## Do / don't
 

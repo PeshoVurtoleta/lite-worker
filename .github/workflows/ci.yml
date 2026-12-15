@@ -1,7 +1,7 @@
 # ci.yml -- lite-worker gate on hosted runners (2026-12-13; modeled on LiteFastBit32 ci.yml).
-# MANUAL RUNS ONLY for now: Actions tab -> ci -> Run workflow. `push:` and `pull_request:` are added once two
-# known random reds are fixed: LEDGER F6 (readInto() can return a torn frame on ARM; it may show as torture T3 on the
-# macOS legs) and LEDGER F7 (torture T6 on a loaded host).
+# Runs on every push to main, on every pull request, and by hand (Actions tab -> ci -> Run workflow).
+# Red means: this commit fails a DETERMINISTIC gate on that OS / node. One job = 1 of 9. A red is a finding: read it
+# before any re-run. Of three quick pushes to main the middle one may not run (GitHub keeps one waiting run per group).
 # DETERMINISTIC tier only: node --check, npm test, torture, import-audit. No timed gate.
 # Matrix: node 22 / 24 / 26 and the maintainer's 26.8.2, on ubuntu-latest (x64) and macos-latest (arm64). The two
 # CPUs are the point: x64 and ARM order memory differently, and the SharedArrayBuffer lanes depend on that order.
@@ -9,7 +9,7 @@
 # Named SKIP on node 18: everything but test/Worker.test.js. The mailbox and parity tests and torture import
 # @zakkster/lite-leak (engines >=20). Named SKIP on node 18 and 22: import-audit (import-audit.sh of @zakkster/lite-utils
 # 1.5.2 takes node 24 / 26 / 27 only).
-# Torture has no recorded run on Linux or on node 22 / 24 before this file: a red there is a finding, not noise.
+# First green run of all 9 jobs: 9ce3052, 2026-12-13 (run 49157102369). Also green: 723a789, 2026-12-14 (run 49230746533).
 # Not run here, on purpose: `npm run gate` (red: the 40 KiB size budget is not decided, LEDGER C3), `npm run check`'s
 # tsc half (typescript is not a devDependency), bench/ (timings), test/torture/mb-firing.mjs (nightly.yml).
 # fetch-depth 0 and the shallow check: no test reads git history today (parity uses the committed
@@ -23,6 +23,9 @@ name: ci
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]    # a branch with an open pull request is tested once, by pull_request
+  pull_request:
 
 permissions:
   contents: read
@@ -39,7 +42,7 @@ jobs:
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
-    # 20 (nominal): not yet timed on a hosted runner
+    # 20 (nominal): the slowest job took 134 s on 2026-12-14
     timeout-minutes: 20
     strategy:
       fail-fast: false

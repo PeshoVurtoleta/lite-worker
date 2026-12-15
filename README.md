@@ -116,7 +116,7 @@ Serializes `moduleFn` into a Blob URL. The worker is created lazily on `spawn()`
 - `send(buffer, transfer?)` -- raw transfer. Buffer auto-transferred when `transfer` is omitted. No-op before spawn / after terminate.
 - `onRaw(fn) -> off` / `offRaw(fn)` -- raw buffers from the worker.
 - `post(type, data?, transfer?)` -- fire-and-forget typed message.
-- `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response. Rejects on handler throw, missing handler, timeout, or terminate. Allocates -- don't use per frame.
+- `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response. Rejects on handler throw, missing handler, timeout, terminate, a payload or a reply that cannot be cloned, a worker error, or a worker that failed to start. Allocates -- don't use per frame.
 - `on(type, fn) -> off` / `off(type, fn)` -- typed pushes from the worker.
 - `terminate(): this` -- stop the worker, reject pending calls; handle stays re-spawnable.
 - `destroy()` -- idempotent full teardown; handle becomes unusable.
@@ -127,6 +127,8 @@ Serializes `moduleFn` into a Blob URL. The worker is created lazily on `spawn()`
 Symmetric: `on(type, (data, reply?) => ...)`, `off`, `onRaw`, `offRaw`, `post`, `send`, `close()`.
 
 For a `call`, either invoke `reply(data, transfer?)` or return a value / resolving promise (auto-replies when `reply` wasn't called). Throwing rejects the caller's promise.
+
+For a `post`, a handler that throws, or returns a native promise that rejects, sends one `"error"` message `{ message }` to the main thread: listen with `on("error", fn)`; `onError` is not called. A rejection is also thrown again inside the worker as an `unhandledrejection`, even if the handler had already caught that promise, and a Node worker thread with default flags ends on it.
 
 ## frameChannel -- bounded, latest-wins frame passing (v1.1.0)
 
@@ -184,8 +186,8 @@ ch.mode;    // "shared" when it negotiated the SAB, "transfer" otherwise
 
 - **It negotiates itself.** The producer allocates the SAB and hands it over once through a reserved typed message; the consumer starts on the transferable ring and upgrades in place when it arrives. Construction order doesn't matter (a late consumer announces itself and the producer re-sends), and if anything is missing -- no `SharedArrayBuffer`, no isolation, or a transport without the typed plane -- both sides just stay on the ring. **The ring is the default; the SAB is the earned upgrade.**
 - **The deployment tax is real.** `SharedArrayBuffer` requires cross-origin isolation, which means serving `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, and it will break cross-origin embeds that don't send CORP/CORS headers. That's a deliberate opt-in, not something to switch on casually. Pass `mode: "shared"` to make it a hard requirement (it throws instead of degrading) or `mode: "transfer"` to opt out entirely.
-- **Reading.** `read()` returns a view onto live shared memory -- perfect for a renderer that immediately uploads it (`bufferSubData` straight from the view: sim in the worker, one copy total). If the data has to outlive the read, use `readInto(dst)`, which copies under the seqlock and retries if a publish lands mid-copy. `torn` counts those retries.
-- **Live-view boundary.** The view `read()` returns (in either mode) is valid for exactly `count - 1` further `produce()` calls and is overwritten on the `count`-th, when the pool wraps back to the slot it points at. That is structural to a fixed pool -- do not hold the view across a yield. Use `readInto(dst)` for data that must survive past the next frame.
+- **Reading.** `read()` returns a view onto live shared memory -- for a renderer that immediately uploads it (`bufferSubData` straight from the view: sim in the worker, one copy total) and can accept a frame the producer is already refilling. To keep or compare a frame, use `readInto(dst)`: it copies, re-checks the seqlock, and makes up to 4 tries. `torn` counts those a publish landed in, plus `read()` calls that met a publish in progress. `false` means nothing is published yet or every try lost. After `false`, `dst` may hold part of a lost try: to keep the last frame, read into a second buffer and swap on `true`. The copy is tear-free by ARM's rules (x86: its load order) and V8's code, not by the JS spec, where a copy that races with a write has no guarantee.
+- **Live-view boundary.** In **transfer** mode the view `read()` returns is yours until the next frame arrives; then its buffer goes back to the producer, and over a real worker the view detaches (length 0). In **shared** mode the slot held a complete frame when `read()` looked; the producer refills it on the `count`-th `produce()` after the one that wrote it, which can be while you read, and nothing tells you. A higher `count` makes that later, not impossible. Either way, do not hold the view across a yield. Use `readInto(dst)` for data you keep.
 - **Backpressure is unchanged.** Latest-wins either way. In shared mode the writer always has a slot, so `produce()` returns `true` and an unread frame is superseded in place; `dropped` still counts frames the consumer never saw.
 - `frameChannel` uses reserved `lw:fc:sab`/`lw:fc:hello` typed message types for the SAB handshake -- don't send those yourself.
 
@@ -197,7 +199,7 @@ ch.mode;    // "shared" when it negotiated the SAB, "transfer" otherwise
     shared vs transferable: typically ~1.3-2.1x throughput, zero postMessage traffic
 ```
 
-Retention is the claim the gate enforces: both modes stay well under its 8 B/frame bar every run (ring at ~0, shared at ~0.2-0.3). Absolute frames/s are machine- and load-dependent and move around between runs -- treat shared as *meaningfully faster* than the ring (repeat runs here span ~1.3x to ~2.1x), not a fixed multiplier, and re-run the gate for your own hardware. `torn=0` here is the synchronous gate producer; the real hostile-writer proof of tear-freedom lives in torture T3.
+Retention is the claim the gate enforces: both modes stay well under its 8 B/frame bar every run (ring at ~0, shared at ~0.2-0.3). Absolute frames/s are machine- and load-dependent and move around between runs -- treat shared as *meaningfully faster* than the ring (repeat runs here span ~1.3x to ~2.1x), not a fixed multiplier, and re-run the gate for your own hardware. `torn=0` here is the synchronous gate producer. The run against a real second thread is torture tier FT (`test/torture/frame-tear.mjs`): its no-re-check control must tear on every CPU, and its control without the ARM fix must tear on arm64.
 
 Note what the retention numbers *don't* say. Both modes sit at the heap-sampling noise floor, because the ring's per-hop view header is **transient garbage, not retention** -- a surviving-allocation gate can't see it, and neither mode retains anything per frame. The honest wins for shared mode are throughput and the disappearance of message traffic, not a lower retained-bytes number. If you were expecting "SAB finally makes it zero-alloc": the ring was already there on retention.
 
@@ -232,7 +234,8 @@ When the worker both produces *and* draws (as here), the frames never cross back
 - **Self-contained body.** The function is `.toString()`-serialized; it cannot capture variables from the surrounding module. Pass everything in via `post`/`send`, or inline it in the body. This matters especially under a **minifier** (Terser, esbuild, etc.): a bundler doesn't know the function will be stringified, so any outer variable it closes over gets renamed in the module but *not* inside the serialized string -- the worker then throws `ReferenceError` at runtime. Keep the body free of closures and outer references. (`lite-worker`'s own serialized helpers reference only their arguments and true globals, so minifying the library itself is safe.)
 - **CSP.** Blob workers need `worker-src blob:` (or `child-src blob:` on older policies) in your Content-Security-Policy.
 - **Transferables by default, SharedArrayBuffer by opt-in.** The raw transport is built on transfer semantics and needs **no** cross-origin isolation; raw payloads must be `ArrayBuffer`s or ArrayBuffer views. `frameChannel` can additionally negotiate a `SharedArrayBuffer` where the page is cross-origin isolated -- see [Shared mode](#shared-mode----the-sharedarraybuffer-fast-path-v130). It degrades to the ring silently, so nothing breaks when isolation is absent.
-- **No Blob URL leak.** The object URL is revoked the instant the `Worker` is constructed -- the browser has already fetched the script by then. Spinning up many short-lived workers without ever calling `destroy()` leaves no object URLs piling up for the document's lifetime. `destroy()` is still the right call to free the worker *thread*; it just isn't what frees the URL.
+- **No Blob URL leak.** The object URL is revoked as soon as the `Worker` constructor returns or throws. The script is not promised to be fetched by then; the worker still starts in Chromium 156, other engines not tested. Spinning up many short-lived workers without ever calling `destroy()` leaves no object URLs piling up for the document's lifetime. `destroy()` is still the right call to free the worker *thread*; it just isn't what frees the URL.
+- **A failed start is not always recognised.** When the browser reports it as a plain `error` event (the CSP blocks the worker, or a `"module"` worker does not parse), later `call()`s reject at once, until you `terminate()` and `spawn()` again. A `"classic"` worker (the default) that does not parse sends an `ErrorEvent` in Chromium, as a live worker also can, so later `call()`s wait for their timeout. The same goes for `call()`s after the worker closed itself with `ctx.close()`. Give the first `call()` a `timeout`. Run in Chromium 156 only; Safari and Firefox not run.
 - **One extra core, not N.** A single worker is about keeping the main thread clean. For fan-out across cores, that's `lite-worker-pool` (v2.0.0).
 
 ## Roadmap
@@ -240,24 +243,35 @@ When the worker both produces *and* draws (as here), the frames never cross back
 - **v1.0.0** -- inline worker core: `defineWorker`, typed request/response with transferables, `spawn()` / `terminate()` / idempotent `destroy()`.
 - **v1.1.0** -- `frameChannel`: bounded, latest-wins frame passing over a fixed transfer pool, with lite-gl `LAYOUT`-compatible strides.
 - **v1.2.0** -- `adoptCanvas`: `transferControlToOffscreen()` plus resize forwarding (ResizeObserver) and visibility forwarding (auto-pause), with a worker-side `ctx.onCanvas` render loop.
-- **v1.3.0** (this release) -- shared mode: a `SharedArrayBuffer` double-buffer with an `Atomics` seqlock (the sim writes one slot while the consumer reads another, flipping on the frame boundary) -- zero `postMessage` traffic in steady state. Feature-detected behind cross-origin isolation (COOP/COEP) and negotiated automatically; falls back transparently to the transferable ring, which stays the default.
+- **v1.3.0** -- shared mode: a `SharedArrayBuffer` double-buffer with an `Atomics` seqlock (the sim writes one slot while the consumer reads another, flipping on the frame boundary) -- zero `postMessage` traffic in steady state. Feature-detected behind cross-origin isolation (COOP/COEP) and negotiated automatically; falls back transparently to the transferable ring, which stays the default.
+- **v1.4.0** (current release) -- consumer telemetry: `received` and `lastFrame`.
 - **v2.0.0** -- `lite-worker-pool` (separate package): an N-worker pool with a `map(items, workerFn)` surface and per-worker transferable scratch buffers, for embarrassingly parallel batch work. Depends on core; core never depends on it.
 
 See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt`](./llms.txt) for a machine-readable API digest.
 
 ## Testing
 
-**80 deterministic `node:test` cases, all pass**, over a loopback Blob/URL/Worker mock that exercises both the main-side handle and the serialized worker-side runtime.
+**440 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test          # 80 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
-npm run check     # node --check Worker.js + tsc --noEmit --strict Worker.d.ts
-npm run torture   # 11-tier torture suite (T0-T9 + MP), leak + zero-retention gates
-npm run gate      # release gates: retention (both modes), orphan check, bundle guard
-npm run soak      # fast-producer/slow-consumer soak proving bounded memory
+npm test              # 440 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
+npm run check         # node --check Worker.js + tsc --noEmit --strict Worker.d.ts
+npm run torture       # 22-tier torture suite, leak + zero-retention gates
+npm run orders        # the MO torture tier, then its long rows (minutes)
+npm run import-audit  # importing Worker.js has no side effects (Node 24 / 26 / 27)
+npm run gate          # release gates: retention (both modes), orphan check, bundle guard
+npm run soak          # fast-producer/slow-consumer soak proving bounded memory
+npm run suite-run     # V8 before / after diffs of the mailbox lane; reported, never a gate
 ```
 
-`npm run torture` runs `@zakkster/lite-leak` (retention) and `@zakkster/lite-gc-profiler` (zero-alloc budget) across eleven tiers: channel laws, degenerate layouts, lifecycle abuse, a real `worker_threads` seqlock under a hostile writer (T3), differential fuzz against an oracle (T5), the zero-retention gate (T6), a 4096-cycle soak (T7), lite-gl LAYOUT conformance (T8), controls (T9) that must fail, and MP (behavioural parity against the frozen 1.4.0 build). No gate output is a FAIL. The gate numbers quoted above are regenerable on demand: `npm run gate`.
+`npm run torture` runs `@zakkster/lite-leak` (retention) and `@zakkster/lite-gc-profiler` (zero-alloc budget) across twenty-two tiers:
+
+- **T0 to T9**: channel laws, degenerate layouts, lifecycle abuse, a real `worker_threads` seqlock under a hostile writer (T3), backpressure (T4), differential fuzz against an oracle (T5), the zero-retention gate (T6), a 4096-cycle soak (T7), lite-gl LAYOUT conformance (T8) and controls that must fail (T9).
+- **MP**: behavioural parity against the frozen 1.4.0 build.
+- **FT**: `readInto()` against a real producer thread, with two builds that must tear (one of them only on arm64).
+- **M1 to M5, M7, M8, M9, MC, MO**: the in-progress `mailbox()` lane, which is not released and not documented here yet. MO steps two threads through every order of their atomic calls and posts, up to a bound on forced switches.
+
+No gate output is a FAIL. The gate numbers quoted above are regenerable on demand: `npm run gate`.
 
 ## What this is not
 

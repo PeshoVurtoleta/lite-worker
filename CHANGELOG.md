@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`frameChannel` shared mode: `readInto()` could return a torn frame on ARM**
+  (since 1.3.0). The last `SEQ` load of the seqlock could run before the plain
+  loads of the copy, so a refill of the slot during the copy went unseen and
+  `readInto()` returned `true` with a frame that mixed two publishes.
+  `readInto()` now does one `Atomics.store` between the copy and that load, to a
+  word only this consumer uses (a 256-byte `SharedArrayBuffer` made once per
+  attach, nothing per read). With 16 floats, `count: 2` and a producer that never
+  pauses, two copies of the old build returned 13,033 torn frames in 36.2M good
+  reads and 1,945 in 41.2M; two builds with the store returned 0 in 16.3M and 0
+  in 12.9M. The copy still races with the producer's fill, so this holds by ARM's
+  rules and V8's code, not by the JS spec. x86 should not be affected, by its
+  load order: on hosted x64 runners the old text gave 0 torn frames in 2,000,000
+  good reads in each of 4 runs.
+  - Cost, time per call against the old build (median of 9 paired rounds):
+
+    | floats | producer never pauses | short pause | idle |
+    |---|---|---|---|
+    | 16 | x1.53 | x1.31 | x1.19 |
+    | 64 | x1.17 | x1.24 | x1.21 |
+    | 512 | x1.16 | x1.14 | x1.11 |
+    | 4,096 | x1.04 | x1.04 | x1.03 |
+
+  - `false` gets more common with short frames and a producer that never pauses:
+    13.8% -> 29.2% of calls at 16 floats, 5.0% -> 30.5% at 64, 0.2% -> 0.3% at 512
+    (medians). Good reads per second there fall to x0.52 and x0.66 at 16 and 64.
+  - All of these numbers but the hosted x64 ones: Apple M4 Pro, arm64, Node 26.8.2, 2026-12-13, load 2.8
+    to 4.3, a PRELIMINARY host (not quiet).
+  - If that word cannot be allocated, the error is thrown in the consumer's
+    message handler and `mode` stays "transfer".
+- `call()` with a payload that cannot be cloned no longer leaves its pending
+  entry, its timer and the payload behind. `post()`, `send()` and the worker's
+  post, send, reply and error reply drop their payload too when the post throws.
+- A reply that cannot be cloned now rejects the `call()`; `reply()` no longer
+  throws into the handler. Still open: a rejection whose `name` or `message`
+  cannot be cloned hangs its `call()` until the timeout, or for good without one.
+- An `on()` handler in the worker that was reached by `post()` and returns a
+  native promise that rejects now sends one `"error"` message `{ message }` to main, as
+  one that throws already did; `onError` is not called. The rejection is also
+  thrown again in the worker as an `unhandledrejection`, even if the handler had
+  already caught that promise. A Node worker thread with default flags ends on it.
+- After a failed start that the browser reports as a plain `error` event, later
+  `call()`s reject at once instead of waiting for their timeout, until
+  `terminate()` and `spawn()`. A message from the worker also ends that state.
+- `spawn()` revokes the Blob URL also when `new Worker()` throws.
+- A `call()` made in `onError` after `terminate()` + `spawn()` is no longer
+  rejected with the old worker's error. An `onError` or `"error"` listener that
+  throws no longer leaves the old calls pending; its own error still comes out.
+- A `frameChannel` consumer that is offered a `SharedArrayBuffer` that is too
+  short stays on the transferable ring (it throws a `RangeError`, as before). The
+  consumer's `dispose()` releases its buffers even if an `off()` throws.
+
 ### Tests
 
 - **B0x: MP parity trace widened.** The MP tier (behavioural parity vs the
@@ -15,12 +68,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is frozen and covers export keys, handle methods AND ctx keys.
 - `test/parity.test.js` runs MP under `npm test`, with the `dropped++`
   control plus 4 spliced must-fail controls.
-- `test/mailbox.test.js`: 40 unit tests for the in-progress `mailbox()`
-  SPSC lane (shared path): FIFO / wrap / full, fail-closed attach, the id
-  registry, construction rollback (incl. on() must return a function),
-  own-key options, drain TAIL bound, a throwing transport off() (called
-  once, after teardown; the constructor keeps the original error), and
-  a ctx.mailbox round-trip with a real worker.
+- `test/mailbox.test.js`: unit tests for the in-progress `mailbox()` SPSC
+  lane, on the shared path and on the transfer fallback: FIFO / wrap / full,
+  fail-closed attach, the id registry, construction rollback, own-key options,
+  the drain TAIL bound, a throwing transport off(), retirement, a replaced
+  producer, a consumer that ends, and a ctx.mailbox round-trip with a real
+  worker. The lane is not released.
+- `test/Worker.test.js`: 3 tests for the `readInto()` fix and 33 for the handle
+  and runtime fixes above, some on real threads or in a child process. 22 of
+  the 33 fail on the engine before those fixes. `npm test` runs 440 tests.
+- `npm run torture` has 22 tiers. New: FT (`readInto()` against a real producer
+  thread; a build with no re-check must tear on every CPU, the old text must
+  tear on arm64) and ten tiers for the mailbox (M1 to M5, M7 to M9, MC, MO).
+  MO is a thread-order checker; `npm run orders` adds its long rows.
+- T6, and the real-thread copy of its gate in T3, judge one reading of 100,000
+  ops (was 10,000); T9 has a control that keeps one Set entry per op.
+- `@zakkster/lite-gc-profiler` is pinned to 1.16.0, which gives no number when the
+  heap ended a window below its start. Torture then reads again, up to 3
+  readings, and fails if none gives a number.
+- Hosted CI (`.github/workflows/`): `ci.yml` runs `npm test` and torture on x64
+  Linux and arm64 macOS, Node 22 / 24 / 26, import-audit there on Node 24 and 26
+  only, and the shipped-API tests on Node 18 (x64 Linux), for every push to main
+  and every pull request.
+  `nightly.yml` runs the long lanes; it is never a required check.
 - Repo-only tooling on the exact-pinned devDependency
   `@zakkster/lite-utils` 1.5.2: `npm run import-audit` (importing `Worker.js`
   must have no side effects; must-fail control on every run) and
@@ -33,6 +103,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a runtime export of `Worker.js`; it is declared only in
   `Worker.d.ts` and is not exported at runtime. The runtime exports are `VERSION`, `defineWorker`,
   `frameChannel` and the default export. No code change.
+- **`read()`: what the live view promises.** The docs promised it for `count - 1`
+  more `produce()` calls in both modes. Over a real worker a transfer view
+  detaches when the next frame arrives, and a shared view has no protection the
+  consumer can check. `README.md`, `llms.txt` and `Worker.d.ts` now say so. No
+  code change in `read()`.
+- **`readInto()`**: after `false`, `dst` may hold part of a lost try. To keep the
+  last frame, read into a second buffer and swap on `true`.
+- **Blob URL**: "already fetched" removed. The URL is revoked when the
+  constructor returns or throws; the worker still starts in Chromium 156, other
+  engines not tested.
+- **Failed start**: the docs say which failures `call()` cannot recognise and tell
+  you to give the first `call()` a `timeout`.
 
 ## [1.4.0] - 2026-08-09
 

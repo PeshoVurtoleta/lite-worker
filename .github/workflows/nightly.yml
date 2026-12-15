@@ -1,21 +1,36 @@
 # nightly.yml -- the long lite-worker lanes on hosted runners (2026-12-13).
-# MANUAL RUNS ONLY for now: Actions tab -> nightly -> Run workflow. A `schedule:` is added together with ci.yml's push
-# trigger (see there). Never a required check for a push.
-# Today: the firing rates of the must-fail controls C1-r and C2-r (decisions/0003 T-06 / G4), N = 100 each, on x64 and
+# Runs each night at 03:23 UTC on main, and by hand (Actions tab -> nightly -> Run workflow). Never a required check for
+# a push. GitHub turns a schedule off in a public repository after 60 days without activity.
+# Three jobs: firing, frame-tear, orders.
+#
+# firing: the firing rates of the must-fail controls C1-r and C2-r (decisions/0003 T-06 / G4), N = 100 each, on x64 and
 # arm64. Tier REPORTED: a rate speaks of that runner only, and a shared runner is not a quiet host, so a "DETERMINISTIC"
 # verdict printed here does not classify a control under T-06.
-# A job is red when the script failed (exit 1: self-check, source drift, a runner error, a leftover temp dir), when a
+# A firing job is red when the script failed (exit 1: self-check, source drift, a runner error, a leftover temp dir), when a
 # run was INVALID (exit 2; the log has one line per INVALID run with its reason), or when the CORRECT build fired or no
 # verdict was printed (exit 3, set below: this commit's mailbox() lost, doubled or tore a record, or the detector is
 # wrong). It is never red because a control fired too seldom, or because a C1-r mutant run "retired" (2026-12-14: the
 # engine ended the lane before a record was lost; on the correct build that is INVALID). Read the rate and the retired
 # count in the job summary.
-# To come: the long scenarios of the thread-order checker, and readInto() on both CPUs.
+#
+# frame-tear: torture tier FT (readInto() against a real producer thread), 20 passes, macOS only: x64 cannot show the ARM
+# fault, and ci.yml runs FT once on both CPUs. Red: read the line. "live: torn frame" is an engine fault. "live: not enough
+# reads" or "only N different frames" is a slow runner or a producer that stopped: no verdict on tearing; find out which
+# before any re-run. "oldText: 0 torn frames" or "noCheck: 0 torn frames" is a control that did not fire: the pass proves
+# nothing, the engine is not accused. "A4" is a fence still held after dispose().
+#
+# orders: the long rows of the thread-order checker (tier MO), BY HAND ONLY: it has never been timed on a hosted runner.
+# After one green run on each runner, set its timeout-minutes from those times and remove its `if:`. Red (exit 1): an
+# order of atomics and posts in which the mailbox loses, doubles or blocks a record, or a control that no longer behaves
+# as listed; the same commit gives the same orders on every host. A job time-out is no verdict;
+# "was silent for 120 s" is a loop without an atomic call or a dead thread: read the log.
 
 name: nightly
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * *'    # not on the hour, when GitHub's queue is longest
 
 permissions:
   contents: read
@@ -35,7 +50,7 @@ jobs:
   firing:
     name: firing ${{ matrix.control }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # 30 (nominal): not yet timed on a hosted runner
+    # 30 (nominal): the slowest job took 62 s on 2026-12-14
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -75,3 +90,53 @@ jobs:
           name: firing-${{ matrix.control }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/firing/
           if-no-files-found: error
+
+  frame-tear:
+    name: frame-tear (macos-latest)
+    runs-on: macos-latest
+    # 30 (nominal): at most about 65 s a pass by the script's own caps, 20 passes
+    timeout-minutes: 30
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.PIN_NODE }}
+      - name: install
+        run: npm install --no-audit --no-fund
+      - name: readInto() against a real producer, 20 passes
+        run: |
+          bad=0
+          for i in $(seq 20); do
+            echo "pass $i"
+            node --expose-gc test/torture/frame-tear.mjs || bad=$((bad + 1))
+          done
+          echo "$bad of 20 passes failed" >> "$GITHUB_STEP_SUMMARY"
+          test "$bad" = 0
+
+  orders:
+    name: orders (${{ matrix.os }})
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ matrix.os }}
+    # 120 (nominal): about 4.5 min on an M4 Pro, not yet timed on a hosted runner
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.PIN_NODE }}
+      - name: install
+        run: npm install --no-audit --no-fund
+      - name: thread orders, the long rows
+        run: npm run orders

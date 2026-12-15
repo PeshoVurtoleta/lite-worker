@@ -41,6 +41,11 @@ export interface WorkerContext {
    * second argument is a reply function; for `post` messages it is `undefined`.
    * Returning a non-`undefined` value (or a resolving promise) from a `call`
    * handler auto-replies when `reply` was not called explicitly.
+   *
+   * A `post` handler that throws, or returns a native promise that rejects, sends one
+   * `"error"` message `{ message }` to the main thread; `onError` is not called.
+   * A rejection is also thrown again in the worker as an `unhandledrejection`,
+   * even if the handler had already caught that promise.
    */
   on<D = unknown, R = unknown>(
     type: string,
@@ -123,9 +128,11 @@ export declare class WorkerHandle {
   post(type: string, data?: unknown, transfer?: Transferable[]): void;
   /**
    * Typed request/response. Resolves with the worker's reply, or rejects if the
-   * worker handler throws, there is no handler, the call times out, or the
-   * worker is terminated. Allocates per call -- use {@link WorkerHandle.send}
-   * for per-frame traffic.
+   * payload or the reply cannot be cloned, the worker handler throws, there is
+   * no handler, the call times out, the worker errors, the worker failed to
+   * start, or the worker is terminated. Not every failed start is recognised:
+   * give the first call a `timeout`. Allocates per call -- use
+   * {@link WorkerHandle.send} for per-frame traffic.
    */
   call<R = unknown>(type: string, data?: unknown, opts?: CallOptions): Promise<R>;
   /** Subscribe to a typed message pushed from the worker. Returns unsubscribe fn. */
@@ -251,29 +258,32 @@ export interface ConsumerFrameChannel extends FrameChannelBase {
    * The freshest frame's view, or `null` before the first frame arrives.
    * Non-destructive and allocation-free -- views are cached (one per slot in
    * shared mode, one per buffer in transferable mode) -- so it is safe to call
-   * every animation frame. In shared mode the returned view aliases live shared
-   * memory: consume it immediately, or use {@link ConsumerFrameChannel.readInto}
-   * for a snapshot that cannot change underneath you.
+   * every animation frame.
    *
-   * Live-view boundary (both modes): the returned view stays valid for exactly
-   * `count - 1` further `produce()` calls and is overwritten on the `count`-th,
-   * when the pool wraps back to the slot it points at. This is structural to a
-   * fixed pool -- do not hold the view across a yield; use
-   * {@link ConsumerFrameChannel.readInto} for data that must outlive the read.
+   * Live-view boundary. Transferable mode: the view is yours until the next
+   * frame arrives; then its buffer is sent back and, over a real worker, the
+   * view detaches (length 0). Shared mode: the slot held a complete frame when
+   * `read()` looked; the producer refills it on the `count`-th `produce()` after
+   * the one that wrote it, possibly while you read, and nothing tells you. Do
+   * not hold the view across a yield; use {@link ConsumerFrameChannel.readInto}
+   * for data you keep or compare.
    */
   read(): Float32Array | Uint8Array | null;
   /**
-   * Copy the freshest frame into `dst`, re-checking the seqlock so a publish
-   * that lands mid-copy is retried. Returns `false` if nothing has been
-   * published yet or the retries were exhausted. Use when the data outlives the
-   * read; {@link ConsumerFrameChannel.read} is the fast path.
+   * Copy the freshest frame into `dst`, then re-check the seqlock; a publish
+   * that lands mid-copy costs a try, up to 4. Returns `false` if nothing has
+   * been published yet or every try lost. After `false`, `dst` may hold part of
+   * a lost try: to keep the last frame, read into a second buffer and swap on
+   * `true`. In shared mode the copy is tear-free by ARM's rules (x86: its load
+   * order) and V8's code, not by the JS spec.
+   * {@link ConsumerFrameChannel.read} is the fast path.
    */
   readInto(dst: Float32Array | Uint8Array): boolean;
   /** True when a frame has arrived that has not yet been read. */
   readonly hasNew: boolean;
   /** Count of frames superseded before they were read (dropped, latest-wins). */
   readonly dropped: number;
-  /** Shared mode only: reads that raced an in-flight publish and retried. */
+  /** Shared mode only: `readInto()` tries a publish landed in, plus `read()` calls that met one in progress. */
   readonly torn: number;
   /** transfer: frames arrived on the ring; shared: frames seen at last read (read-driven, not publish-driven). 0 before any activity. */
   readonly received: number;
