@@ -32,6 +32,8 @@ B14, C19, the closing of F18, the 2026-12-15 update of A5 and the end of C18 com
 and 3c2fd5b (the F18 fix). The hybrid push() of A5 (c) was declined; no code came of it.
 F19 and the 2026-12-15 updates of C3 and F3 (F-04) come from wave 6c lane V (typings and texts after the prerelease
 audit, `.handoff/audit-w6b/`).
+B15 to B22, C20, D22, E13, F20, the closing of B11's "Left over" and the citation in law 7 come from wave 6c: lane U's
+d698aea (replies, send(), thrown values) and 67d4065 (mailbox), folded in by lane W.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -47,7 +49,8 @@ MP, 2026-10-19), f6b35ba (MP under npm test, 2026-10-19), 51c3260 (B1 mailbox la
 (lite-utils tooling, 2026-12-12), ba40d8d (B3-L cached HEAD, 2026-12-13).
 
 Path short forms: AV = `.handoff/audit-verify-2026-12-12`, DP = `.handoff/lanes-w1/D/probe`,
-RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
+RA = `.handoff/lanes-w1/A`, W = `.handoff/lanes-w6c/W`, `cases/` in B15 to B22 = `.handoff/audit-w6b/verify/cases/`,
+plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 
 ## How to read this file
 
@@ -59,9 +62,9 @@ RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section
 - Numbers are copied from the source with date, host and run count. Where the source gives none,
   the entry says "no provenance in the source". "By reading" means nothing was run.
 - Unless an entry says otherwise the host is one Apple M4 Pro with Node v26.8.2. No mailbox number
-  here covers a browser, except the runs in A14 (Safari 27.2, Chrome 158, Firefox 153.0) and E2 (Chromium
-  156). A number from Node 22 / 24 or another CPU appears only where its entry names that host (e.g. the
-  "Hosted, 2026-12-14" paragraphs of B7, D11 and D12). Timings are REPORTED: they gate nothing.
+  here covers a browser, except the runs in A14 (Safari 27.2, Chrome 158, Firefox 153.0), B19
+  (Chromium 151) and E2 (Chromium 156). A number from Node 22 / 24 or another CPU appears only where
+  its entry names that host (e.g. the "Hosted, 2026-12-14" paragraphs of B7, D11 and D12). Timings are REPORTED: they gate nothing.
   Correctness only: the three test files passed at ba40d8d on Linux arm64 with Node v22.23.5 and
   v24.23.0 (140 of 140 on each, two runs each, 2026-12-13).
 
@@ -88,7 +91,7 @@ RA = `.handoff/lanes-w1/A`, plan.md = `.handoff/b3/plan.md` (its CURRENT section
 6. **Bytes are not time, and a ratio without an A/A copy and a slow control is not a result.**
    *(A5, A10, D2, D4)*
 7. **Check the proposed fix as hard as the finding.** Several confirmed findings came with a fix
-   that was wrong. *(A3, A7, A8, A9, D6)*
+   that was wrong. *(A3, A7, A8, A9, D6, D22)*
 8. **Finish your own teardown before you call foreign code, and clear the field first.**
    *(B2, B4)*
 
@@ -587,8 +590,8 @@ rejects with DataCloneError and the thread lives. Before: three timed out, the r
 **Verdict.** FIXED in 41ea17a: reply() sends an error reply and no longer throws into the handler. A post() handler
 that rejects sends one "error" message to main, and the rejection is thrown again: an unhandledrejection in
 the worker, also for a promise the handler had already caught. That ends a Node worker thread with default
-flags. Ruled: keep it, and document it. Left over: a rejection whose name or message cannot be cloned
-still hangs its call.
+flags. Ruled: keep it, and document it. Left over then: a rejection whose name or message cannot be cloned
+hung its call. Closed by B18 (d698aea).
 **Source.** tests A9, A9b, A9c; `.handoff/lanes-w3e/F/rvw1/logs/real.log`, `attack1.log`;
 `.handoff/lanes-w3e/F/RULINGS-F.md`.
 **Reopen only if:** another reply path leaves its call waiting.
@@ -639,6 +642,90 @@ of 24 tiers, one run each, host PRELIMINARY.
 other way to close it.
 **Source.** `.handoff/lanes-w6/R/rv/r1-logs/`; `.handoff/lanes-w6/R/gate-R1/`; F18 for the first run.
 **Reopen only if:** a failure inside that handler loses the pass.
+
+### B15. A call() whose handlers give no value never settled (V01)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. The runtime replied only to a value that is not undefined.
+An async handler with no value, or a sync one, left its call() pending until the timeout, for good without one.
+**Verdict.** FIXED in d698aea (Q-A1, Q-M1). The call() resolves with undefined when every handler it started has finished,
+none has replied and none declares `reply` (fn.length >= 2). A value, a reply() or an error still wins at once.
+**What it costs.** A handler that replies later but hides the parameter worked before, and now its call() gets undefined
+first: `(...args)`, `arguments[1]`, a default value on either parameter. Run on 1.4.0 and on 07098432, 2026-12-16, Node
+v26.8.2, one run each (`W/probe/run-1.4.0.out`, `run.out`). CHANGELOG names it under "Changed". A handler that
+declares `reply` and never calls it still leaves the call() pending.
+**Source.** Tests U1-a to U1-i; `cases/V01-call-async-void.mjs`.
+**Reopen only if:** a way to see that a handler took `reply`, other than fn.length, keeps U1-a to U1-i.
+
+### B16. A reply moved the worker's own buffer away (V03)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. The buffer of a returned view went into the transfer list, so
+the worker's array of 64 had length 0 after one call(), also when only `subarray(0, 2)` was returned. The next call() for
+it hung (1.4.0) or was rejected.
+**Verdict.** FIXED in d698aea (Q-A2): with no list the reply is copied. A visible change; `reply(view, [view.buffer])`
+keeps the move. send() and ctx.send() still transfer by themselves.
+**Source.** Tests U1-j (the second one holds the move); `cases/V03-returned-state.mjs`; `W/probe/run.out`, `run-1.4.0.out`.
+**Reopen only if:** a reply with no list leaves the worker's array shorter.
+
+### B17. A view over a SharedArrayBuffer could not be sent or replied (V16)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. `view.buffer` went into the transfer list unasked: send()
+threw DataCloneError, a reply hung its call() (1.4.0) or rejected it.
+**Verdict.** FIXED in d698aea: such a view is posted with an empty list and both sides see one memory. The test is
+`instanceof ArrayBuffer` first, then Symbol.toStringTag. `instanceof` alone would stop transferring the buffers of another
+realm (an iframe, vm), which works today: mutant xferInst, killed by U1-l.
+**Source.** Tests U1-k, U1-l; `cases/V16-sab-view.mjs`; `W/probe/run.out`, `run-1.4.0.out`; `W/mut/run.out`.
+**Reopen only if:** send() allocates (test A12), or a buffer of another realm is copied.
+
+### B18. A thrown value with no text ended other calls (V36)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. `throw Object.create(null)` made String() throw inside
+the error reply. From a sync handler the worker had an uncaught error, and every call() in flight was rejected with it; from an async
+one its own call() hung.
+**Verdict.** FIXED in d698aea: String() and the reads of name, message and stack are each guarded, and a value with no text gets a
+fixed one. The three cross as strings, so one that cannot be cloned no longer hangs the call (B11's "Left over").
+Ordinary errors keep their text (U1-o).
+**Source.** Tests U1-m, U1-n, U1-o and the case added to A6; `cases/V36-null-proto-throw.mjs`; `W/probe/run.out`.
+**Reopen only if:** a thrown value reaches any call() but its own.
+
+### B19. Records vanished when the fallback ring could not be allocated (V50)
+
+**Found.** 2026-12-15, prerelease audit; the mailbox was not released. A fixed lane's consumer allocates its ring at the first
+fallback record, in the message listener. When that threw, the record was lost, the later ones were delivered behind the gap,
+and neither end was told. Chromium 151.0.7922.34 with its ArrayBuffer memory used up, 3 runs: 6 records accepted, records
+4, 5 and 6 delivered, records 1, 2 and 3 gone.
+**Verdict.** FIXED in 67d4065 (law 1): the consumer fails closed, the same error goes on to the transport, the producer gets the
+bye and push() returns RETIRED. What was accepted and not delivered is lost: with the failure forced, 20 accepted, 0
+delivered, `pending` null on both ends (`W/probe/run.out`).
+**Source.** Tests U4-a to U4-d; `decisions/0002` amendment W6C-4; `cases/V50-ring-alloc-fails.mjs`;
+Chromium: `.handoff/audit-w6b/verify/cases-2/V52-ring-alloc-in-browser.mjs`, `verify/results-2.tsv`.
+**Reopen only if:** a record is delivered behind a gap.
+
+### B20. mailbox() on a destroyed handle gave a lane that was FULL for good (V20)
+
+**Found.** 2026-12-15, prerelease audit, unreleased. push() returned FULL 200 of 200 times and watch() returned true.
+**Verdict.** FIXED in 67d4065: handle.mailbox() and mailbox(handle, ...) throw what spawn() throws. A lane built before
+spawn(), or between terminate() and spawn(), works as before. A handle from a second copy of the module is not recognised
+(by reading). handle.frameChannel() on a destroyed handle still does not throw (`W/probe/run.out`); not ruled on.
+**Source.** Test U4-e; `cases/V20-mailbox-on-destroyed.mjs`.
+**Reopen only if:** a lane between terminate() and spawn() is refused.
+
+### B21. `mode` of a later consumer stayed as configured (V25)
+
+**Found.** 2026-12-15, prerelease audit, unreleased. A producer that has had its answer offers no more, so the next consumer took
+all 50 records as messages and still read "auto" or "shared".
+**Verdict.** FIXED in 67d4065: a fallback record taken while not attached sets "transfer"; an offer that attaches later sets
+"shared". Mutants: always, and only while no generation is known; both are caught.
+**Source.** Tests U4-f; `cases/V25-mode-after-replaced.mjs`.
+**Reopen only if:** a consumer that has taken a record reads its configured "auto".
+
+### B22. The capacity check named a bound that could not be built (V31)
+
+**Found.** 2026-12-15, prerelease audit, unreleased. The check, its message and the texts said 2^29, which the 2^30-byte
+bound on the payload refuses for every type and width. The largest is 2^28 (i32, 1 word), 2^27 for f64 and for an i32 slab lane, 2^26 for an
+f64 slab lane.
+**Verdict.** FIXED: the texts in 1df384e, the engine in 67d4065.
+**Source.** Test U4-h and the one in test/mailbox-slab.test.js that builds the largest lanes; `cases/V31-capacity-2p29.mjs`.
+**Reopen only if:** the payload bound changes.
 
 ---
 
@@ -946,6 +1033,18 @@ its plain sleep.
 gate-round1.out, logs/, logs-round1/, late.log);
 `.handoff/lanes-w6/R/rv/r1-logs/a8run.log`.
 **Reopen only if:** a test takes a number of ms for an event it can wait for, or extra turns go into a memory window.
+
+### C20. Rules of the reply fix that no test could fail
+
+**Found.** 2026-12-15, review round 1 of d698aea. The engine was right, but five mutants of it passed the first version of the
+tests: len0 (one declared parameter counts as `reply`), valueWaits (a value waits for the other handlers), failTwice (an error
+after the reply sends a second one), rawStack (`stack` is not made a string), xferInst (B17).
+**Evidence.** 2026-12-16, Node v26.8.2, one run each, host QUIET, test/Worker.test.js as committed, 87 tests. The engine: 0
+fail. len0 2, the other four 1 each: U1-a and U1-i, U1-i, U1-i, U1-n, U1-l. The engine before the fix: 13 fail, 12 of the
+19 new tests and A6.
+**Verdict.** FIXED before the commit. The seven new tests that the old engine passes are guards: they hold what a wrong fix breaks.
+**Source.** `.handoff/lanes-w6c/U/u1/mut/`; `W/mut/run.sh`, `W/mut/*.log`.
+**Reopen only if:** never land a rule of a fix with no mutant of that rule.
 
 ---
 
@@ -1279,6 +1378,26 @@ or 62 and the object 122 or 124, on main and the worker, in 96 of 96 runs on Nod
 **Source.** `.handoff/lanes-w6/T/RESULT-gclane.md`; `.handoff/lanes-w6/T/evidence/4-gclane/`, `5-a7/`, `6-r1fix/`.
 **Reopen only if:** the box control reads another count with the pin on.
 
+### D22. A fix that was tried only on the failing case
+
+**Trap.** The prerelease audit tried most of its fixes on one probe engine: the cases that had failed now held, and so did
+those meant to show a side effect. Four were still wrong or incomplete. Three broke a schedule that worked, one left a
+second mode as broken as before, and no case of the audit covered either.
+**Evidence.** 2026-12-15, main's cases M1 to M4, Node 22, 24 and 26, the same on each:
+
+| Row | The fix | The case it was not tried on | Engine then | With the fix |
+|---|---|---|---|---|
+| V01 | undefined when `fn.length < 2` | M1: a logging handler beside one that gives a value | 7 | undefined |
+| V02 | the producer listens for the hello | M2: mode "transfer", where nobody says hello | stuck | stuck |
+| V22 | 0 as the last frame | M3: a consumer built after 10,000 frames | dropped <= 2 | dropped 10,001 |
+| V04 | take an offer with a new token | M4: two channels of one size on a worker | reads its own | reads the other |
+
+The audit itself called V22's form untried. A fifth, `instanceof ArrayBuffer` alone for V16, was caught by reading (B17).
+**Verdict.** Before a proposed fix is planned: list what works today around it, and run the fix on that as well (law 7). V01
+landed in another form (B15).
+**Source.** `.handoff/audit-w6b/main/bodies/`, `results-1.tsv`, `results-2.tsv`; `.handoff/lanes-w6c/LANES.md`.
+**Reopen only if:** never hand on a fix whose only run is the case that failed.
+
 ---
 
 ## E. Known limits
@@ -1439,6 +1558,20 @@ ac52340 by test "B5b A11" (exit, drain(), terminate(); control sealNeither), and
 1, 7 and 7 wrapped. The watch() leg is in the run only.
 **Source.** `.handoff/b5/b5b/dead.txt`; test "B5b A11"; `.handoff/lanes-w5/main/gate/npm-test.log`.
 **Reopen only if:** the engine learns of a dead peer by itself.
+
+### E13. A later consumer can read `attached` on memory its producer gave up (V26)
+
+**Limit.** The first consumer refuses an offer and ends; a repeat of that offer is still on its way, and the next consumer takes it.
+It reads `attached` true and mode "shared" while the producer reads false. The records of an "auto" producer come as messages; a
+"shared" one returns REJECTED, as after any refusal.
+**The run.** 2026-12-15, Node v26.8.2, one run, host QUIET: 20,000 seeded schedules, 6,865 of them in that state, 0 lost and 0 out
+of order.
+**The cure, declined.** Marking the refused memory as retired. From runs: after a nak whose post() throws, the next consumer
+attaches today and never does with the mark; with two transport objects over one channel (E5) it ends a lane that works; and it writes
+into the memory of a spoofed offer.
+**Verdict.** KNOWN limit, in the README, llms.txt and the typings. Test U4-g holds every refusal to no write.
+**Source.** `.handoff/lanes-w6c/U/u4/probe/` (fz26.mjs, fz26-r2.log, v26.mjs, v26.out); `decisions/0002` amendment W6C-4.
+**Reopen only if:** a run shows a record lost in that state, or a cure that does not write.
 
 ---
 
@@ -1624,7 +1757,20 @@ offer and an "auto" producer goes back to the ring (a design, not tried), or the
 
 **State.** OPEN. The canvas rows (the first nine) are one unit and wait for Q-A4: what a second adoptCanvas() on a live
 worker should do. The fixes tried for them, and the ones not tried, are in section 7 of VERDICTS.md. Law 7: four of that
-section's fixes for other rows were wrong or incomplete when tested.
+section's fixes for other rows were wrong or incomplete when tested (D22).
 **Source.** `.handoff/audit-w6b/verify/VERDICTS.md` sections 3, 5, 7 and 8.
 **Reopen only if:** a row is closed without its case, or a test after it, as the gate; for V05 that is both of its
 programs, with produce() in shared mode still at 0 allocations.
+
+### F20. terminate() stops half way when a consumer cannot copy its positions
+
+**Found.** 2026-12-15, by reading, the review of 67d4065. seal() allocates 384 bytes (`new Int32Array(96)`)
+for each attached consumer on the handle, after it has freed the id. If that throws, the error leaves terminate() and the
+lanes behind it are not retired.
+**Evidence.** 2026-12-16, Node v26.8.2, one run, host QUIET, three attached consumers, the first such allocation made to
+throw: RangeError out of terminate(). The worker is stopped and the pending call() rejected; the ids of the other two lanes stay taken. destroy() throws
+the same way and `destroyed` stays false. Calling either one again finishes it. Each consumer still delivered its record.
+**State.** OPEN, not planned: it takes a failed allocation of 384 bytes. By reading, the first lane's listeners stay on the handle
+until destroy() has finished, and its STATE word is not set.
+**Source.** `.handoff/lanes-w6c/W/probe/seal.mjs`, `seal.out`, `run.out` (section "seal"); `.handoff/lanes-w6c/U/NEXT-U.md`.
+**Reopen only if:** fixed with that schedule as the gate.

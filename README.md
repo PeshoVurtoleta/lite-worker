@@ -116,20 +116,25 @@ Serializes `moduleFn` into a Blob URL. The worker is created lazily on `spawn()`
 ### `WorkerHandle` (main thread)
 
 - `spawn(): this` -- create the Worker. Idempotent while spawned; throws if destroyed.
-- `send(buffer, transfer?)` -- raw transfer. Buffer auto-transferred when `transfer` is omitted. No-op before spawn / after terminate.
+- `send(buffer, transfer?)` -- raw transfer. Buffer auto-transferred when `transfer` is omitted; a view over a `SharedArrayBuffer` is sent as shared memory, not transferred. No-op before spawn / after terminate.
 - `onRaw(fn) -> off` / `offRaw(fn)` -- raw buffers from the worker.
 - `post(type, data?, transfer?)` -- fire-and-forget typed message.
 - `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response. Rejects on handler throw, missing handler, timeout, terminate, a payload or a reply that cannot be cloned, a worker error, or a worker that failed to start. Allocates -- don't use per frame.
 - `on(type, fn) -> off` / `off(type, fn)` -- typed pushes from the worker.
 - `terminate(): this` -- stop the worker, reject pending calls, retire the [mailbox](#mailbox----lossless-bounded-records-unreleased) lanes built on the handle; handle stays re-spawnable.
-- `destroy()` -- idempotent full teardown; handle becomes unusable.
+- `destroy()` -- idempotent full teardown. After it `spawn()` and `mailbox()` throw, and `call()` rejects.
 - `spawned` / `destroyed` -- booleans.
 
 ### `ctx` (worker side)
 
 Symmetric: `on(type, (data, reply?) => ...)`, `off`, `onRaw`, `offRaw`, `post`, `send`, `close()`.
 
-For a `call`, either invoke `reply(data, transfer?)` or return a value / resolving promise (auto-replies when `reply` wasn't called). Throwing rejects the caller's promise.
+For a `call`, return a value or a promise, or call `reply(data, transfer?)`. The first value, reply or error wins.
+
+- **No value.** When every handler of that `call()` has finished and none gave a value, it resolves with `undefined`.
+- **Replying later.** Declare the parameter: `(data, reply) => ...`. The `call()` then waits for it; if `reply` is never called, it waits until its `timeout`, or for good without one. `(...args)`, `arguments[1]` and a default value on either parameter do not count as declared.
+- **A reply is copied**, so the worker keeps its own array; a view over a `SharedArrayBuffer` arrives as shared memory instead. To move the array's buffer, pass the list: `reply(view, [view.buffer])`.
+- **A handler that throws, or whose promise rejects, rejects its own `call()`** and no other, whatever was thrown. The caller gets an `Error`; its `name`, `message` and `stack` arrive as strings. A throw in a later callback (a timer) is an uncaught worker error: it goes to `onError` and rejects every pending `call()`.
 
 For a `post`, a handler that throws, or returns a native promise that rejects, sends one `"error"` message `{ message }` to the main thread: listen with `on("error", fn)`; `onError` is not called. A rejection is also thrown again inside the worker as an `unhandledrejection`, even if the handler had already caught that promise, and a Node worker thread with default flags ends on it.
 
@@ -323,8 +328,8 @@ if (!results.watch()) {
 ### State, on both ends
 
 - `pending` -- records not yet delivered. On the producer it is never too low, and on the fallback it lags by one acknowledgement; on the consumer it is what the next `drain()` delivers if nothing else arrives. It is **`null`** when that end can no longer tell (retired, refused, failed closed, disposed). `null` is not zero: test "all delivered" with `pending === 0`.
-- `mode` -- as configured until the two ends have agreed, then `"shared"` or `"transfer"`.
-- `attached` -- `true` while this end uses the shared memory.
+- `mode` -- as configured until the two ends have agreed or a consumer has taken a record as a message, then `"shared"` or `"transfer"`.
+- `attached` -- `true` while this end uses the shared memory. A consumer built after another one ended can read `true` (and `mode` `"shared"`) on memory its producer has given up: an `"auto"` producer's records then come as messages, and none is lost.
 - `role`, `id`, `capacity`, `words`, `slotWords` (0 on a fixed lane), `type`, `byteLength`.
 
 ### The two paths
@@ -365,7 +370,7 @@ Offsets and lengths are in elements of the lane's type. Each record owns one slo
 - **After a consumer ends, build both ends again**, unless the producer had neither attached nor sent anything. Up to `capacity` records on each path can have been accepted and never delivered.
 - **After a producer's `dispose()`, build only a new producer.** The consumer delivers the old one's records first; until then the new one gets `FULL`.
 - **After `terminate()`, build both ends again.** It ends every lane on the handle and frees the ids. A consumer on the main thread delivers what had arrived, then serves no later producer; records still on their way as messages are lost, with any shared-memory records behind them. Lanes built after it belong to the next `spawn()`.
-- A consumer that finds the lane's state impossible (a corrupt position, a record of the wrong shape) **fails closed**: it delivers nothing more, `pending` is `null` and the producer gets `RETIRED`. The consumer keeps its id and refuses every later producer until you `dispose()` it; then build both ends again.
+- A consumer that finds the lane's state impossible (a corrupt position, a record of the wrong shape) **fails closed**: it delivers nothing more, `pending` is `null` and the producer gets `RETIRED`. The consumer keeps its id and refuses every later producer until you `dispose()` it; then build both ends again. The same happens when the memory for a fixed lane's fallback records cannot be allocated: the error is thrown in the consumer's message handler, and accepted records that were not delivered are lost.
 
 ### Limits
 
@@ -426,7 +431,7 @@ When the worker both produces *and* draws (as here), the frames never cross back
 
 - **Self-contained body.** The function is `.toString()`-serialized; it cannot capture variables from the surrounding module. Pass everything in via `post`/`send`, or inline it in the body. This matters especially under a **minifier** (Terser, esbuild, etc.): a bundler doesn't know the function will be stringified, so any outer variable it closes over gets renamed in the module but *not* inside the serialized string -- the worker then throws `ReferenceError` at runtime. Keep the body free of closures and outer references. (`lite-worker`'s own serialized helpers reference only their arguments and true globals, so minifying the library itself is safe.)
 - **CSP.** Blob workers need `worker-src blob:` (or `child-src blob:` on older policies) in your Content-Security-Policy.
-- **Transferables by default, SharedArrayBuffer by opt-in.** The raw transport is built on transfer semantics and needs **no** cross-origin isolation; raw payloads must be `ArrayBuffer`s or ArrayBuffer views. `frameChannel` can additionally negotiate a `SharedArrayBuffer` where the page is cross-origin isolated -- see [Shared mode](#shared-mode----the-sharedarraybuffer-fast-path-v130). It degrades to the ring silently, so nothing breaks when isolation is absent. `mailbox` does the same: shared memory where the page is isolated, messages otherwise.
+- **Transferables by default, SharedArrayBuffer by opt-in.** The raw transport is built on transfer semantics and needs **no** cross-origin isolation; raw payloads must be `ArrayBuffer`s or ArrayBuffer views (a view over a `SharedArrayBuffer` is sent as shared memory, not transferred). `frameChannel` can additionally negotiate a `SharedArrayBuffer` where the page is cross-origin isolated -- see [Shared mode](#shared-mode----the-sharedarraybuffer-fast-path-v130). It degrades to the ring silently, so nothing breaks when isolation is absent. `mailbox` does the same: shared memory where the page is isolated, messages otherwise.
 - **No Blob URL leak.** The object URL is revoked as soon as the `Worker` constructor returns or throws. The script is not promised to be fetched by then; the worker still starts in Chromium 156, other engines not tested. Spinning up many short-lived workers without ever calling `destroy()` leaves no object URLs piling up for the document's lifetime. `destroy()` is still the right call to free the worker *thread*; it just isn't what frees the URL.
 - **A failed start is not always recognised.** When the browser reports it as a plain `error` event (the CSP blocks the worker, or a `"module"` worker does not parse), later `call()`s reject at once, until you `terminate()` and `spawn()` again. A `"classic"` worker (the default) that does not parse sends an `ErrorEvent` in Chromium, as a live worker also can, so later `call()`s wait for their timeout. The same goes for `call()`s after the worker closed itself with `ctx.close()`. Give the first `call()` a `timeout`. Run in Chromium 156 only; Safari and Firefox not run.
 - **One extra core, not N.** A single worker is about keeping the main thread clean. For fan-out across cores, that's `lite-worker-pool` (v2.0.0).
@@ -445,10 +450,10 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt
 
 ## Testing
 
-**555 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**595 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 555 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
+npm test              # 595 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
 npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
 npm run torture       # 24-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)

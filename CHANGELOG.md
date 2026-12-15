@@ -51,7 +51,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     on an `"f64"` lane, `Int32Array` on an `"i32"` lane, either where the type is not
     known at compile time. `pushSlab()` without its last two arguments does not
     compile where the layout gives `words` as a literal of 1 or more.
+  - It fails closed, and tells the producer, when the consumer cannot allocate the
+    memory for a fixed lane's fallback records. On a destroyed handle `mailbox()`
+    throws, as `spawn()` does.
   - The limits are listed in `README.md`. No speed claim is made yet.
+
+### Changed
+
+- **A reply to `call()` is copied.** A returned `ArrayBuffer` or view, and `reply(view)`
+  with no list, used to move the buffer out of the worker: its own array was empty
+  after one `call()`, also when only a `subarray` was returned, and the next `call()`
+  for it hung or was rejected. To keep the move, which costs no copy, pass the list:
+  `reply(view, [view.buffer])` in place of `return view` or `reply(view)`.
+- **A handler that replies later must declare `reply`**: `(data, reply) => ...`. One that
+  reads it through `(...args)` or `arguments[1]`, or that has a default value on either
+  parameter, used to work; now its `call()` resolves with `undefined` when the
+  handlers have finished, and the later `reply()` does nothing.
 
 ### Fixed
 
@@ -87,9 +102,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `call()` with a payload that cannot be cloned no longer leaves its pending
   entry, its timer and the payload behind. `post()`, `send()` and the worker's
   post, send, reply and error reply drop their payload too when the post throws.
+- **A `call()` whose handlers give no value resolves with `undefined`.** It used to hang
+  until its timeout, or for good without one. It resolves once every handler of that
+  `call()` has finished, none has replied and none declares `reply`. A value, a
+  `reply()` or an error still wins at once.
+- `send()`, `ctx.send()` and replies take a view over a `SharedArrayBuffer` and send it
+  as shared memory. Both `send()`s threw a `DataCloneError`; such a reply left its
+  `call()` hanging.
+- Whatever a `call()` handler throws, only its own `call()` rejects. A value that
+  `String()` cannot convert, such as `Object.create(null)`, rejected every `call()` in
+  flight, or left its own hanging. `name`, `message` and `stack` now arrive as strings,
+  so one that cannot be cloned no longer hangs its `call()` either.
 - A reply that cannot be cloned now rejects the `call()`; `reply()` no longer
-  throws into the handler. Still open: a rejection whose `name` or `message`
-  cannot be cloned hangs its `call()` until the timeout, or for good without one.
+  throws into the handler.
 - An `on()` handler in the worker that was reached by `post()` and returns a
   native promise that rejects now sends one `"error"` message `{ message }` to main, as
   one that throws already did; `onError` is not called. The rejection is also
@@ -120,12 +145,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   producer, a consumer that ends, `watch()` with its mutants, and a ctx.mailbox
   round-trip with a real worker. `test/mailbox-slab.test.js` and
   `test/mailbox-slab-copy.test.js` do the same for the slab lane.
-- `test/Worker.test.js`: 3 tests for the `readInto()` fix and 33 for the handle
-  and runtime fixes above, some on real threads or in a child process. 22 of
-  the 33 fail on the engine before those fixes. `npm test` runs 555 tests.
-- `npm run check` compiles `test/types/` under `tsc --strict`: correct mailbox
-  programs, and wrong ones under `@ts-expect-error`. `typescript` 7.0.2 is a new dev
-  dependency, pinned exactly.
+- `test/Worker.test.js`: 3 tests for the `readInto()` fix, 33 for the handle
+  and runtime fixes above and 19 for replies, `send()` and thrown values, some on
+  real threads or in a child process. 22 of the 33 and 12 of the 19 fail on the
+  engine before those fixes. `npm test` runs 595 tests.
+- `npm run check` compiles `test/types/` under `tsc --strict`: correct programs
+  (mailbox lanes, `call()` handlers), and wrong ones under `@ts-expect-error`.
+  `typescript` 7.0.2 is a new dev dependency, pinned exactly.
 - `npm run torture` has 24 tiers. New: FT (`readInto()` against a real producer
   thread; a build with no re-check must tear on every CPU, the old text must
   tear on arm64) and twelve tiers for the mailbox (M1 to M10, MC, MO).

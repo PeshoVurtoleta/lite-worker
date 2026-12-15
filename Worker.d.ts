@@ -28,7 +28,11 @@ export interface CallOptions {
   timeout?: number;
 }
 
-/** A reply function handed to worker-side handlers of `call` requests. */
+/**
+ * A reply function handed to worker-side handlers of `call` requests. `data` is
+ * copied; a view over a SharedArrayBuffer arrives as shared memory. To move a
+ * buffer instead, list it: `reply(view, [view.buffer])`.
+ */
 export type Reply<R = unknown> = (data: R, transfer?: Transferable[]) => void;
 
 /**
@@ -39,8 +43,15 @@ export interface WorkerContext {
   /**
    * Subscribe to a typed message from the main thread. For `call` requests the
    * second argument is a reply function; for `post` messages it is `undefined`.
-   * Returning a non-`undefined` value (or a resolving promise) from a `call`
-   * handler auto-replies when `reply` was not called explicitly.
+   *
+   * A `call` handler returns a value or a promise, or calls `reply`; the first
+   * value, reply or error wins. A returned value is copied, like a `reply`
+   * without a transfer list. When every handler of that call has finished with no
+   * value, the call resolves with `undefined`. To reply later, declare the
+   * parameter, `(data, reply) => ...`: the call then waits for `reply`, until its
+   * timeout or for good. `(...args)`, `arguments[1]` and a default value on either
+   * parameter do not count as declared. A handler that throws rejects only its own
+   * call, whatever it throws; `name`, `message` and `stack` arrive as strings.
    *
    * A `post` handler that throws, or returns a native promise that rejects, sends one
    * `"error"` message `{ message }` to the main thread; `onError` is not called.
@@ -64,7 +75,8 @@ export interface WorkerContext {
   /**
    * Raw transferred send to the main thread. If `transfer` is omitted and the
    * payload is an ArrayBuffer/view, its buffer is auto-transferred (detached
-   * on this side). This is the zero-GC hot path.
+   * on this side). A view over a SharedArrayBuffer is sent as shared memory, not
+   * transferred. This is the zero-GC hot path.
    */
   send(buffer: ArrayBuffer | ArrayBufferView, transfer?: Transferable[]): void;
 
@@ -111,7 +123,7 @@ export declare class WorkerHandle {
 
   /** True once {@link WorkerHandle.spawn} has created the underlying Worker. */
   readonly spawned: boolean;
-  /** True once {@link WorkerHandle.destroy} has run; the handle is unusable. */
+  /** True once {@link WorkerHandle.destroy} has run. */
   readonly destroyed: boolean;
 
   /**
@@ -123,7 +135,8 @@ export declare class WorkerHandle {
   /**
    * Raw transferred send (zero-GC hot path). No-op before spawn / after
    * terminate. If `transfer` is omitted and the payload is an ArrayBuffer/view,
-   * its buffer is auto-transferred and becomes detached on this side.
+   * its buffer is auto-transferred and becomes detached on this side. A view over
+   * a SharedArrayBuffer is sent as shared memory, not transferred.
    */
   send(buffer: ArrayBuffer | ArrayBufferView, transfer?: Transferable[]): void;
   /** Subscribe to raw buffers pushed from the worker. Returns an unsubscribe fn. */
@@ -134,7 +147,8 @@ export declare class WorkerHandle {
   /** Fire-and-forget typed message. No-op before spawn / after terminate. */
   post(type: string, data?: unknown, transfer?: Transferable[]): void;
   /**
-   * Typed request/response. Resolves with the worker's reply, or rejects if the
+   * Typed request/response. Resolves with the worker's reply (`undefined` when its
+   * handlers finished with no value, see {@link WorkerContext.on}), or rejects if the
    * payload or the reply cannot be cloned, the worker handler throws, there is
    * no handler, the call times out, the worker errors, the worker failed to
    * start, or the worker is terminated. Not every failed start is recognised:
@@ -175,6 +189,7 @@ export declare class WorkerHandle {
    * Build one end of a lossless mailbox lane to or from the worker. See
    * {@link mailbox}. The other end is {@link WorkerContext.mailbox} with the same
    * layout and `id`. The push codes are on the {@link mailbox} export, not here.
+   * Throws after {@link WorkerHandle.destroy}.
    */
   mailbox(layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;
   mailbox<W extends number = 0>(layout: MailboxSlabLayout & { words?: W }, options: MailboxProducerOptions): MailboxSlabProducer<W>;
@@ -195,7 +210,8 @@ export declare class WorkerHandle {
   terminate(): this;
   /**
    * Idempotent full teardown: terminate, drop all handlers, and mark the handle
-   * dead. Safe to call multiple times. After this, spawn() throws.
+   * dead. Safe to call multiple times. After this, spawn() and mailbox() throw and
+   * call() rejects.
    */
   destroy(): void;
 }
@@ -452,12 +468,17 @@ interface MailboxEnd {
   /** Size of the lane's SharedArrayBuffer in bytes (also reported on the fallback, which has none). */
   readonly byteLength: number;
   /**
-   * The configured mode until the two ends have agreed, then what this end uses.
+   * The configured mode until the two ends have agreed, or a consumer has taken a
+   * record as a message; then what this end uses.
    * A `"shared"` producer that was refused still reports `"shared"`; its push
    * returns 5 (REJECTED).
    */
   readonly mode: "auto" | "shared" | "transfer";
-  /** True while this end uses the SharedArrayBuffer. */
+  /**
+   * True while this end uses the SharedArrayBuffer. A consumer built after another
+   * one ended can read `true`, and `mode` `"shared"`, on memory its producer has
+   * given up: an `"auto"` producer's records then come as messages, none is lost.
+   */
   readonly attached: boolean;
   /**
    * Records not yet delivered. Producer: accepted and not yet known delivered,

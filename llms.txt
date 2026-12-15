@@ -39,7 +39,8 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
 - `WorkerHandle`:
   - `spawn(): this` -- create the Worker. Idempotent while spawned; throws if destroyed.
   - `send(buffer, transfer?)` -- raw transfer. When `transfer` is omitted the buffer
-    is auto-transferred (it DETACHES on the sender). No-op before spawn / after terminate.
+    is auto-transferred (it DETACHES on the sender); a view over a SharedArrayBuffer is
+    sent as shared memory instead. No-op before spawn / after terminate.
   - `onRaw(fn) -> off`, `offRaw(fn)` -- raw buffers coming back from the worker.
   - `post(type, data?, transfer?)` -- fire-and-forget typed message.
   - `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response.
@@ -48,15 +49,28 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
   - `on(type, fn) -> off`, `off(type, fn)` -- typed pushes from the worker.
   - `terminate(): this` -- stop the worker, reject pending calls, retire the mailbox lanes
     built on the handle; handle stays re-spawnable.
-  - `destroy()` -- idempotent full teardown; handle becomes unusable afterwards.
+  - `destroy()` -- idempotent full teardown. Afterwards spawn() and mailbox() throw and
+    call() rejects.
   - `spawned`, `destroyed` -- booleans.
 
 ## Worker-side context (`ctx`)
 
 Symmetric with the main side: `on(type, (data, reply?) => ...)`, `off`, `onRaw`,
-`offRaw`, `post`, `send`, `close()`. For a `call`, either invoke
-`reply(data, transfer?)` OR return a value / resolving promise (auto-replies when
-`reply` was not called). Throwing rejects the caller's promise. For a `post`, a handler
+`offRaw`, `post`, `send`, `close()`.
+
+For a `call`, return a value or a promise, or call `reply(data, transfer?)`; the first
+value, reply or error wins.
+- All handlers of that call finished with no value -> it resolves with `undefined`.
+- To reply later, DECLARE the parameter: `(data, reply) => ...`. The call then waits for
+  `reply`, until its timeout or for good. `(...args)`, `arguments[1]` and a default value
+  on either parameter do not count as declared.
+- A reply is COPIED; the worker keeps its array (a view over a SharedArrayBuffer arrives
+  as shared memory). To move the buffer, pass the list: `reply(view, [view.buffer])`.
+- A handler that throws or rejects ends that call only, whatever was thrown, with an
+  `Error` whose name, message and stack arrive as strings. A throw in a later callback (a
+  timer) is an uncaught worker error: onError runs and every pending call rejects.
+
+For a `post`, a handler
 that throws, or returns a native promise that rejects, sends one `"error"` message `{ message }`
 to main (`handle.on("error", fn)`); `onError` is not called. A rejection is also thrown
 again in the worker as an `unhandledrejection`, even if the handler had already caught
@@ -206,8 +220,11 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   `onRecord(view, offset, length, meta, metaOffset)`: payload view[offset .. offset +
   length), fixed elements meta[metaOffset .. metaOffset + words). Units are elements.
 - Both ends: `pending` (records not yet delivered; `number | null`, null = this end can no
-  longer tell, NOT zero: test `=== 0`), `mode`, `attached` (uses the shared memory), `role`,
+  longer tell, NOT zero: test `=== 0`), `mode` (as configured until the ends have agreed or a
+  consumer has taken a record as a message), `attached` (uses the shared memory), `role`,
   `id`, `capacity`, `words`, `slotWords` (0 on a fixed lane), `type`, `byteLength`, `dispose()`.
+  A consumer built after another one ended can read `attached` true and mode "shared" on memory
+  its producer has given up: an "auto" producer's records then come as messages, none is lost.
 - mode "auto": a SharedArrayBuffer ring (Lamport's SPSC queue) where SAB exists and the page
   is cross-origin isolated, else messages with a credit window of `capacity` records. Records
   pushed before the two ends agree travel as messages and arrive first. "shared": throws at
@@ -219,7 +236,9 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   return RETIRED, main's consumers deliver what had arrived and serve no later producer,
   records still in flight as messages are lost, ids are free: build both ends again. A thread
   that dies with no dispose() tells nobody: the producer runs to FULL until terminate().
-- Fails closed: a corrupt position or a record of the wrong shape ends the consumer; pending
+- Fails closed: a corrupt position, a record of the wrong shape, or no memory for a fixed
+  lane's fallback records (that error is thrown in the consumer's message handler; accepted
+  records not yet delivered are lost) ends the consumer; pending
   is null, the producer gets RETIRED. The consumer keeps its id and refuses later
   producers: dispose() it, then build both ends again.
 - Different layouts: "shared" -> REJECTED, "auto" -> the fallback; on either, a record of the
@@ -269,7 +288,8 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 - CSP: Blob workers need `worker-src blob:` (or `child-src blob:` on older policies).
 - Transferables, not SharedArrayBuffer: the raw transport (and frameChannel, built
   on it) uses transfer semantics and needs NO cross-origin isolation (no COOP/COEP).
-  Raw payloads must be an ArrayBuffer or an ArrayBuffer view. A SharedArrayBuffer
+  Raw payloads must be an ArrayBuffer or an ArrayBuffer view (a view over a
+  SharedArrayBuffer is sent as shared memory, not transferred). A SharedArrayBuffer
   frameChannel mode shipped in v1.3.0 (opt-in, needs COOP/COEP); see "Shared mode".
   mailbox uses shared memory under the same condition and messages otherwise.
 - No Blob URL leak: the object URL is revoked as soon as the Worker constructor returns

@@ -9,5 +9,5 @@
     "types": [],
     "skipLibCheck": false
   },
-  "files": ["mailbox-keeps.ts", "mailbox-types.ts"]
+  "files": ["mailbox-keeps.ts", "mailbox-types.ts", "replies.ts"]
 }
