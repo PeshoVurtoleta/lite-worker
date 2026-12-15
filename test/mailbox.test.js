@@ -4792,8 +4792,13 @@ test("B3b-2 E7 pin (transfer, CAP 4): a dropped fallback record with nothing beh
 
 // --- B5b helpers (shared with H2: keep self-contained) ----------------------------------------------------------------
 const B5B_T = { timeout: 120000 };
-const b5bSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// At least ms, then 20 turns of the event loop. b5bWire("auto") delivers each message through a setImmediate of its own: after
+// a stall of the host the timer is due before those turns have run, and the test would push to a lane that is not attached yet (ci
+// 49467888107, A8: drain 0). Its text goes into the child tests: keep it self-contained.
+const b5bSleep = async (ms) => { await new Promise((r) => setTimeout(r, ms)); for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 const b5bTick = () => new Promise((r) => setImmediate(r));
+// Work that is counted is awaited by its count, not by a clock: until done(), at most ms.
+const b5bUntil = async (done, ms) => { const t0 = Date.now(); while (!done() && Date.now() - t0 < ms) await b5bTick(); };
 const b5bHdr = (s) => new Int32Array(s, 0, 96);
 // Two transport ends in one thread (port3e/rb/wire.mjs). kind "sync": delivered inside post(); "auto": queued, one
 // setImmediate per message (FIFO, like postMessage); "manual": queued until pump(). w.hook(end, type, data) returning
@@ -5142,7 +5147,7 @@ async function b5bA5loop(mb) {
   try {
     await b5bSleep(5); r.c.watch(); await b5bSleep(5);
     const f = () => { if (run) { im++; setImmediate(f); } }; setImmediate(f); im = 0;
-    r.put(); await b5bSleep(50); run = false;
+    r.put(); await b5bUntil(() => r.got.length >= 200, 30000); await b5bSleep(20); run = false;
     return { got: r.got.length, turns: last };
   } finally { run = false; r.end(); }
 }
@@ -5155,7 +5160,7 @@ test("B5b A5 control: syncLoop -> 0 setImmediate turns before the last record", 
 // (c) Fairness under both wakes (port3e/rb/a5.mjs): onRecord pushes the next, 200 times, CAP 64, sync wire.
 // At once: got 200, turns > 0 (198); neverSet 0, clearFirst 0, dropped got 1. Node's wake: turns > 0 (199), 0
 // channels made; neverClear: channels made > 0.
-async function b5bA5fair(mb, atOnce) {
+async function b5bA5fair(mb, atOnce, ms = 30000) {
   const RMC = globalThis.MessageChannel; let made = 0;
   globalThis.MessageChannel = class extends RMC { constructor() { super(); made++; } };
   const unwake = b5bWake(atOnce), w = b5bWire("sync"), L = { capacity: 64, words: 1 }; let got = 0, turns = 0, last = -1, on = true, p = null, c = null;
@@ -5164,7 +5169,7 @@ async function b5bA5fair(mb, atOnce) {
     p = mb(w.a, L, { role: "producer", mode: "shared" });
     c.watch(); await b5bTick();
     const im = () => { turns++; if (on) setImmediate(im); }; setImmediate(im);
-    p.push([1], 0); await b5bSleep(120); on = false;
+    p.push([1], 0); await b5bUntil(() => got >= 200, ms); await b5bSleep(20); on = false;
     return { got, turns: last, made };
   } finally { on = false; if (c) c.dispose(); if (p) p.dispose(); unwake(); globalThis.MessageChannel = RMC; }
 }
@@ -5180,7 +5185,7 @@ test("B5b A5 control: clearFirst (own set before the notify) -> 0 turns under th
   const s = await b5bA5fair(await b5bMb("clearFirst"), true); assert.equal(s.turns, 0, b5bShow(s)); assert.equal(s.got, 200, b5bShow(s));
 });
 test("B5b A5 control: dropped (the deferred task does not poke) -> got 1 under the at-once wake", B5B_T, async () => {
-  const s = await b5bA5fair(await b5bMb("dropped"), true); assert.equal(s.got, 1, b5bShow(s));
+  const s = await b5bA5fair(await b5bMb("dropped"), true, 120); assert.equal(s.got, 1, b5bShow(s));
 });
 test("B5b A5 control: neverClear (own never cleared) -> channels made under Node's wake", B5B_T, async () => {
   const s = await b5bA5fair(await b5bMb("neverClear"), false); assert.ok(s.made > 0, b5bShow(s));
@@ -5842,11 +5847,11 @@ test("B5b A13 control: killNoSettle -> 1 waiter while the bye is queued", B5B_T,
 // The producer runs on a real worker_threads thread behind a real WorkerHandle (defineWorker().spawn(), with the
 // browser Worker / Blob / URL shimmed onto worker_threads in the child, as dead.mjs does), and exits with no teardown.
 // Leg "exit": 5 records: after 200 ms delivered 5, watching true, ARMED 1, waiters 1. Leg "raw": record 6 and TAIL
-// written raw, no notify, then exit: delivered 5; then drain() 1 and watching stays true, or handle.terminate()
+// written raw, no notify, then exit, once the main thread has the 5 records and sleeps: delivered 5; then drain() 1 and watching stays true, or handle.terminate()
 // delivers 6, watching false, waiters 0. Control sealNeither (both seal wakes removed): terminate() -> 5, waiters 1.
 async function b5bA11Body(mailbox, defineWorker) {
   const { Worker: NW } = await import("node:worker_threads");
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), hdr = (s) => new Int32Array(s, 0, 96), out = {};
+  const sleep = async (ms) => { await new Promise((r) => setTimeout(r, ms)); for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); }, until = async (done, ms) => { const t0 = Date.now(); while (!done() && Date.now() - t0 < ms) await new Promise((r) => setImmediate(r)); }, hdr = (s) => new Int32Array(s, 0, 96), out = {};
   const src = new Map(); let un = 0, last = null;
   globalThis.Blob = class { constructor(p) { this.s = p.join(""); } };
   URL.createObjectURL = (b) => { const u = "blob:a11/" + ++un; src.set(u, b.s); return u; }; URL.revokeObjectURL = () => {};
@@ -5858,13 +5863,13 @@ async function b5bA11Body(mailbox, defineWorker) {
   for (const [leg, raw, then] of [["exit", false, "count"], ["drain", true, "drain()"], ["terminate", true, "terminate()"]]) {
     const got = [];
     const h = defineWorker((ctx) => { let p = null, n = 0; ctx.on("make", () => { p = ctx.mailbox({ capacity: 8, words: 1 }, { role: "producer", mode: "shared" }); });
-      ctx.on("go", (m) => { for (let i = 0; i < 5; i++) ctx.post("code", p.push([++n], 0));
-        if (m.raw) { const t = new Int32Array(globalThis.__sab, 0, 96); new Int32Array(globalThis.__sab, 384, 8)[5] = 6; setTimeout(() => { Atomics.store(t, 32, 6); globalThis.__exit(); }, 60); }
-        else setTimeout(() => globalThis.__exit(), 60); }); }).spawn();
+      ctx.on("go", () => { for (let i = 0; i < 5; i++) ctx.post("code", p.push([++n], 0)); });
+      ctx.on("end", (m) => { if (m.raw) { new Int32Array(globalThis.__sab, 384, 8)[5] = 6; Atomics.store(new Int32Array(globalThis.__sab, 0, 96), 32, 6); } globalThis.__exit(); }); }).spawn();
     let codes = ""; h.on("code", (c) => { codes += c; }); const T = last;
     const c = mailbox(h, { capacity: 8, words: 1 }, { role: "consumer", mode: "shared", onRecord: (x, f) => got.push(x[f]) });
-    c.watch(); h.post("make", 0); const t0 = Date.now(); while (!c.attached && Date.now() - t0 < 3000) await sleep(2); await sleep(20);
-    h.post("go", { raw }); await Promise.race([T.dead, sleep(3000)]); await sleep(200);
+    c.watch(); h.post("make", 0); await until(() => c.attached, 8000);
+    h.post("go", 0); await until(() => got.length === 5 && codes.length === 5 && Atomics.load(hdr(T.sab), 72) === 1, 8000);
+    let dead = false; T.dead.then(() => { dead = true; }); h.post("end", { raw }); await until(() => dead, 8000); await sleep(200);
     const o = { codes, delivered: got.length, watching: c.watching, ARMED: hdr(T.sab)[72] };
     if (then === "count") o.waiters = Atomics.notify(hdr(T.sab), 32, Infinity);
     else if (then === "drain()") { o.drain = c.drain(); await sleep(20); o.then = { watching: c.watching }; }
@@ -5982,7 +5987,7 @@ async function b5bA5re(mb, atOnce, re) {
     p = mb(w.a, L, { role: "producer", mode: "shared" });
     c.watch(); await b5bTick();
     const im = () => { turns++; if (on) setImmediate(im); }; setImmediate(im);
-    p.push([1], 0); await b5bSleep(120); on = false;
+    p.push([1], 0); await b5bUntil(() => got >= 200, 30000); await b5bSleep(20); on = false;
     return { got, turns: last };
   } finally { on = false; if (c) c.dispose(); if (p) p.dispose(); unwake(); }
 }
