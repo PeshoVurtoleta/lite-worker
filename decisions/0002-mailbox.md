@@ -718,6 +718,7 @@ Every message is one of these. The fields are exactly these. (B3b-2 adds
   counted for the new one.
 - `mode` and `attached` on the consumer follow the last answer, so a lane can
   go from "transfer" to "shared".
+  W6C-4, 2026-12-15: `mode` also turns to "transfer" at a fallback record taken while not attached.
 - A consumer that failed closed ignores an invalid generation and answers
   generation 1 with nothing. It answers every later generation once with nak
   why 7, also an offer that was parked when it died. The producer retires on
@@ -900,7 +901,9 @@ at a parked offer: its bye names the ended producer and is ignored.
   would close the window that hello opened (control `noHas`). A throw of that late
   post() is dropped: nobody is left to receive it.
 - `kill()` (a malformed record, an overflow): at once, when no offer is parked. The
-  throw reaches `drain()`'s caller or the transport's dispatch. A kill on a sealed lane
+  throw reaches `drain()`'s caller or the transport's dispatch.
+  W6C-4, 2026-12-15: also when the fallback ring cannot be allocated; a throw of that post() is
+  then dropped, and the allocation's error goes out. A kill on a sealed lane
   posts none (test "B3b-2 BY18" a).
 - The constructor catch, if the rec listener had been installed: at once when the
   consumer had attached or taken a record, dropping that post's own throw (the
@@ -1153,3 +1156,34 @@ are under `.handoff/`; tests are the "B5b ..." titles in test/mailbox.test.js, D
   comes at once, a producer on the consumer's own thread that pushes from a promise job for every
   record still keeps the turn: 0 setImmediate turns in 200 records (emulated, prototype,
   b5/review4/out/b2.log).
+
+## Amendment W6C-4 (2026-12-15): five findings of the wave 6b audit
+
+- **The fallback ring that cannot be allocated** (V50). A fixed lane's consumer allocates its ring
+  at the first fallback record, inside the message listener. If that throws, the consumer fails
+  closed (STATE 1 if attached, its bye or a nak why 7, the watch ended) and the same error goes on
+  to the transport, also when the post of the bye throws. What the lane had accepted and not
+  delivered is lost, as when any consumer fails closed (LEDGER E2), and `push()` returns RETIRED
+  once the bye has arrived. Before, the records after it were delivered with a gap in front and
+  neither end was told: the error reached only the transport. On a transport that delivers inside
+  `post()` the error comes out of `push()`. Tests U4-a to U4-d.
+- **A destroyed handle** (V20). `handle.mailbox()` and `mailbox(handle, ...)` throw after
+  `destroy()`. A lane built before `spawn()`, or between `terminate()` and `spawn()`, works as
+  before (M-09). Test U4-e.
+- **`mode` of a later consumer** (V25). A consumer that takes a fallback record while it is not
+  attached reports "transfer"; an offer that attaches later sets "shared". A consumer that comes
+  after its producer had its answer gets no offer, so without this it kept the configured mode until
+  the next producer's offer. Test U4-f.
+- **A refused offer is not written to** (V26, a known limit). A consumer that takes an offer which
+  the producer has given up (an earlier consumer refused it, and a repeat was still on its way)
+  reads `attached` true and `mode` "shared", while an "auto" producer's records come as messages. No
+  record is lost: 20,000 seeded schedules, 6,865 of them in that state, 0 lost and 0 out of order
+  (2026-12-15, Node 26.8.2, lanes-w6c/U/u4/probe/fz26.mjs, fz26-r2.log). Marking the memory as
+  retired at the refusal would cure it, and was declined, from runs (lanes-w6c/U/u4/probe/v26.mjs):
+  (1) inside the transport contract, when the post of the nak throws, the next consumer attaches
+  today, and with the mark it never does; (2) with two transport objects over one channel (LEDGER
+  E5, outside the contract) the memory is in use by the other consumer: a burst returns 0,0,0,0,1,1
+  and then OK, with the mark 0,0,0,0,4,4 and then RETIRED; (3) the memory of a spoofed offer would
+  be written. Test U4-g holds every refusal to no write.
+- **Capacity** (V31). The largest is 2^28, on an i32 lane of one word: the check and its message
+  said 2^29, which the 2^30-byte bound on the payload always refused. Test U4-h.

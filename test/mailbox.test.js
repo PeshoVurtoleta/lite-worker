@@ -6260,3 +6260,312 @@ test("B5b R1 6 control: settleAfterPost -> 1 waiter after kill()'s throwing bye"
 
 // A10 (b) still has no must-fail control: noRetry, adoptNoPoke and both together pass its leg (push 0, 6 of 6, 2 attempts,
 // HOW 1 and 2; .handoff/b5/b5b/r1fix/probe.log). Reported as DESIGN, not gated here.
+
+// ===========================================================================
+// U4 (wave 6c): the fallback ring that cannot be allocated (V50), a destroyed handle (V20), `mode` after a fallback
+// record (V25), a refusal that writes nothing (V26), the largest capacity (V31). On pr2Net("queued") nothing arrives
+// by itself, so these tests need no clock. Return codes: OK 0, FULL 1, RETIRED 4.
+// ===========================================================================
+const U4_CAP = 8, U4_W = 2, U4_OOM = "Array buffer allocation failed";
+const u4Cfg = (type) => ({ capacity: U4_CAP, words: U4_W, type });
+const u4Src = (type) => new (type === "f64" ? Float64Array : Int32Array)(U4_W);
+// Run fn with no memory, once, for the consumer's ring: `new X(CAP * W)` with X the lane's typed array. r.left 0: it was asked for.
+function u4NoRing(type, fn) {
+  const name = type === "f64" ? "Float64Array" : "Int32Array", G = globalThis[name], r = { left: 1 };
+  const X = new Proxy(G, { construct(t, a, nt) {
+    if (r.left > 0 && a.length === 1 && a[0] === U4_CAP * U4_W) { r.left--; throw new RangeError(U4_OOM); }
+    return Reflect.construct(t, a, nt === X ? t : nt);
+  } });
+  globalThis[name] = X;
+  try { fn(); } finally { globalThis[name] = G; }
+  return r.left;
+}
+// A lane on the queued bus: S.all() delivers everything and keeps what a listener throws, as a port reports it.
+function u4Rig(M, type, pm, cm) {
+  const n = pr2Net("queued"), S = { n, got: [], acc: [], errs: [], byes: [], v: 0 };
+  const post = n.b.post;
+  n.b.post = (k, d) => { if (k === "lw:mb:bye") S.byes.push(d.gen); return post(k, d); };
+  S.C = (mode = cm) => M.mailbox(n.b, u4Cfg(type), { role: "consumer", mode, onRecord: (x, f) => { assert.equal(x[f + 1], -x[f]); S.got.push(x[f]); } });
+  S.P = (mode = pm) => M.mailbox(n.a, u4Cfg(type), { role: "producer", mode });
+  const src = u4Src(type);
+  S.push = (p, k = 1) => { let r = ""; for (; k > 0; k--) { src[0] = S.v + 1; src[1] = -src[0]; const z = p.push(src, 0); if (z === 0) S.acc.push(++S.v); r += z; } return r; };
+  S.all = () => { while (n.a.q.length || n.b.q.length) { try { n.all(); } catch (e) { S.errs.push(e.name + ": " + e.message); } } };
+  S.rounds = (p, c, k) => { let r = ""; for (; k > 0; k--) { r += S.push(p, 3); S.all(); c.drain(); S.all(); } return r; };
+  S.prefix = (why) => assert.deepEqual(S.got, S.acc.slice(0, S.got.length), why + ": delivered is a prefix of accepted");
+  return S;
+}
+// The V50 state: the consumer is there, the producer has had its hello but no answer, 3 records are on their way.
+function u4Fail(M, type, mode, pre) {
+  const S = u4Rig(M, type, mode, mode), c = S.C(), p = S.P();
+  S.n.to(S.n.a);
+  const sab = S.n.sabs[0] || null;
+  assert.equal(S.push(p, 3), "000", "3 records accepted on the fallback");
+  if (pre) pre(S, c);
+  const left = u4NoRing(type, () => S.all());
+  assert.equal(left, 0, "the ring was asked for");
+  return { S, c, p, sab };
+}
+const U4_TYPES = ["i32", "f64"], U4_MODES = ["transfer", "shared", "auto"];
+
+// --- U4-a: the lane fails closed, and the error still comes out ---------------------------------------------------------
+function u4A(M) {
+  for (const type of U4_TYPES) for (const mode of U4_MODES) {
+    const tag = "U4-a " + type + " " + mode, { S, c, p, sab } = u4Fail(M, type, mode);
+    const codes = S.rounds(p, c, 6);
+    S.prefix(tag);
+    assert.equal(codes, "4".repeat(18), tag + ": push() after the bye");
+    assert.deepEqual(S.errs, ["RangeError: " + U4_OOM], tag + ": the error leaves the listener once");
+    assert.deepEqual([S.got.length, c.pending, c.drain(), c.attached, p.pending, p.attached, c.watch()], [0, null, 0, false, null, false, false], tag);
+    assert.deepEqual(S.byes, [1], tag + ": one bye");
+    if (sab !== null) assert.equal(Atomics.load(new Int32Array(sab), STATE), 1, tag + ": STATE");
+    c.dispose(); p.dispose();
+  }
+}
+test("U4-a: no memory for the fallback ring: the error leaves the listener once, nothing is delivered behind the gap, push() ends at 4 (i32, f64; transfer, shared, auto)", TB, () => u4A(NS));
+test("U4-a control: ringNoKill (the ring is allocated with no try, as before) -> records behind the gap are delivered", TB, async () => {
+  const M = await mutantMod(["catch (e) { try { kill(); } catch (e2) { /* e wins */ } throw e; }", "catch (e) { throw e; }"]);
+  assert.throws(() => u4A(M), /U4-a i32 transfer: delivered is a prefix of accepted/);
+});
+test("U4-a control: ringSwallow (the error is dropped after kill()) -> the listener reports nothing", TB, async () => {
+  const M = await mutantMod(["/* e wins */ } throw e; }\n      }", "/* e wins */ } return; }\n      }"]);
+  assert.throws(() => u4A(M), /U4-a i32 transfer: the error leaves the listener once/);
+});
+// A transport that delivers inside post(): the error reaches the caller of push(), which has accepted nothing.
+test("U4-a sync transport: push() throws the error, the next push() returns 4, the consumer is dead", TB, () => {
+  for (const type of U4_TYPES) {
+    const n = pr2Net("sync"), o = { mode: "transfer" }, got = [], src = u4Src(type);
+    const c = mailbox(n.b, u4Cfg(type), { role: "consumer", ...o, onRecord: (x, f) => got.push(x[f]) }), p = mailbox(n.a, u4Cfg(type), { role: "producer", ...o });
+    assert.equal(u4NoRing(type, () => assert.throws(() => p.push(src, 0), { name: "RangeError", message: U4_OOM }, type)), 0);
+    assert.deepEqual([p.push(src, 0), p.pending, c.pending, c.drain(), got.length], [4, null, null, 0, 0], type);
+    c.dispose(); p.dispose();
+  }
+});
+
+// --- U4-b: a watched consumer, and a kill() whose own post() throws ------------------------------------------------------
+test("U4-b: a watched consumer: the same, and the watch has ended", TB, async () => {
+  for (const type of U4_TYPES) for (const mode of U4_MODES) {
+    const tag = "U4-b " + type + " " + mode, S = u4Rig(NS, type, mode, mode), c = S.C(), p = S.P();
+    assert.equal(c.watch(), true, tag);
+    await null; await null;                    // the first pass, a microtask: the ring is empty
+    S.n.to(S.n.a); assert.equal(S.push(p, 3), "000", tag);
+    assert.equal(c.watching, true, tag + ": watching before");
+    assert.equal(u4NoRing(type, () => S.all()), 0, tag);
+    assert.deepEqual([c.watching, c.pending, c.watch()], [false, null, false], tag + ": watching, pending, watch() after");
+    for (let i = 0; i < 4; i++) { assert.equal(S.push(p), "4", tag); S.all(); await null; }
+    assert.deepEqual([S.got, S.errs], [[], ["RangeError: " + U4_OOM]], tag);
+    c.dispose(); p.dispose();
+  }
+});
+// The bye (or, with an offer parked, the nak why 7) does not go out: its post() throws. The RangeError is the one reported.
+function u4Boom(M) {
+  for (const type of U4_TYPES) for (const mode of U4_MODES) {
+    const tag = "U4-b bye " + type + " " + mode; let boom = 0;
+    const { S, c, p } = u4Fail(M, type, mode, (S) => { const q = S.n.b.post; S.n.b.post = (k, d) => { if (k === "lw:mb:bye") { boom++; throw new Error("bye lost"); } return q(k, d); }; });
+    assert.deepEqual([S.errs, boom], [["RangeError: " + U4_OOM], 1], tag + ": the error that comes out");
+    assert.deepEqual([c.pending, c.drain(), S.got.length], [null, 0, 0], tag);
+    c.dispose(); p.dispose();
+  }
+}
+test("U4-b: kill()'s bye post() throws: the RangeError comes out, not the post's, and the consumer is dead", TB, () => u4Boom(NS));
+test("U4-b control: postWins (kill() with no try of its own) -> the post's error comes out", TB, async () => {
+  const M = await mutantMod(["try { kill(); } catch (e2) { /* e wins */ } throw e;", "kill(); throw e;"]);
+  assert.throws(() => u4Boom(M), /U4-b bye i32 transfer: the error that comes out/);
+});
+test("U4-b: an offer is parked when the ring fails: its producer gets the nak why 7 and push() returns 4; a nak whose post() throws does not hide the error", TB, () => {
+  for (const type of U4_TYPES) for (const lost of [false, true]) {
+    const tag = "U4-b parked " + type + (lost ? ", nak lost" : ""), S = u4Rig(NS, type, "shared", "shared"), c = S.C(), p1 = S.P(); S.all();
+    assert.equal(S.push(p1, 2), "00", tag); p1.dispose();          // 2 records in its SAB, not drained: the next offer waits
+    const p2 = S.P(); S.all(); assert.equal(S.push(p2), "1", tag + ": no answer yet");
+    const naks = [], q = S.n.b.post;
+    S.n.b.post = (k, d) => { if (k === "lw:mb:nak") { naks.push([d.gen, d.why]); if (lost) throw new Error("nak lost"); } return q(k, d); };
+    S.n.a.post("lw:mb:rec", { id: 0, gen: 1, v: u4Src(type) });    // a late fallback record
+    assert.equal(u4NoRing(type, () => S.all()), 0, tag);
+    assert.deepEqual([S.errs, naks, c.pending, c.drain()], [["RangeError: " + U4_OOM], [[2, 7]], null, 0], tag);
+    if (!lost) assert.equal(S.push(p2), "4", tag);
+    c.dispose(); p2.dispose();
+  }
+});
+
+// --- U4-c: no producer known yet (cg 0): the bye says gen 0 ---------------------------------------------------------------
+// The first consumer refuses the offer, the next one is built in the same block: the producer has its answer and offers no
+// more, so the next consumer learns of it from the records alone.
+test("U4-c: a consumer that knows no producer yet: its bye says gen 0 and push() still ends at 4", TB, () => {
+  for (const type of U4_TYPES) {
+    const S = u4Rig(NS, type, "transfer", "auto"), p = S.P(), c1 = S.C(); S.all();
+    assert.equal(c1.mode, "transfer"); c1.dispose();
+    const c = S.C(); S.all();
+    assert.equal(S.push(p, 3), "000", type); S.byes.length = 0;
+    assert.equal(u4NoRing(type, () => S.all()), 0, type);
+    const codes = S.rounds(p, c, 4);
+    S.prefix("U4-c " + type);
+    assert.deepEqual([codes, S.byes, S.errs, c.pending], ["4".repeat(12), [0], ["RangeError: " + U4_OOM], null], "U4-c " + type);
+    c.dispose(); p.dispose();
+  }
+});
+
+// --- U4-d (guard): two new ends repair it --------------------------------------------------------------------------------
+test("U4-d: after U4-a, dispose() both and build two new ends with the same id: every record arrives, in order", TB, () => {
+  for (const type of U4_TYPES) for (const mode of U4_MODES) {
+    const tag = "U4-d " + type + " " + mode, f = u4Fail(NS, type, mode), S = f.S;
+    f.c.dispose(); f.p.dispose(); S.all(); S.got.length = 0; S.acc.length = 0;
+    const c = S.C(), p = S.P(); S.all();
+    assert.equal(S.rounds(p, c, 20), "0".repeat(60), tag);
+    assert.deepEqual([S.got.length, S.got, S.errs.length], [60, S.acc, 1], tag);
+    assert.equal(p.attached, mode !== "transfer", tag);
+    c.dispose(); p.dispose();
+  }
+});
+
+// --- U4-e: a destroyed handle --------------------------------------------------------------------------------------------
+const U4_DEAD = { message: "lite-worker: handle destroyed; call defineWorker() again" };
+const u4Opts = (role) => (role === "producer" ? { role } : { role, onRecord() {} });
+test("U4-e: mailbox() on a destroyed handle throws what spawn() throws, in both forms and both roles, and registers nothing", TB, () => {
+  for (const spawned of [true, false]) for (const role of ["producer", "consumer"]) {
+    const h = defineWorker(() => {}), tag = role + (spawned ? ", spawned before" : ", never spawned"); if (spawned) h.spawn();
+    h.destroy();
+    assert.throws(() => h.spawn(), U4_DEAD);
+    assert.throws(() => h.mailbox({ capacity: 4, words: 1 }, u4Opts(role)), U4_DEAD, "handle.mailbox(), " + tag);
+    assert.throws(() => mailbox(h, { capacity: 4, words: 1 }, u4Opts(role)), U4_DEAD, "mailbox(handle), " + tag);
+    assert.deepEqual([h.__lwMb, h._h.size], [undefined, 0], tag);
+  }
+});
+const u4Turn = () => new Promise((r) => setImmediate(r));
+const u4Until = async (f, why) => { for (let i = 0; i < 5000; i++) { if (f()) return; await u4Turn(); } assert.fail("never: " + why); };
+test("U4-e guard: a lane made before the first spawn(), or between terminate() and spawn(), works; a foreign transport with a `_dead` of its own is not asked", TB, async () => {
+  for (const when of ["before spawn()", "after terminate()"]) for (const form of ["handle.mailbox()", "mailbox(handle)"]) {
+    const tag = when + ", " + form, L = { capacity: 4, words: 1 }, got = [];
+    const h = defineWorker((ctx) => {    // the worker sends each record back on a lane of its own
+      const p = ctx.mailbox({ capacity: 4, words: 1 }, { role: "producer", id: 1 }), one = [0];
+      const c = ctx.mailbox({ capacity: 4, words: 1 }, { role: "consumer", id: 0, onRecord(v, o) { one[0] = v[o]; ctx.post("code", p.push(one, 0)); } });
+      ctx.on("go", () => { c.drain(); });
+    });
+    if (when === "after terminate()") { h.spawn(); h.terminate(); }
+    const mk = (o) => (form === "handle.mailbox()" ? h.mailbox(L, o) : mailbox(h, L, o));
+    const p = mk({ role: "producer", id: 0 }), c = mk({ role: "consumer", id: 1, onRecord: (v, o) => got.push(v[o]) });
+    h.spawn();
+    let n = 0;
+    await u4Until(() => { while (n < 20 && p.push([n + 1], 0) === 0) n++; h.post("go"); c.drain(); return got.length >= 20; }, tag);
+    assert.deepEqual(got, Array.from({ length: 20 }, (x, i) => i + 1), tag);
+    p.dispose(); c.dispose(); h.destroy();
+  }
+  const [a, b] = syncPair(true), got = []; a._dead = b._dead = true;
+  const c = mailbox(b, { capacity: 4, words: 1 }, { role: "consumer", onRecord: (v, o) => got.push(v[o]) }), p = mailbox(a, { capacity: 4, words: 1 }, { role: "producer" });
+  assert.deepEqual([p.push([7], 0), c.drain(), got], [0, 1, [7]]);
+});
+
+// --- U4-f: `mode` of a consumer that learns of its producer from a record --------------------------------------------------
+const U4_PAIRS = [["transfer", "auto", "auto"], ["auto", "transfer", "auto"], ["auto", "transfer", "shared"], ["transfer", null, "auto"]];
+function u4F(M) {
+  for (const type of U4_TYPES) for (const [pm, c1m, c2m] of U4_PAIRS) {
+    const tag = "U4-f " + type + " producer " + pm + ", first consumer " + c1m + ", next " + c2m, S = u4Rig(M, type, pm, c2m), p = S.P();
+    if (c1m) { const c1 = S.C(c1m); S.all(); assert.equal(c1.mode, "transfer", tag); c1.dispose(); }
+    const c = S.C(); assert.equal(c.mode, c2m, tag + ": as configured before any message"); S.all();
+    if (c1m) assert.equal(c.mode, c2m, tag + ": as configured, no offer and no record came");
+    assert.equal(S.push(p), "0", tag); S.all();
+    assert.deepEqual([c.mode, c.attached], ["transfer", false], tag + ": after the first record");
+    S.rounds(p, c, 10); assert.deepEqual([S.got, c.mode, p.mode], [S.acc, "transfer", "transfer"], tag);
+    c.dispose(); p.dispose();
+  }
+}
+test("U4-f: a consumer that takes its first record as a message reports \"transfer\" (the four pairs of V25)", TB, () => u4F(NS));
+test("U4-f control: noRecMode (the record does not set mode) -> it stays as configured", TB, async () => {
+  const M = await mutantMod(['if (pv === null) mode = "transfer";', ""]);
+  assert.throws(() => u4F(M), /U4-f i32 producer transfer, first consumer auto, next auto: after the first record/);
+});
+// The repeat of the offer does not go out (its post() throws), the window is open, so a record comes first. Another hello
+// brings the offer: it attaches.
+function u4Late(M) {
+  for (const type of U4_TYPES) for (const mode of ["auto", "shared"]) {
+    const tag = "U4-f late offer " + type + " " + mode, S = u4Rig(M, type, mode, mode), p = S.P(); S.all();   // nobody hears the first offer
+    const q = S.n.a.post; S.n.a.post = (k, d) => { if (k === "lw:mb:sab") throw new Error("offer lost"); return q(k, d); };
+    const c = S.C(); S.all(); assert.deepEqual(S.errs, ["Error: offer lost"], tag); S.n.a.post = q;
+    assert.equal(S.push(p, 2), "00", tag); S.all();
+    assert.deepEqual([c.mode, c.attached], ["transfer", false], tag + ": after the first record");
+    S.n.b.post("lw:mb:hello", { id: 0 }); S.all();
+    assert.deepEqual([c.mode, c.attached, p.mode, p.attached], ["shared", true, "shared", true], tag + ": after the offer");
+    S.rounds(p, c, 10); assert.deepEqual([S.got.length, S.got, c.mode], [32, S.acc, "shared"], tag);
+    c.dispose(); p.dispose();
+  }
+}
+test("U4-f: an offer that attaches after the first record sets \"shared\"", TB, () => u4Late(NS));
+test("U4-f guard: a consumer that has seen no offer and no record reports its mode as configured", TB, () => {
+  for (const mode of U4_MODES) { const c = u4Rig(NS, "i32", mode, mode).C(); assert.deepEqual([c.mode, c.drain(), c.mode], [mode, 0, mode]); c.dispose(); }
+});
+
+// --- U4-g (guard): a refused offer's memory is not written ----------------------------------------------------------------
+// It can be another consumer's live lane (two transport objects over one channel), or no lane at all. Every word of the
+// buffer is compared, the 96 of the header included; the words the engine does not read hold a pattern.
+function u4G(M) {
+  for (const type of U4_TYPES) for (const slab of [false, true]) {
+    const elt = type === "f64" ? 8 : 4, cfg = slab ? { capacity: 4, words: 1, slotWords: 2, type } : { capacity: 4, words: 2, type };
+    const size = 384 + r128(4 * 2 * elt) + 128 + (slab ? r128(4 * 2 * elt) + 128 : 0);   // layout table: 2 ring words on both
+    const mk = (word, val, sz = size) => {
+      const s = new SharedArrayBuffer(sz), v = new Int32Array(s); for (let i = 0; i < v.length; i++) v[i] = 0x5a000000 + i;
+      const set = { [GEN]: 1, [STATE]: 0, [CAPW]: 4, [WW]: 2, [TYPEW]: elt === 8 ? 1 : 0, [SLOTS]: slab ? 4 : 0, [SLOT_BYTES]: slab ? 2 * elt : 0, [ARMED]: 0 };
+      for (const k of Object.keys(set)) if (k < v.length) v[k] = set[k];
+      if (word >= 0) v[word] = val; return s;
+    };
+    const cases = [   // [name, buffer, gen of the message, mode of the consumer, expected why]
+      ["size + 128", mk(-1, 0, size + 128), 1, "auto", 1], ["size - 128", mk(-1, 0, size - 128), 1, "auto", 1],
+      ["header only", mk(-1, 0, 384), 1, "auto", 1], ["less than a header", mk(-1, 0, 256), 1, "auto", 1],
+      ["slots", mk(SLOTS, 9), 1, "auto", 1], ["slot bytes", mk(SLOT_BYTES, 99), 1, "auto", 1], ["capacity", mk(CAPW, 8), 1, "auto", 2],
+      ["words", mk(WW, 3), 1, "auto", 3], ["type", mk(TYPEW, elt === 8 ? 0 : 1), 1, "auto", 4], ["GEN", mk(GEN, 7), 1, "auto", 5],
+      ["not a generation", mk(-1, 0), 0, "auto", 5], ["not shared by this end", mk(-1, 0), 1, "transfer", 6],
+    ];
+    for (const [name, sab, gen, mode, why] of cases) {
+      const tag = "U4-g " + type + (slab ? " slab " : " fixed ") + name, [a, b] = syncPair(true), log = tap(b), was = new Int32Array(sab).slice();
+      const c = M.mailbox(b, cfg, { role: "consumer", mode, onRecord() {} });
+      a.post("lw:mb:sab", { id: 0, gen, sab }); c.drain();
+      assert.deepEqual(log.filter(isReply).map((e) => [e.type, e.data]).slice(0, 1), [["lw:mb:nak", { id: 0, gen, why }]], tag + ": refused");
+      c.dispose();
+      assert.deepEqual(new Int32Array(sab), was, tag + ": the memory is untouched");
+    }
+    // A consumer that has failed closed refuses a later producer with why 7.
+    const [a, b] = syncPair(true), log = tap(b), sab = mk(GEN, 2), was = new Int32Array(sab).slice(), c = M.mailbox(b, cfg, { role: "consumer", onRecord() {} });
+    a.post("lw:mb:rec", { id: 0, gen: 1 }); a.post("lw:mb:sab", { id: 0, gen: 2, sab }); c.dispose();
+    assert.deepEqual(log.filter((e) => e.type === "lw:mb:nak").map((e) => e.data), [{ id: 0, gen: 2, why: 7 }], "U4-g " + type + " failed closed");
+    assert.deepEqual(new Int32Array(sab), was, "U4-g " + type + " failed closed: the memory is untouched");
+  }
+}
+test("U4-g: a refused offer leaves its memory untouched, for every reason (i32, f64; fixed, slab)", TB, () => u4G(NS));
+test("U4-g control: refusalWrites (the refusal stores STATE 1 in the lane it refuses) -> the memory has changed", TB, async () => {
+  const M = await mutantMod(['    } else mode = "transfer";\n', '    } else { mode = "transfer"; if (hv !== null && Atomics.load(hv, 64) === g) Atomics.store(hv, 65, 1); }\n']);
+  assert.throws(() => u4G(M), /U4-g i32 fixed size \+ 128: the memory is untouched/);
+});
+
+// --- U4-h: the largest capacity ---------------------------------------------------------------------------------------------
+test("U4-h: capacity 2^29 is refused with the bound 2^28 in the message (i32, f64, slab), and no text of the engine says another", TB, () => {
+  const [a] = syncPair(true), mk = (l) => () => mailbox(a, l, { role: "producer", mode: "transfer" });
+  for (const l of [{ words: 1 }, { words: 1, type: "f64" }, { slotWords: 1 }, { slotWords: 1, type: "f64" }]) for (const e of [29, 30]) {
+    assert.throws(mk({ ...l, capacity: 2 ** e }), { message: "lite-worker: mailbox layout.capacity must be a power of two in [1, 2^28]" }, "2^" + e + " " + JSON.stringify(l));
+  }
+  mk({ capacity: 2 ** 28, words: 1 })().dispose();
+  assert.throws(mk({ capacity: 2 ** 28, words: 1, type: "f64" }), { message: "lite-worker: mailbox payload CAP * words * 8 exceeds 2^30 bytes" });
+  assert.deepEqual([...SRC.matchAll(/in \[1, 2\^(\d+)\]/g)].map((m) => m[1]), ["28", "28"]);
+});
+// A record that comes when the consumer is attached leaves "shared": the normal start of a shared lane. And a consumer whose
+// only offer was retired before it came (the producer took the first consumer's refusal) is told by the record: "transfer".
+function u4Att(M) {
+  for (const type of U4_TYPES) for (const mode of ["auto", "shared"]) {
+    const S = u4Rig(M, type, mode, mode), c = S.C(), p = S.P(); S.n.to(S.n.a);
+    assert.equal(S.push(p, 3), "000"); S.all();
+    assert.deepEqual([c.mode, c.attached, c.pending], ["shared", true, 3], "U4-f attached " + type + " " + mode + ": records after the attach");
+    c.dispose(); p.dispose();
+  }
+}
+function u4Retired(M) {
+  for (const type of U4_TYPES) {
+    const S = u4Rig(M, type, "auto", "auto"), p = S.P(), c1 = S.C("transfer"); S.n.to(S.n.a); S.n.to(S.n.b, 1); c1.dispose();
+    const c = S.C(); S.n.to(S.n.a); S.n.to(S.n.b);
+    assert.deepEqual([Atomics.load(new Int32Array(S.n.sabs[0]), STATE), c.mode, c.attached], [1, "auto", false], "U4-f retired offer " + type);
+    assert.equal(S.push(p), "0"); S.all();
+    assert.deepEqual([c.mode, c.attached, c.drain()], ["transfer", false, 1], "U4-f retired offer " + type + ": after the record");
+    c.dispose(); p.dispose();
+  }
+}
+test("U4-f: a fallback record that comes after the attach leaves \"shared\"; one behind a retired offer sets \"transfer\"", TB, () => { u4Att(NS); u4Retired(NS); });
+test("U4-f control: recAlways / recNoGen (the record sets mode when attached too / only while no generation is known)", TB, async () => {
+  const T = 'if (pv === null) mode = "transfer";', A = await mutantMod([T, 'mode = "transfer";']), B = await mutantMod([T, 'if (cg === 0) mode = "transfer";']);
+  assert.throws(() => u4Att(A), /U4-f attached i32 auto: records after the attach/);
+  assert.throws(() => u4Retired(B), /U4-f retired offer i32: after the record/);
+});

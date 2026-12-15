@@ -742,8 +742,8 @@ function makeMailbox(transport, layout, options) {
     if (typeof uw !== "number" || (uw | 0) !== uw || uw < 0) throw new Error(P + " layout.words must be an integer >= 0 on a slab lane");
   }
   var w = slab ? uw + 1 : uw;
-  if (typeof cap !== "number" || (cap | 0) !== cap || cap < 1 || cap > 0x20000000 || (cap & (cap - 1)) !== 0) {
-    throw new Error(P + " layout.capacity must be a power of two in [1, 2^29]");
+  if (typeof cap !== "number" || (cap | 0) !== cap || cap < 1 || cap > 0x10000000 || (cap & (cap - 1)) !== 0) {
+    throw new Error(P + " layout.capacity must be a power of two in [1, 2^28]");
   }
   if (typeof w !== "number" || (w | 0) !== w || w < 1) {
     throw new Error(P + " layout.words must be an integer >= 1");
@@ -1265,7 +1265,7 @@ function makeMailbox(transport, layout, options) {
   // here; with none waiting the producer served gets a bye, unless terminate()
   // ran. Both after the teardown: post() may throw. The throw reaches the
   // caller of drain(), or the transport when a record it delivered ended the
-  // lane.
+  // lane. When the ring could not be allocated, that error goes out instead.
   function kill() {
     var x = nx;
     watching = false; settle();
@@ -1425,11 +1425,17 @@ function makeMailbox(transport, layout, options) {
       var v = slab ? m.r : m.v;
       if (!(tcode === 1 ? v instanceof Float64Array : v instanceof Int32Array) || (slab ? m.w !== uw || m.s !== slotW || v.length < uw || v.length > uw + slotW : v.length !== w) ||
           sw !== 0 || ((fbTail - fbHead) | 0) >= cap) { kill(); return; }   // malformed, after the switch, or overflow
-      if (ring === null) ring = slab ? [] : tcode === 1 ? new Float64Array(n) : new Int32Array(n);
+      // No memory for the ring: this record is lost and a later one would hide the
+      // gap, so the lane fails closed and the error goes on to the transport.
+      if (ring === null) {
+        try { ring = slab ? [] : tcode === 1 ? new Float64Array(n) : new Int32Array(n); }
+        catch (e) { try { kill(); } catch (e2) { /* e wins */ } throw e; }
+      }
       var b = (fbTail & mask) * w;
       if (slab) ring[fbTail & mask] = v;
       else for (var k = 0; k < w; k++) ring[b + k] = v[k];
       fbTail = (fbTail + 1) | 0;
+      if (pv === null) mode = "transfer";   // an offer that attaches later sets "shared"
       // A record can come before any offer, when this consumer was made after the
       // producer had its answer: that producer offers no more, and acks must carry
       // its gen.
@@ -1474,9 +1480,9 @@ function makeMailbox(transport, layout, options) {
     role: "consumer", id: id,
     capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
     get pending() { return held(); },
-    // mode: as configured until the first answer, then "shared" or "transfer" by
-    // the latest one. One consumer can serve several producers in turn, and mode
-    // can change with each.
+    // mode: as configured, "shared" once attached, "transfer" after a refusal or a
+    // fallback record taken while not attached. One consumer can serve several
+    // producers in turn, and mode can change with each.
     get mode() { return mode; },
     // attached: this end holds the SAB views. terminate() does not clear it;
     // dispose() and a fail-closed stop do, the drop after a gap (below) included.
@@ -1863,8 +1869,9 @@ class WorkerHandle {
   // layout.slotWords (an integer >= 1, on both ends) makes a slab lane: pushSlab()
   // in place of push(), a five-argument onRecord (see mailbox() below).
   // Reserved typed messages: "lw:mb:*".
+  // Throws after destroy(), as spawn() does.
   mailbox(layout, options) {
-    return makeMailbox(this, layout, options);
+    return mailbox(this, layout, options);
   }
 
   // Hand a canvas to the worker via transferControlToOffscreen and keep it in
@@ -2056,10 +2063,11 @@ export function frameChannel(transport, layout, options) {
  * and the bye (a consumer's message that it has ended) ride the typed plane
  * ("lw:mb:*" is reserved). Both ends use the same `options.id` (default 0, at
  * most 2^30 - 1); a second live lane with the same id AND role on one transport
- * throws (a producer and a consumer may share an id).
+ * throws (a producer and a consumer may share an id). A destroyed WorkerHandle
+ * throws too.
  *
  * `layout` is `{ capacity, words, type, slotWords? }`: capacity a power of two
- * in [1, 2^29], words per record an integer >= 1, type "i32" (default) or
+ * in [1, 2^28], words per record an integer >= 1, type "i32" (default) or
  * "f64", and CAP * words * (4 or 8) at most 2^30 bytes. With `slotWords` (an
  * integer >= 1) the lane is a slab lane: a record is `words` fixed elements
  * (here an integer >= 0, default 0; -0 is taken as 0 and reported as -0) plus a
@@ -2183,6 +2191,10 @@ export function frameChannel(transport, layout, options) {
  * .. offset + len), the fixed words fixed[fixedOffset .. fixedOffset + words);
  * both views are live only inside the call. A record whose length is not an
  * integer in [0, slotWords] fails the consumer closed, with no callback for it.
+ * A fixed lane allocates its fallback ring at the first fallback record. If that
+ * throws, the consumer fails closed and the error leaves through the transport's
+ * message listener: accepted records that were not delivered are lost, and push()
+ * returns RETIRED once the bye has arrived.
  * After terminate() on the consumer's WorkerHandle, drain() posts no ack and
  * delivers only what had been received, or could be seen published in the SAB,
  * when terminate() ran: always a prefix of the accepted records. If fallback
@@ -2218,8 +2230,11 @@ export function frameChannel(transport, layout, options) {
  * "shared" once attached (producer: once the consumer's attached ack has taken
  * effect, so not yet inside a fallback post() that delivers that ack) and
  * "transfer" after a nak; a consumer reports "transfer" after it refused an
- * offer, in every configured mode, and keeps delivering the fallback. With a new
- * producer both getters of the consumer follow that one's offer.
+ * offer, or took a fallback record while not attached, in every configured mode,
+ * and keeps delivering the fallback. With a new producer both getters of the
+ * consumer follow that one's offer. After a replaced consumer, the next one can
+ * report `attached` true and "shared" on an offer its producer has given up: an
+ * "auto" producer's records then come as messages, and none is lost.
  * `attached` getter: producer -- that ack has taken effect and push() writes
  * the SAB (false again after dispose() or terminate(), or once the lane is
  * RETIRED); consumer -- it holds the SAB views (false before its answer, on the
@@ -2238,6 +2253,10 @@ export function frameChannel(transport, layout, options) {
  * @param {{ role: "producer"|"consumer", mode?: "auto"|"shared"|"transfer", id?: number, onRecord?: Function, wake?: "auto"|"manual" }} options
  */
 export function mailbox(transport, layout, options) {
+  // Here, not in makeMailbox(): that one also runs in the worker, without this class.
+  if (transport instanceof WorkerHandle && transport._dead) {
+    throw new Error("lite-worker: handle destroyed; call defineWorker() again");
+  }
   return makeMailbox(transport, layout, options);
 }
 defineMailboxCodes(mailbox);
