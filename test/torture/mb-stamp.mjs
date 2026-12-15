@@ -23,6 +23,9 @@
 //       held slot is free, the hold push is OK and overwrites it) and sealFrees
 //       (the seal moves the SAB's HEAD up to TAIL: the 4 attempts are OK and
 //       overwrite the first sealed records, record N + 32 carries id N + 64).
+//       Two more controls run on the live engine (N 2,048), and their worker
+//       throws: "thrown in A" (after N / 2 records) and "thrown in B" (after HOLD,
+//       before its push). Each must fail with the worker's own error.
 //
 // What it cannot see:
 //   - a fault that leaves every word of a record equal to its id: the stamp is
@@ -32,6 +35,8 @@
 //     interleaves differently on every run, so only B and C are deterministic;
 //   - f64 lanes, words other than 2, slots other than 16, positions near the
 //     Int32 wrap (L3s has the wrap), the fallback (mode "shared" only);
+//   - why a lane closed: one that closes by itself in A or B still prints the
+//     30 s text;
 //   - in the phase-A allocation reading (reported, not judged): garbage the
 //     window does not see between its two heap reads, and the worker's isolate.
 //
@@ -199,16 +204,17 @@ const newSpaceUsed = () => {
 // One run: a fresh worker producer, main the consumer built by `mb` (live,
 // twin or a mutant). opts.keep (B3 probe only): a callback that keeps one
 // object per record, to show the phase-A reading can see an allocation.
+// opts.boom: "A" or "B", the phase in which the worker throws (controls).
 // ---------------------------------------------------------------------------
 export async function stampRun(mb, n, opts = {}) {
   const ctlSab = new SharedArrayBuffer(CTL_WORDS * 4), ctl = new Int32Array(ctlSab);
-  const worker = new NodeWorker(SELF, { workerData: { mode: "stamp", n, seed: SEED, ctl: ctlSab } });
+  const worker = new NodeWorker(SELF, { workerData: { mode: "stamp", n, seed: SEED, ctl: ctlSab, boom: opts.boom } });
   let err = null, exited = false;
   worker.on("error", (e) => { err = e; });
   worker.on("exit", () => { exited = true; });
   const check = (what) => {
-    if (err) throw fail("M6 " + what + ": worker error: " + (err && err.message));
-    if (exited) throw fail("M6 " + what + ": worker exited early");
+    if (err) throw fail(what + ": worker error: " + (err && err.message));
+    if (exited) throw fail(what + ": worker exited early");
   };
   const waitUntil = async (pred, what) => {
     const deadline = Date.now() + LIMIT_MS;
@@ -219,6 +225,8 @@ export async function stampRun(mb, n, opts = {}) {
     }
     check(what);
   };
+  // ERR 1: the worker threw, and its 'error' event needs a turn of this thread's loop to arrive.
+  const thrown = async (what) => { if (Atomics.load(ctl, ERR) === 1) await waitUntil(() => err !== null, what); };
   const t = nodeThreadTransport(worker);
   const cnt = new Int32Array(CNT_WORDS), dl = new Float64Array(1);
   cnt[FIRST_E] = -1; cnt[HOLD_AT] = n; cnt[M_HOLD_CODE] = -1;
@@ -247,6 +255,7 @@ export async function stampRun(mb, n, opts = {}) {
       tw[2 * w + 1] = performance.now();
       win[w] = s1 - s0 - floor;
       if (!ok) {
+        await thrown("M6 phase A");
         check("M6 phase A");
         throw fail("M6 phase A: seen " + cnt[SEEN] + " of " + n + (Atomics.load(ctl, ERR) === 2
           ? ": the worker stopped on a code other than OK / FULL" : " in 30 s (FAIL timeout)"));
@@ -261,7 +270,12 @@ export async function stampRun(mb, n, opts = {}) {
     signal(ctl, M_STAGE, 2);
     await waitUntil(() => Atomics.load(ctl, W_STAGE) >= 3, "M6 phase B fill");
     dl[0] = Date.now() + LIMIT_MS;
-    if (!drainSync(lane, cnt, n + CAP, ctl, dl)) { check("M6 phase B"); throw fail("M6 phase B: seen " + cnt[SEEN] + " of " + (n + CAP) + " in 30 s (FAIL timeout)"); }
+    const okB = drainSync(lane, cnt, n + CAP, ctl, dl);
+    await thrown("M6 phase B");            // okB or not: all 32 records are in before the worker throws
+    if (!okB) {
+      check("M6 phase B");
+      throw fail("M6 phase B: seen " + cnt[SEEN] + " of " + (n + CAP) + " in 30 s (FAIL timeout)");
+    }
 
     // C: the worker fills the ring; main seals it as terminate() does; 4 attempts; main drains.
     signal(ctl, M_STAGE, 4);
@@ -359,12 +373,24 @@ export async function m6Tier() {
   for (const [name, r] of [["twin", tw], ["headFirst", hf], ["sealFrees", sf]]) {
     if (r.wSize + r.mSize !== 0) throw fail("M6 " + name + ": __lwMb holds " + r.wSize + " ids on the worker, " + r.mSize + " on main after dispose()");
   }
+
+  // A worker that throws while main drains: its own error, not the 30 s text and not a later phase.
+  for (const x of ["A", "B"]) {
+    const want = "M6 phase " + x + ": worker error: mb-stamp: thrown in " + x;
+    let got = "";
+    try { await stampRun(mailbox, L6S.N_CTRL, { boom: x }); } catch (e) { got = e.message; }
+    log("    M6 control thrown in " + x + ": why='" + got + "'");
+    if (got !== want) {
+      throw fail("M6 control thrown in " + x + ": why '" + got + "' (want '" + want + "')" +
+        (got === "" ? " (decorative)" : ""));
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Worker side: the producer of one run.
 // ---------------------------------------------------------------------------
-async function stampWorker(ctl, seed, n) {
+async function stampWorker(ctl, seed, n, boom) {
   const t = nodeThreadTransport(parentPort);
   const P = slabProducerState(mailbox(t, SHAPE, { role: "producer", mode: "shared", id: ID }),
     seed ^ SALT.L6S_KEY, WORDS, SLOT_WORDS, TYPE, stampGen());
@@ -372,14 +398,15 @@ async function stampWorker(ctl, seed, n) {
   signal(ctl, W_STAGE, 1);
   waitWord(ctl, M_STAGE, 1, "go A");
   // A: n records, a FULL retried at once; any other code stops the phase.
-  const deadline = Date.now() + LIMIT_MS;
+  const deadline = Date.now() + LIMIT_MS, stop = boom === "A" ? n >> 1 : n;
   let spins = 0;
-  while (P.accepted < n) {
+  while (P.accepted < stop) {
     const r = pushSlabOne(P);
     if (r === mailbox.OK) continue;
     if (r !== mailbox.FULL) { signal(ctl, ERR, 2); break; }   // main stops waiting for the rest of A
     if ((++spins & 0xffff) === 0 && Date.now() > deadline) throw new Error("mb-stamp phase A: no progress for 30 s (FAIL timeout)");
   }
+  if (boom === "A") throw new Error("mb-stamp: thrown in A");
   Atomics.store(ctl, FULL_A, P.full);
   Atomics.store(ctl, OTHER_A, P.tooSmall + P.exhausted + P.other);
   signal(ctl, W_STAGE, 2);
@@ -388,6 +415,7 @@ async function stampWorker(ctl, seed, n) {
   for (let k = 0; k <= CAP && pushSlabOne(P) === mailbox.OK; k++);
   signal(ctl, W_STAGE, 3);
   waitWord(ctl, M_STAGE, 3, "HOLD");
+  if (boom === "B") throw new Error("mb-stamp: thrown in B");
   Atomics.store(ctl, HOLD_CODE, pushSlabOne(P));
   signal(ctl, W_STAGE, 4);
   // C: fill again, then the 4 attempts after the seal, with no turn of the event loop between.
@@ -409,9 +437,10 @@ async function stampWorker(ctl, seed, n) {
 if (!isMainThread && workerData && workerData.mode === "stamp") {
   const ctl = new Int32Array(workerData.ctl);
   try {
-    await stampWorker(ctl, workerData.seed | 0, workerData.n | 0);
+    await stampWorker(ctl, workerData.seed | 0, workerData.n | 0, workerData.boom);
   } catch (e) {
     signal(ctl, ERR, 1);
+    Atomics.notify(ctl, W_STAGE);          // main may wait there (holdHere) and reads ERR when it wakes
     // Surface as the worker's 'error' event on the main thread (a FAIL there).
     process.nextTick(() => { throw e; });
   }

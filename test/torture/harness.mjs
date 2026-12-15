@@ -133,9 +133,30 @@ export function settle(ms) {
 export const SETTLES = 3;
 export async function settleAll() { for (let i = 0; i < SETTLES; i++) await settle(); }
 
+/** Why a process with these flags still has a JIT; "" = it has none. It proves what was asked for, not what V8 did. */
+export function jitWhy(execArgv) {
+  for (const flag of ["--no-opt", "--no-maglev", "--no-sparkplug"]) {
+    if (!execArgv.includes(flag)) return flag + " is not in process.execArgv";
+  }
+  return "";
+}
+
+/** Why a process with these flags has no pinned new space; "" = it has one of 1 MB. It proves what was asked for, not
+ * the size V8 used. The flag and its value must match exactly. */
+export function pinWhy(execArgv) {
+  const flag = "--max-semi-space-size=1";
+  return execArgv.includes(flag) ? "" : flag + " is not in process.execArgv";
+}
+
+/** The only verdict that passes a retention gate: "inconclusive" does not. */
+export const passed = (rep) => rep.verdict === "pass";
+
 /**
  * One retention verdict: `op` under measureOps(win), judged by checkOps(limits). `reset` runs before each reading;
  * `read` is there for the controls of this rule (torture T9). Returns the judged reading, its report and the count n.
+ *
+ * A real reading is taken only in a process with no JIT (torture.mjs starts one): with a JIT, the heap can shrink inside
+ * the window without the op, and that is subtracted from what the op kept, or leaves no number (decisions/0003 T-04).
  *
  * The rule: read again only when the heap ended the window below its start ("inconclusive", reason "bracket_inverted":
  * there is no number to judge), at most 2 more times. It is not a vote (LEDGER D9): it never follows a pass or a fail. Still
@@ -143,6 +164,10 @@ export async function settleAll() { for (let i = 0; i < SETTLES; i++) await sett
  * was -0.19 to 0.29 B/op, so a 4th reading could pass a real leak.
  */
 export function retention(op, win, limits, reset, read = measureOps) {
+  if (read === measureOps) {
+    const why = jitWhy(process.execArgv);
+    if (why !== "") throw new Error("retention(): " + why);
+  }
   let m, rep, n = 0;
   do {
     if (reset) reset();

@@ -3,6 +3,9 @@
 // The lite-worker torture suite. Runs twenty-four tiers in order; prints exactly
 // "ok" to stdout on success (exit 0) and a diagnostic + exit 1 on any failure.
 // Tier progress and the gate summary go to stderr so stdout stays clean.
+// Two child processes take the readings that need V8 flags (this file, entry mode
+// "retention" or "gc"). The retention readings of T3, T6, T9 and M9 are taken with no JIT;
+// T3 starts that child, and their lines appear there. M9 starts the other one for its GC lane.
 //
 // Tiers: T0 (channel laws), T1 (degenerate layouts), T2 (lifecycle abuse), T3
 // (real-thread seqlock, W1), T4 (adversarial backpressure, W2), T5 (differential
@@ -27,8 +30,8 @@
 // one of them on every CPU; torture/frame-tear.mjs), M2 (L2 fan-in /
 // fan-out, main + 4 real workers, 8 lanes, and the C1-s / C2-s MODEL controls;
 // torture/mailbox-fan.mjs), M9 (L9: retention in main + 4 workers on a fixed and a
-// slab lane with C9 / C9w, and GC events counted in main + 1 worker;
-// torture/mailbox-alloc.mjs), M10 (L10: bursts into a consumer that wakes by
+// slab lane with C9 / C9w, in the retention child; GC events counted in main + 1 worker, in
+// the gc child; torture/mailbox-alloc.mjs), M10 (L10: bursts into a consumer that wakes by
 // watch(), into one that drains by itself, and into a watched slab lane, on one thread;
 // then a worker producer and a worker consumer under watch(); no burst may leave a
 // waiter asleep; with C10-s; torture/mb-wake.mjs), MC (the
@@ -41,6 +44,7 @@
 // Every gate ships a T9 control that MUST report failure; a gate that cannot
 // fail is decorative (W-01 was the limiting case -- a gate that never ran).
 
+import { spawnSync } from "node:child_process";
 import { Worker as NodeWorker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { measureOps, VERSION as PROFILER } from "@zakkster/lite-gc-profiler";
@@ -52,6 +56,9 @@ import {
   xorshift32,
   settle,
   retention,
+  jitWhy,
+  pinWhy,
+  passed,
   makeTracker,
   NOOP_CLEANUP,
   nodeThreadTransport,
@@ -63,13 +70,14 @@ import { m6Tier } from "./torture/mb-stamp.mjs";
 import { m7Tier } from "./torture/mailbox-respawn.mjs";
 import { ftTier } from "./torture/frame-tear.mjs";
 import { m2Tier } from "./torture/mailbox-fan.mjs";
-import { m9Tier } from "./torture/mailbox-alloc.mjs";
+import { m9Retention, m9Models, m9Gc } from "./torture/mailbox-alloc.mjs";
 import { m10Tier } from "./torture/mb-wake.mjs";
 import { moTier } from "./torture/mb-orders.mjs";
 
 // harness.mjs shadows the global URL with a Blob-URL mock, so resolve the entry
 // path via import.meta.resolve rather than `new URL(...)`.
 const THREAD_ENTRY = fileURLToPath(import.meta.resolve("./torture/thread-entry.mjs"));
+const SELF = fileURLToPath(import.meta.url);
 
 const log = (s) => process.stderr.write(s + "\n");
 
@@ -77,9 +85,8 @@ const SEED = process.env.TORTURE_SEED ? (parseInt(process.env.TORTURE_SEED, 10) 
 const SAB_OK = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined";
 const LEAK_CYCLES = 4096;
 
-// T6's reading, shared by its real-thread copy in T3 and its Set control in T9. The
-// window is long on purpose: over 10,000 ops, one 256 KB page that V8 adds between
-// the two GCs reads as 26 B/op with nothing retained; over 100,000 it is 2.6.
+// T6's reading, shared by its real-thread copy in T3 and two controls in T9. The window is long on purpose: a kept Set
+// allocates only when it grows, so a short window can read near 0 (LEDGER D9).
 const T6_WINDOW = { ops: 100000, warmup: 2000, stabilize: true };
 const T6_LIMITS = { maxBytesPerOp: 8, maxMajorsPerKOp: 0 };
 const perOp = (b) => (b === null ? "n/a" : b.toFixed(2));   // null: no reading, which is not 0
@@ -112,6 +119,75 @@ function fail(msg, op) {
   e.seed = SEED;
   if (op !== undefined) e.op = op;
   return e;
+}
+
+// ---------------------------------------------------------------------------
+// The children, each this file in an entry mode (childMain(), at the end). "retention": every retention() reading
+// of this suite, with no JIT (why: retention(), harness.mjs); T3's T6 leg starts it. "gc": M9's GC lane, with the JIT
+// on and the new space pinned (why: mailbox-alloc.mjs); M9 starts it. The parent starts each one once, proves that its
+// report is complete, and each tier then throws its own gate's reason.
+// ---------------------------------------------------------------------------
+const CHILD_MS = 240000;
+// What each child must report. Literals of their own, so that a gate missing in a child's registry is seen.
+const GATES = [
+  ["T3 T6-real shared", "pass"],
+  ["T6 transfer", "pass"],
+  ["T6 shared", "pass"],
+  ["T9 read", "fail"],
+  ["T9 Set", "fail"],
+  ["T9 12 B/op", "fail"],
+  ["M9 L9", "30+2"],
+];
+// `under` = the tier that starts it. Every child has --expose-gc too.
+const CHILDREN = {
+  retention: { under: "T3", flags: ["--no-opt", "--no-maglev", "--no-sparkplug"], gates: GATES },
+  gc: { under: "M9", flags: ["--max-semi-space-size=1"], gates: [["M9 GC", "18+4"]] },
+  none: { under: "T9", flags: [], gates: [] },   // T9's control: no such entry mode, so the child must exit 1
+};
+
+/** Why a spawnSync() result is not a complete report of `gates`; "" = it is. A gate's own reason is for its tier. */
+function childWhy(r, gates) {
+  if (r.error?.code === "ETIMEDOUT") return "not done in " + CHILD_MS / 1000 + " s (FAIL timeout)";
+  if (r.error) return "spawn error " + r.error.code;
+  if (r.signal !== null) return "died by " + r.signal;
+  if (r.status !== 0) return "exit " + r.status;
+  if (r.stdout === "") return "no report";
+  let rep = null;
+  try { rep = JSON.parse(r.stdout); } catch { /* the next line says it */ }
+  if (!Array.isArray(rep?.gates)) return "not a JSON report: " + r.stdout.slice(0, 60);
+  if (rep.seed !== SEED) return "seed " + rep.seed + ", not " + SEED;
+  const missing = gates.filter(([name]) => !rep.gates.some((g) => g.name === name)).map(([name]) => name);
+  if (missing.length !== 0 || rep.gates.length !== gates.length) {
+    return rep.gates.length + " of " + gates.length + " gates reported, missing " + (missing.join(", ") || "none");
+  }
+  for (const [name, want] of gates) {
+    const g = rep.gates.find((x) => x.name === name);
+    if (g.why === "" && g.got !== want) return name + " reported '" + g.got + "', not '" + want + "'";
+  }
+  return "";
+}
+
+function runChild(mode) {
+  if (process.argv[2] !== undefined) throw fail(mode + " child: not started, this process is a child (no recursion)");
+  const { under, flags, gates: want } = CHILDREN[mode], t0 = Date.now();
+  const r = spawnSync(process.execPath, ["--expose-gc", ...flags, SELF, mode],
+    { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", timeout: CHILD_MS, killSignal: "SIGKILL" });
+  const why = childWhy(r, want);
+  if (why !== "") throw fail(mode + " child: " + why);
+  const { gates } = JSON.parse(r.stdout);
+  log("    " + under + " " + mode + " child: " + gates.length + " of " + want.length + " gates reported in " +
+    ((Date.now() - t0) / 1000).toFixed(1) + " s");
+  return gates;
+}
+
+const reports = {};   // by mode
+/** One gate of a child, by name; the first call of a mode runs that child. Throws the gate's own reason. */
+function gate(name, mode = "retention") {
+  reports[mode] ??= runChild(mode);
+  const g = reports[mode].find((x) => x.name === name);
+  g.asked = true;
+  if (g.why !== "") throw fail(g.why);
+  return g;
 }
 
 // ---------------------------------------------------------------------------
@@ -432,6 +508,31 @@ async function runHostile(source, cfg, target, timeoutMs) {
 // metamorphic opposite of W-05's always-zero), the W-06 live-view boundary
 // (light), and that the consumer read path retains ~0 over a real transfer.
 // ---------------------------------------------------------------------------
+
+// T6 over the real thread (shared mode), in the retention child: once the SAB is attached the consumer read path is
+// fully synchronous (Atomics on shared memory, no messaging), so measureOps CAN gate it -- and the data genuinely
+// crosses an OS thread. A hostile producer keeps flooding on its own core during the measurement.
+async function t3Real() {
+  const cfg = { stride: 8, capacity: 256, count: 2 };
+  const layout = { stride: cfg.stride, capacity: cfg.capacity };
+  const { worker, transport, cons, err } = spawnRealConsumer(realSource(t3Producer), layout, cfg.count);
+  try {
+    transport.post("go", cfg);
+    await waitFor(() => cons.shared || err(), 8000, "T3 T6-real shared handshake");
+    if (err()) throw err();
+    if (!cons.shared) throw fail("T3 T6-real shared: consumer never negotiated shared mode over the real thread");
+    const dst = new Float32Array(cfg.stride * cfg.capacity);
+    const roundTrip = () => { cons.read(); cons.readInto(dst); };
+    const { m, rep, n } = retention(roundTrip, T6_WINDOW, T6_LIMITS);
+    log("    T3 T6-real(shared): " + perOp(m.bytesPerOp) + " B/op over a real thread, verdict=" + rep.verdict + " n=" + n);
+    if (!passed(rep)) throw fail("T3 T6-real shared: retention gate " + rep.verdict + " over a real thread (n=" + n + ")");
+    return { m, rep };
+  } finally {
+    cons.dispose();
+    await worker.terminate();
+  }
+}
+
 async function t3() {
   if (!SAB_OK) throw fail("T3: SharedArrayBuffer unavailable -- cannot prove the seqlock");
 
@@ -464,28 +565,9 @@ async function t3() {
     if (afterTwo !== 300) throw fail("T3 W-06: live view not overwritten on the count-th publish (" + afterTwo + " != 300)");
   }
 
-  // T6 over the real thread (shared mode): once the SAB is attached the consumer
-  // read path is fully synchronous (Atomics on shared memory, no messaging), so
-  // measureOps CAN gate it -- and the data genuinely crosses an OS thread. A
-  // hostile producer keeps flooding on its own core during the measurement.
-  {
-    const rcfg = { stride: 8, capacity: 256, count: 2 };
-    const lanes = rcfg.stride * rcfg.capacity;
-    const { worker, transport, cons, err } = spawnRealConsumer(realSource(t3Producer), { stride: rcfg.stride, capacity: rcfg.capacity }, rcfg.count);
-    transport.post("go", rcfg);
-    try {
-      await waitFor(() => cons.shared || err(), 8000, "T3 T6-real shared handshake");
-    } catch (e) { await worker.terminate(); throw e; }
-    if (err()) { await worker.terminate(); throw err(); }
-    if (!cons.shared) { await worker.terminate(); throw fail("T3 T6-real shared: consumer never negotiated shared mode over the real thread"); }
-    const dst = new Float32Array(lanes);
-    const roundTrip = () => { cons.read(); cons.readInto(dst); };
-    const { m, rep, n } = retention(roundTrip, T6_WINDOW, T6_LIMITS);
-    cons.dispose();
-    await worker.terminate();
-    log("    T3 T6-real(shared): " + perOp(m.bytesPerOp) + " B/op over a real thread, verdict=" + rep.verdict + " n=" + n);
-    if (rep.verdict !== "pass") throw fail("T3 T6-real shared: retention gate " + rep.verdict + " over a real thread (n=" + n + ")");
-  }
+  // T6 over the real thread (shared mode): t3Real(). This starts the retention child, so the lines of every gate in it
+  // (T6, T9, M9 too) are printed here.
+  gate("T3 T6-real shared");
 
   // T6 over the real thread (transfer mode): a real ArrayBuffer transfer per
   // frame. This is inherently ASYNC (postMessage both ways) and does NOT fit
@@ -599,38 +681,40 @@ async function t5() {
 
 // ---------------------------------------------------------------------------
 // T6 -- zero-retention gate, both modes, plus the structural pool invariance a
-// heap gate cannot substitute for.
+// heap gate cannot substitute for. Both readings are taken in the retention child.
+// What it cannot see: the judged code is the interpreter's, and what an op allocates
+// and drops is not judged at all (a transfer frame makes a new view on each side).
 // ---------------------------------------------------------------------------
+function t6Run(typed, mode) {
+  const [pt, ct] = syncPair(typed);
+  const stride = 8, capacity = 256, count = 2;
+  const prod = frameChannel(pt, { stride, capacity }, { role: "producer", mode, count });
+  const cons = frameChannel(ct, { stride, capacity }, { role: "consumer", mode, count });
+  if (prod.mode !== mode) throw fail("T6: producer negotiated " + prod.mode + " not " + mode);
+  const bytesBefore = prod.byteLength;
+  let v = 0;
+  const fill = (f) => { f[0] = v; };
+  const roundTrip = () => { v++; prod.produce(fill); cons.read(); };
+  const { m, rep, n } = retention(roundTrip, T6_WINDOW, T6_LIMITS);
+  log("    T6 " + mode + ": " + perOp(m.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
+  if (!passed(rep)) {
+    throw fail("T6 " + mode + ": retention gate " + rep.verdict + " (bytesPerOp=" + perOp(m.bytesPerOp) + ", n=" + n + ")");
+  }
+  // Structural invariants no heap gate can see.
+  if (prod.byteLength !== bytesBefore) throw fail("T6 " + mode + ": pool byteLength grew (" + prod.byteLength + " != " + bytesBefore + ")");
+  if (prod.free > prod.count) throw fail("T6 " + mode + ": free " + prod.free + " exceeded count " + prod.count);
+  prod.dispose(); cons.dispose();
+  return { m, rep };
+}
+
 async function t6() {
-  const run = (typed, mode) => {
-    const [pt, ct] = syncPair(typed);
-    const stride = 8, capacity = 256, count = 2;
-    const prod = frameChannel(pt, { stride, capacity }, { role: "producer", mode, count });
-    const cons = frameChannel(ct, { stride, capacity }, { role: "consumer", mode, count });
-    if (prod.mode !== mode) throw fail("T6: producer negotiated " + prod.mode + " not " + mode);
-    const bytesBefore = prod.byteLength;
-    let v = 0;
-    const fill = (f) => { f[0] = v; };
-    const roundTrip = () => { v++; prod.produce(fill); cons.read(); };
-    const { m: r, rep, n } = retention(roundTrip, T6_WINDOW, T6_LIMITS);
-    log("    T6 " + mode + ": " + perOp(r.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
-    if (rep.verdict !== "pass") {
-      throw fail("T6 " + mode + ": retention gate " + rep.verdict + " (bytesPerOp=" + perOp(r.bytesPerOp) + ", n=" + n + ")");
-    }
-    // Structural invariants no heap gate can see.
-    if (prod.byteLength !== bytesBefore) throw fail("T6 " + mode + ": pool byteLength grew (" + prod.byteLength + " != " + bytesBefore + ")");
-    if (prod.free > prod.count) throw fail("T6 " + mode + ": free " + prod.free + " exceeded count " + prod.count);
-    prod.dispose(); cons.dispose();
-    return r;
-  };
-
-  const rt = run(false, "transfer");
-  metrics.bytesPerOp = rt.bytesPerOp;
-  metrics.gcMajor = rt.summary.gc.major;
-  metrics.gcMinor = rt.summary.gc.minor;
-  metrics.gcMaxMs = rt.summary.gc.maxMs;
-
-  if (SAB_OK) run(true, "shared");
+  log("    T6: read in the retention child, its lines are under T3");
+  const g = gate("T6 transfer");
+  metrics.bytesPerOp = g.bytesPerOp;
+  metrics.gcMajor = g.major;
+  metrics.gcMinor = g.minor;
+  metrics.gcMaxMs = g.maxMs;
+  gate("T6 shared");
 }
 
 // ---------------------------------------------------------------------------
@@ -687,11 +771,74 @@ async function t7() {
 // ---------------------------------------------------------------------------
 // T9 -- controls: each gate above, deliberately broken, MUST be caught. If a
 // control is not detected, the gate is decorative and the suite fails.
+// The three controls of T6's gate are read in the retention child, as T6 is.
 // ---------------------------------------------------------------------------
+
+// T6 control: a read path that RETAINS a fresh allocation each op must fail
+// the same maxBytesPerOp:8 gate under stabilize (retained, not transient).
+function t9Read() {
+  const [pt, ct] = syncPair(false);
+  const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
+  const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
+  const sink = [];
+  let v = 0;
+  const fill = (f) => { f[0] = v; };
+  const badRoundTrip = () => { v++; prod.produce(fill); cons.read(); sink.push(new Float32Array(16)); };
+  const { m, rep, n } = retention(badRoundTrip, { ops: 2000, warmup: 500, stabilize: true }, T6_LIMITS);
+  sink.length = 0;
+  prod.dispose(); cons.dispose();
+  log("    T9 T6 read control: " + perOp(m.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
+  if (!caught(rep)) throw fail("T9: the allocating-read control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
+  return { m, rep };
+}
+
+// T6 control, the small leak: one Set entry kept per op, on T6's own window. A
+// Set allocates only when it grows, so over a short window it can read near 0.
+function t9Set() {
+  const [pt, ct] = syncPair(false);
+  const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
+  const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
+  const kept = new Set();
+  let v = 0;
+  const fill = (f) => { f[0] = v; };
+  const { m, rep, n } = retention(() => { v++; prod.produce(fill); cons.read(); kept.add(v); }, T6_WINDOW, T6_LIMITS);
+  const entries = kept.size;
+  kept.clear();
+  prod.dispose(); cons.dispose();
+  log("    T9 T6 Set control: " + perOp(m.bytesPerOp) + " B/op, " + entries + " entries kept, verdict=" + rep.verdict + " n=" + n);
+  if (entries < n * T6_WINDOW.ops) throw fail("T9: the Set control kept " + entries + " entries, fewer than its ops");
+  if (!caught(rep)) throw fail("T9: the Set control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
+  return { m, rep };
+}
+
+// T6 control, near the limit: 3 boxed doubles kept per 4 ops, 12 B/op on Node, on T6's own window. The array is full
+// size before the first reading and generic, so that only the doubles count.
+function t9Twelve() {
+  const [pt, ct] = syncPair(false);
+  const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
+  const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
+  const perReading = (T6_WINDOW.warmup + T6_WINDOW.ops) * 3 / 4;
+  const held = new Array(3 * perReading).fill(null);   // 3 readings at most
+  let v = 0, boxes = 0;
+  const fill = (f) => { f[0] = v; };
+  const op = (i) => { v++; prod.produce(fill); cons.read(); if ((i & 3) !== 3) held[boxes++] = v + 0.5; };
+  const { m, rep, n } = retention(op, T6_WINDOW, T6_LIMITS);
+  const full = held.length;
+  held.length = 0;
+  prod.dispose(); cons.dispose();
+  log("    T9 T6 12 B/op control: " + perOp(m.bytesPerOp) + " B/op, " + boxes + " doubles kept, verdict=" + rep.verdict +
+    " n=" + n);
+  if (boxes !== n * perReading || full !== 3 * perReading) {
+    throw fail("T9: the 12 B/op control kept " + boxes + " doubles in " + full + " slots, not " + n * perReading +
+      " in " + 3 * perReading);
+  }
+  if (!caught(rep)) throw fail("T9: the 12 B/op control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
+  return { m, rep };
+}
+
 async function t9() {
   // The read-again rule of retention(), on canned readings that the real checkOps judges: the verdict, the number of
-  // readings, the reading returned, and one reset before each. 1.15.0 has no "bracket_inverted": it cannot run the
-  // rows that start with a shrunk window, and says so.
+  // readings, the reading returned, one reset before each, and what caught() and passed() make of the report.
   {
     const base = measureOps(() => {}, { ops: 1000 });
     const R = {
@@ -711,78 +858,74 @@ async function t9() {
     const bad = [];
     let ran = 0;
     for (const [seq, verdict, count] of rows) {
-      if (PROFILER === "1.15.0" && seq[0] === "shrunk") continue;
       let reads = 0, trace = "";
       const { m, rep, n } = retention(null, null, T6_LIMITS, () => { trace += "r"; },
         () => { trace += "m"; return R[seq[Math.min(reads++, seq.length - 1)]]; });
       ran++;
       const got = rep.verdict + " n=" + n + " " + trace + (m === R[seq[n - 1]] ? "" : " (not the judged reading)") +
-        (caught(rep) ? " caught" : "");
-      const want = verdict + " n=" + count + " " + "rm".repeat(count) + (verdict === "fail" ? " caught" : "");
+        (caught(rep) ? " caught" : "") + (passed(rep) ? " passed" : "");
+      const want = verdict + " n=" + count + " " + "rm".repeat(count) + (verdict === "fail" ? " caught" : "") +
+        (verdict === "pass" ? " passed" : "");
       if (got !== want) bad.push("[" + seq.join() + "] gave '" + got + "', not '" + want + "'");
     }
-    log("    T9 read-again rule: " + ran + " of " + rows.length + " rows ran on lite-gc-profiler " + PROFILER + ", bad=" + bad.length);
+    log("    T9 read-again rule: " + ran + " of 6 rows ran on lite-gc-profiler " + PROFILER + ", bad=" + bad.length);
     if (bad.length !== 0) throw fail("T9: the read-again rule: " + bad.join("; "));
+    if (ran !== 6) throw fail("T9: the read-again rule: " + ran + " rows ran, not 6");
   }
 
-  // T6 control: a read path that RETAINS a fresh allocation each op must fail
-  // the same maxBytesPerOp:8 gate under stabilize (retained, not transient).
+  // The checks around the two children, on literals: the flags each one wants, and every leg of childWhy() for each.
   {
-    const [pt, ct] = syncPair(false);
-    const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
-    const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
-    const sink = [];
-    let v = 0;
-    const fill = (f) => { f[0] = v; };
-    const badRoundTrip = () => { v++; prod.produce(fill); cons.read(); sink.push(new Float32Array(16)); };
-    const { m, rep, n } = retention(badRoundTrip, { ops: 2000, warmup: 500, stabilize: true }, T6_LIMITS);
-    sink.length = 0;
-    prod.dispose(); cons.dispose();
-    log("    T9 T6 read control: " + perOp(m.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
-    if (!caught(rep)) throw fail("T9: the allocating-read control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
-  }
-
-  // T6 control, the small leak: one Set entry kept per op, on T6's own window. A
-  // Set allocates only when it grows, so over a short window it can read near 0.
-  {
-    const [pt, ct] = syncPair(false);
-    const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
-    const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
-    const kept = new Set();
-    let v = 0;
-    const fill = (f) => { f[0] = v; };
-    const { m, rep, n } = retention(() => { v++; prod.produce(fill); cons.read(); kept.add(v); }, T6_WINDOW, T6_LIMITS);
-    const entries = kept.size;
-    kept.clear();
-    prod.dispose(); cons.dispose();
-    log("    T9 T6 Set control: " + perOp(m.bytesPerOp) + " B/op, " + entries + " entries kept, verdict=" + rep.verdict + " n=" + n);
-    if (entries < n * T6_WINDOW.ops) throw fail("T9: the Set control kept " + entries + " entries, fewer than its ops");
-    if (!caught(rep)) throw fail("T9: the Set control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
-  }
-
-  // T6 control, near the limit: 3 boxed doubles kept per 4 ops, 12 B/op on Node, on T6's own window. The array is full
-  // size before the first reading and generic, so that only the doubles count.
-  {
-    const [pt, ct] = syncPair(false);
-    const prod = frameChannel(pt, { stride: 8, capacity: 256 }, { role: "producer", mode: "transfer" });
-    const cons = frameChannel(ct, { stride: 8, capacity: 256 }, { role: "consumer", mode: "transfer" });
-    const perReading = (T6_WINDOW.warmup + T6_WINDOW.ops) * 3 / 4;
-    const held = new Array(3 * perReading).fill(null);   // 3 readings at most
-    let v = 0, boxes = 0;
-    const fill = (f) => { f[0] = v; };
-    const op = (i) => { v++; prod.produce(fill); cons.read(); if ((i & 3) !== 3) held[boxes++] = v + 0.5; };
-    const { m, rep, n } = retention(op, T6_WINDOW, T6_LIMITS);
-    const full = held.length;
-    held.length = 0;
-    prod.dispose(); cons.dispose();
-    log("    T9 T6 12 B/op control: " + perOp(m.bytesPerOp) + " B/op, " + boxes + " doubles kept, verdict=" + rep.verdict +
-      " n=" + n);
-    if (boxes !== n * perReading || full !== 3 * perReading) {
-      throw fail("T9: the 12 B/op control kept " + boxes + " doubles in " + full + " slots, not " + n * perReading +
-        " in " + 3 * perReading);
+    const flags = ["--expose-gc", "--no-opt", "--no-maglev", "--no-sparkplug"];
+    const without = (flag) => jitWhy(flags.filter((f) => f !== flag));
+    const rows = [
+      [jitWhy(flags), ""],
+      [without("--no-opt"), "--no-opt is not in process.execArgv"],
+      [without("--no-maglev"), "--no-maglev is not in process.execArgv"],
+      [without("--no-sparkplug"), "--no-sparkplug is not in process.execArgv"],
+      [pinWhy(["--expose-gc", "--max-semi-space-size=1"]), ""],
+      [pinWhy(["--expose-gc"]), "--max-semi-space-size=1 is not in process.execArgv"],
+      [pinWhy(["--expose-gc", "--max-semi-space-size=16"]), "--max-semi-space-size=1 is not in process.execArgv"],
+    ];
+    for (const [mode, name, short, long, empty] of [
+      ["retention", "T6 shared", "6 of 7 gates reported, missing T6 shared", "8 of 7 gates reported, missing none",
+        "T6 shared reported '', not 'pass'"],
+      ["gc", "M9 GC", "0 of 1 gates reported, missing M9 GC", "2 of 1 gates reported, missing none",
+        "M9 GC reported '', not '18+4'"],
+    ]) {
+      const { gates } = CHILDREN[mode], why = (r) => childWhy(r, gates);
+      const all = gates.map(([g, got]) => ({ name: g, got, why: "" }));
+      const exit = (list, seed = SEED) => ({ signal: null, status: 0, stdout: JSON.stringify({ seed, gates: list }) });
+      const one = (patch) => exit(all.map((g) => (g.name === name ? { ...g, ...patch } : g)));
+      rows.push(
+        [why(exit(all)), ""],
+        [why({ error: { code: "ETIMEDOUT" }, signal: "SIGKILL", status: null, stdout: "" }),
+          "not done in 240 s (FAIL timeout)"],
+        [why({ error: { code: "ENOENT" }, signal: null, status: null, stdout: null }), "spawn error ENOENT"],
+        [why({ signal: "SIGKILL", status: null, stdout: "" }), "died by SIGKILL"],
+        [why({ ...exit(all), status: 9 }), "exit 9"],
+        [why({ ...exit(all), stdout: "" }), "no report"],
+        [why({ ...exit(all), stdout: "ok\n" }), "not a JSON report: ok\n"],
+        [why({ ...exit(all), stdout: "null" }), "not a JSON report: null"],
+        [why(exit(all, SEED + 1)), "seed " + (SEED + 1) + ", not " + SEED],
+        [why(exit(all.filter((g) => g.name !== name))), short],
+        [why(exit([...all, all[0]])), long],
+        [why(one({ got: "" })), empty],
+        [why(one({ got: "", why: "x" })), ""],   // it has a reason: its tier throws it
+      );
     }
-    if (!caught(rep)) throw fail("T9: the 12 B/op control must fail the T6 gate, its verdict is " + rep.verdict + " (decorative)");
+    // The wiring: runChild() throws what childWhy() says of a real child, and gate() throws the gate's reason.
+    const reasonOf = (f) => { try { f(); return ""; } catch (e) { return e.message; } };
+    reports.canned = [{ name: "x", got: "", why: "its reason" }];
+    rows.push([reasonOf(() => runChild("none")), "none child: exit 1"], [reasonOf(() => gate("x", "canned")), "its reason"]);
+    const bad = rows.filter(([got, want]) => got !== want).map(([got, want]) => "'" + got + "' is not '" + want + "'");
+    log("    T9 child checks: " + rows.length + " of 35 rows ran, bad=" + bad.length);
+    if (bad.length !== 0) throw fail("T9: the child checks: " + bad.join("; "));
+    if (rows.length !== 35) throw fail("T9: the child checks: " + rows.length + " rows ran, not 35");
   }
+
+  // T6 controls: t9Read(), t9Set(), t9Twelve().
+  log("    T9 T6 controls: read in the retention child, their lines are under T3");
+  for (const name of ["T9 read", "T9 Set", "T9 12 B/op"]) gate(name);
 
   // T0 control: a channel that QUEUES instead of dropping breaks the bounded
   // invariant (in-flight <= count). The real frameChannel cannot exhibit this
@@ -1121,6 +1264,54 @@ async function t8() {
   if (SAB_OK) { check(POINT, true, "shared"); check(QUAD, true, "shared"); }
 }
 
+// M9: L9 in the retention child, the models here, then the GC lane in the gc child.
+async function m9() {
+  log("    M9 L9: read in the retention child, its lines are under T3");
+  gate("M9 L9");
+  await m9Models();
+  gate("M9 GC", "gc");
+}
+
+// ---------------------------------------------------------------------------
+// Entry modes "retention" and "gc"; any other is an error. A gate that throws gives its reason and the next one runs;
+// the exit code is 0 either way, because the report says it. A gate returns { m, rep }, or M9's count of its reports.
+// ---------------------------------------------------------------------------
+async function childMain(mode) {
+  const runs = {
+    retention: [
+      ["T3 T6-real shared", t3Real],
+      ["T6 transfer", () => t6Run(false, "transfer")],
+      ["T6 shared", () => t6Run(true, "shared")],
+      ["T9 read", t9Read],
+      ["T9 Set", t9Set],
+      ["T9 12 B/op", t9Twelve],
+      ["M9 L9", m9Retention],
+    ],
+    gc: [["M9 GC", m9Gc]],
+  };
+  if (!Object.hasOwn(runs, mode)) {          // one line, no trace: T9 asks for it on every run
+    log("    child: unknown entry mode '" + mode + "'");
+    process.exit(1);
+  }
+  const gates = [];
+  for (const [name, run] of runs[mode]) {
+    const g = { name, got: "", why: "", bytesPerOp: null, major: null, minor: null, maxMs: null };
+    try {
+      const r = await run();
+      if (typeof r === "string") g.got = r;
+      else if (r) {
+        const { major, minor, maxMs } = r.m.summary.gc;
+        Object.assign(g, { got: r.rep.verdict, bytesPerOp: r.m.bytesPerOp, major, minor, maxMs });
+      }
+    } catch (e) {
+      g.why = e.message || "threw " + e;
+    }
+    gates.push(g);
+  }
+  const report = JSON.stringify({ seed: SEED, gates }) + "\n";
+  await new Promise(() => { process.stdout.write(report, () => process.exit(0)); });
+}
+
 // ---------------------------------------------------------------------------
 // Tier registry. Placeholder tiers carry `pending` (the owning session) instead
 // of a `run` -- they are named and present but claim no coverage, so they never
@@ -1147,11 +1338,13 @@ const TIERS = [
   { name: "M8", run: m8Tier },
   { name: "FT", run: ftTier },
   { name: "M2", run: m2Tier },
-  { name: "M9", run: m9Tier },
+  { name: "M9", run: m9 },
   { name: "M10", run: m10Tier },
   { name: "MC", run: mcTier },
   { name: "MO", run: moTier },
 ];
+
+if (process.argv[2] !== undefined) await childMain(process.argv[2]);   // it exits
 
 let failed = false;
 for (const tier of TIERS) {
@@ -1168,6 +1361,13 @@ for (const tier of TIERS) {
     failed = true;
     break;
   }
+}
+
+// A gate that no tier asked for has not passed, and its reason would be lost.
+if (!failed) {
+  const left = Object.entries(CHILDREN).flatMap(([mode, { gates }]) => gates.map(([name]) => name)
+    .filter((name) => !reports[mode]?.find((g) => g.name === name)?.asked).map((name) => mode + " " + name));
+  if (left.length !== 0) { log("  FAIL: no tier asked for " + left.join(", ")); failed = true; }
 }
 
 log(

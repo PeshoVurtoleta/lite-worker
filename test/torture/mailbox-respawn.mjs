@@ -10,7 +10,9 @@
 //       bye), g3 destroy(). After each end, and again while the next thread runs,
 //       a record is written by hand into the old SAB: the sealed consumer must
 //       not see it, and an old push() is RETIRED. What the old thread had posted
-//       is handed to its Worker object once more: no handler may run.
+//       is handed to its Worker object once more, and a late error event after
+//       it: no handler may run. The handle's own on() and onRaw() handlers stay
+//       over terminate(), and destroy() removes them.
 //       Then retention: 4096 spawn / push / drain / terminate() cycles on one
 //       handle, in process, over the real serialized runtime.
 //
@@ -31,17 +33,17 @@
 // ThreadWorker is its face over node:worker_threads. The old thread is idle or
 // gone when its handle is terminated, so a push() racing terminate() is not here
 // (MO has those orders). The fallback is not here either: every record rides the SAB.
-// Nor is a retired producer lane that stays held: retire() drops its SAB, and the
-// lane holds no object of the test's. So the retention sees main's consumers (their
-// onRecord and SAB) and the lw:mb listeners only; the M2W SAB shows only a producer
-// that was never retired.
+// Nor is a lane of the worker's side that stays held: the retention sees main's
+// lanes, a consumer by its onRecord and SAB, a producer by the offer it posted, and
+// the lw:mb listeners. retire() drops the M2W SAB, so that one shows only a
+// producer that was never retired. Nor are w.onmessageerror after terminate() and
+// the spawn() that a destroyed handle refuses.
 // Pins, which no control or known mutant reaches: a push() after the end moves no
 // TAIL, the exit code 0 of g2, push() / TAIL / STATE of the older lanes while the next thread
 // runs, no record on the fallback; in the retention the lane ids, the live
 // workers, the findings, the warnings, and collected === tracked (size 0 implies
 // it); the worker's producer at gen 1; the content of the old drain's REST records;
-// the listeners left after dispose() in withHandle; and anything destroy() does
-// beyond terminate() (g3 is judged as g1).
+// and the listeners left after dispose() in withHandle.
 //
 // A predicate returns a reason, "" = OK. A control must fail its predicate with
 // its own exact reason; one that passes is decorative and FAILs the tier.
@@ -69,7 +71,12 @@ const LIVE = { defineWorker, mailbox };
 
 // SPLICE anchors, each exactly once in Worker.js.
 const A_ONMSG = "w.onmessage = null;";
+const A_ONERR = "w.onerror = null;";
+const A_CLEAR = "this._h.clear();";
+const A_RAW = "this._raw.clear();";
 const A_COPY = "hc = new Int32Array(96);";
+const A_RETIRE = "hold.producer.forEach(function (f) { if (f !== null) f(); });";
+const T_RETIRE = "hold.producer.forEach(function (f) { if (f !== null) { (hold.kept ||= []).push(f); f(); } });";
 const A_SEALOFF = "else i32 = hc;\n    }\n    offAll(os, orr, null, null, false);";
 
 function fail(msg) {
@@ -119,6 +126,13 @@ export class ThreadWorker {
   late(m) {
     if (!this.onmessage) return false;
     this.onmessage({ data: m });
+    return true;
+  }
+  /** The same for an error event. */
+  lateError() {
+    if (!this.onerror) return false;
+    const error = new Error("M7: a late error");
+    this.onerror({ type: "error", message: error.message, error });
     return true;
   }
   /** The wire's messages of one type in one direction, for one lane id. */
@@ -187,8 +201,8 @@ function rawRecord(sab) {
 
 /**
  * "" when no message of the old threads can reach a handler: each lw:mb:*
- * message they had posted, and one made-up record. All of them are handed over;
- * the reason names the first that got through.
+ * message they had posted, one made-up record, then an error event. All of them
+ * are handed over; the reason names the first that got through.
  */
 function lateWhy(olds) {
   let why = "";
@@ -200,6 +214,7 @@ function lateWhy(olds) {
     for (const m of [...posted, { t: "lw:mb:rec", d: { id: L7.W2M.id, gen: 1, v: RAW.slice() } }]) {
       if (w.late({ t: m.t, i: 0, d: m.d }) && why === "") why = "a late " + m.t + " of g" + g + " ran a handler";
     }
+    if (w.lateError() && why === "") why = "a late error event of g" + g + " ran a handler";
   }
   return why;
 }
@@ -231,7 +246,11 @@ function lanesWhy(end, x) {
   if (x.state !== "1,1") return "STATE " + x.state + " != 1,1";
   if (x.drains !== L7.REST + ",0") return "the old drain() gave " + x.drains + ", not " + L7.REST + ",0";
   if (x.delivered !== x.accepted || x.mismatches !== 0) return "accepted " + x.accepted + ", delivered " + x.delivered + ", mismatches " + x.mismatches;
-  return x.listeners + x.entries === 0 ? "" : x.listeners + " listeners and " + x.entries + " lane ids left on the handle";
+  if (x.listeners + x.entries !== 0) {
+    return x.listeners + " listeners and " + x.entries + " lane ids left on the handle";
+  }
+  const kept = end === "destroy" ? "0,0" : "1,1";
+  return x.kept === kept ? "" : "on() / onRaw() handlers left " + x.kept + ", not " + kept;
 }
 
 /**
@@ -247,7 +266,9 @@ async function l7Run(lib, ends, soft) {
     soft.push(why);
   };
   await withHandle("M7", lib, async (run) => {
-    const { h } = run, olds = [];
+    const { h } = run, olds = [], K = () => {};
+    h.on("t:kept", K);      // the handle's own handlers: only destroy() removes them
+    h.onRaw(K);
     for (let j = 0; j < ends.length; j++) {
       const g = j + 1, end = ends[j], tag = "M7 g" + g;
       const must = (what, got, want) => { if (got !== want) throw fail(tag + ": " + what + " " + got + " != " + want); };
@@ -316,6 +337,7 @@ async function l7Run(lib, ends, soft) {
       x.drains = drainOne(C) + "," + drainOne(C);
       x.delivered = C.delivered; x.mismatches = C.mismatches;
       Object.assign(x, heldOn(h));
+      x.kept = (h._h.get("t:kept")?.size ?? 0) + "," + h._raw.size;
       judge(tag + " " + end, lanesWhy(end, x));
       await left();
       traces.push(x);
@@ -364,17 +386,29 @@ async function l7Tier() {
   const again = await reasonOf(() => l7Run(alias, ["terminate", "bye"], soft));
   control("C-seal, the end let through", soft.join("; "), "the old drain() gave 6,0, not 5,0");
   control("C-seal, while g2 runs", again, "M7 g2 while it runs, the lanes of g1: drain() 1 != 0");
+
+  // terminate() keeps w.onerror: a late error event of g1 runs the handler.
+  const keepsErr = await mutant(A_ONERR, "");
+  control("C-late, an error event", await reasonOf(() => l7Run(keepsErr, ["terminate"], null)),
+    "M7 after the last end: a late error event of g1 ran a handler");
+  // destroy() keeps the on() handlers, then the onRaw() ones.
+  const keepsOn = await mutant(A_CLEAR, "");
+  control("C-destroy", await reasonOf(() => l7Run(keepsOn, ["destroy"], null)),
+    "M7 g1 destroy: on() / onRaw() handlers left 1,0, not 0,0");
+  const keepsRaw = await mutant(A_RAW, "");
+  control("C-destroy, onRaw()", await reasonOf(() => l7Run(keepsRaw, ["destroy"], null)),
+    "M7 g1 destroy: on() / onRaw() handlers left 0,1, not 0,0");
 }
 
 // ---------------------------------------------------------------------------
 // M7 b -- retention: the same two ids, one handle, one spawn() per cycle, on the
-// in-process Worker of harness.mjs. Tracked is what the engine holds through its
-// listeners: main's onRecord function and the two SABs as main has them. What
-// this sees: main's consumers (onRecord and SAB) and the lw:mb listeners. A
-// retired producer that stays held is not seen: retire() drops its SAB, so the
-// M2W SAB shows only a producer that was never retired.
+// in-process Worker of harness.mjs. Tracked is what main's lanes hold: the
+// consumer's onRecord function, the two SABs as main has them, and the offer, the
+// message object a producer keeps for as long as it lives. What this sees: main's
+// consumers (onRecord and SAB), main's producers (the offer; retire() drops the
+// SAB, so the M2W SAB shows only one that was never retired) and the lw:mb listeners.
 // ---------------------------------------------------------------------------
-const CYCLES = 4096, CONTROL_CYCLES = 64, PER_CYCLE = 3;
+const CYCLES = 4096, CONTROL_CYCLES = 64, PER_CYCLE = 4;
 
 /** The worker body. It is serialized: it can use nothing from this module. */
 function retainWorker(ctx) {
@@ -387,7 +421,10 @@ function retainWorker(ctx) {
   });
 }
 
-/** One cycle in its own function, which returns nothing: a suspended loop frame would hold the last lane. `pin` keeps main's consumer. */
+/**
+ * One cycle in its own function, which returns nothing: a suspended loop frame
+ * would hold the last lane. `pin` keeps both of main's lanes.
+ */
 async function retainCycle(lib, S, i, pin) {
   const { h } = S;
   const onRecord = (v, off) => { S.got = v[off]; };
@@ -407,7 +444,7 @@ async function retainCycle(lib, S, i, pin) {
   }
   S.delivered += d.n + n;
   h.terminate();
-  if (pin) S.keep.push(c);
+  if (pin) S.keep.push(c, p);
 }
 
 async function retainRun(lib, cycles, pin) {
@@ -415,10 +452,13 @@ async function retainRun(lib, cycles, pin) {
   const h = lib.defineWorker(retainWorker);
   const S = { h, keep: [], cycle: 0, tags: new Set(), tracked: 0, delivered: 0, got: 0, out: false, inn: false, done: null, track: null };
   S.track = (o, what) => { const tag = what + " " + S.cycle; S.tags.add(tag); S.tracked++; tracker.track(o, NOOP_CLEANUP, tag); };
-  // Each SAB once: an offer can be repeated. The M2W SAB is dropped when its producer
-  // retires, so it shows only a producer that was never retired, not one held after.
+  // Each SAB and the offer once: an offer can be repeated, and it is the same object each time. A
+  // producer drops its SAB when it retires, not its offer: a retired one that stays held shows by it.
   const post = h.post;
-  h.post = (t, d, tr) => { if (t === "lw:mb:sab" && !S.out) { S.out = true; S.track(d.sab, "M2W sab"); } post.call(h, t, d, tr); };
+  h.post = (t, d, tr) => {
+    if (t === "lw:mb:sab" && !S.out) { S.out = true; S.track(d.sab, "M2W sab"); S.track(d, "M2W offer"); }
+    post.call(h, t, d, tr);
+  };
   const off = h.on("lw:mb:sab", (m) => { if (!S.inn) { S.inn = true; S.track(m.sab, "W2M sab"); } });
   h.on("t:done", (d) => { S.done = d; });
   for (let i = 0; i < cycles; i++) await retainCycle(lib, S, i, pin && i === 0);
@@ -454,14 +494,20 @@ async function retentionTier() {
     if (bad !== "") throw fail("M7 retention control " + what + ": " + bad);
     log("    M7 retention control " + what + ": " + retainWhy(x));
   };
-  // The kept consumer holds its onRecord function and its SAB, and nothing else stays.
+  // The kept consumer holds its onRecord function and its SAB, the kept producer its offer, and nothing else stays.
   const pinned = await retainRun(LIVE, CONTROL_CYCLES, true);
   show("retention control pinned", pinned);
-  control("one lane kept", pinned, "2 of 192 tracked objects still held (onRecord 0, W2M sab 0)");
+  control("both lanes kept", pinned, "3 of 256 tracked objects still held (onRecord 0, M2W offer 0, W2M sab 0)");
+  // retireLanes() keeps every producer it retired: the offer of each one stays, its SAB does not.
+  const keepsP = await retainRun(await mutant(A_RETIRE, T_RETIRE), CONTROL_CYCLES, false);
+  show("retention control retireLanes", keepsP);
+  control("retireLanes() keeps the producers", keepsP,
+    "64 of 256 tracked objects still held (M2W offer 0, M2W offer 1, M2W offer 2, M2W offer 3)");
   // seal() without its offAll(): the two listeners of each consumer stay, and hold the same two objects.
   const noOff = await retainRun(await mutant(A_SEALOFF, "else i32 = hc;\n    }"), CONTROL_CYCLES, false);
   show("retention control sealNoOff", noOff);
-  control("seal() keeps its listeners", noOff, "128 of 192 tracked objects still held (onRecord 0, W2M sab 0, onRecord 1, W2M sab 1)");
+  control("seal() keeps its listeners", noOff,
+    "128 of 256 tracked objects still held (onRecord 0, W2M sab 0, onRecord 1, W2M sab 1)");
   control("seal() keeps its listeners, the size let through", { ...noOff, size: 0 }, "128 lw:mb listeners left");
 }
 
