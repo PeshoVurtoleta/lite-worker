@@ -2,11 +2,14 @@
 // T-04, T-05 C9). Registered by test/torture.mjs; also its own worker entry
 // (workerData.mode "probe").
 //
-//   M9  L9: what push() and drain() RETAIN, per isolate. Main and 4 workers run
-//       measureOps at the same time, each worker on its own transport with one
-//       lane per direction. Window 1: main pushes, the workers drain. Window 2:
+//   M9  L9: what push(), pushSlab() and drain() RETAIN, per isolate. Main and 4
+//       workers run measureOps at the same time, each worker on its own transport
+//       with one fixed lane and one slab lane per direction (i32 to isolates 1-2,
+//       f64 to 3-4). Window 1: main pushes, the workers drain. Window 2:
 //       main drains, the workers push. Window 3 is window 2 with one Set entry
 //       kept per op on main (C9) and in each worker (C9w): all 5 must fail.
+//       Windows 4-6 are windows 1-3 on the slab lanes: pushSlab() of len
+//       i % 5 (0 to 4 payload elements, slot 4) in place of push().
 //       GC lane: what they allocate and drop. Main and worker 1 each run every
 //       branch of ROWS on one thread and count the GC events of a window
 //       `gc(); T_OPS ops; gc();`. The window is synchronous, and only the entries
@@ -24,6 +27,10 @@
 //   - garbage too small to fill the new space once in a window: an op that
 //     allocates rarely can read 0;
 //   - other record sizes: W is 4 in every lane, and a slab lane's slot is 4 too;
+//   - in L9's slab windows, the payload: no value delivered is checked (the
+//     tally counts records), and only slot 4 and len 0 to 4 run;
+//   - in L9's slab windows, a leak on pushSlab()'s FULL return: it is seen only
+//     as far as FULL happens, and how often it does depends on scheduling;
 //   - a major GC inside an L9 window: measureOps reads its summary before the
 //     observer runs, so L9 does not judge it. The GC lane's major leg holds that
 //     rule;
@@ -69,6 +76,9 @@ const WINDOWS = [
   { name: "push/drain", main: "push", worker: "drain", keep: false },
   { name: "drain/push", main: "drain", worker: "push", keep: false },
   { name: "drain/push kept", main: "drain", worker: "push", keep: true },
+  { name: "slab push/drain", main: "spush", worker: "sdrain", keep: false },
+  { name: "slab drain/push", main: "sdrain", worker: "spush", keep: false },
+  { name: "slab drain/push kept", main: "sdrain", worker: "spush", keep: true },
 ];
 
 // GC lane.
@@ -187,8 +197,10 @@ function probe(isolate, window, op, tally, pre, reset) {
 
 /**
  * One isolate's side of L9. `ends` is [{ peer, t, type }]: one transport per
- * peer, with a lane each way (id 1 main -> worker, id 2 worker -> main). An op
- * is one push that returns OK or one drain() that delivers at least one record.
+ * peer, with a lane each way (id 1 main -> worker, id 2 worker -> main), and a
+ * slab lane each way (id 3 main -> worker, id 4 worker -> main; slot SLOT_W). An
+ * op is one push (spush: one pushSlab() of len i % (SLOT_W + 1), 0 to 4) that
+ * returns OK or one drain() that delivers at least one record.
  * It starts at lane i & m; FULL and empty move on to the next lane and never
  * count, so one descheduled worker does not stop main.
  */
@@ -200,9 +212,12 @@ function l9Side(isolate, ctl, ends) {
   const onRecord = () => { tally[MOVED]++; };
   const lanes = ends.map(({ peer, t, type }) => {
     const layout = { capacity: CAP, words: W, type }, down = isolate === 0;
+    const slab = { capacity: CAP, words: W, type, slotWords: SLOT_W };
     return { peer, src: fillSrc(type, 1),
       prod: mailbox(t, layout, { role: "producer", mode: "shared", id: down ? 1 : 2 }),
-      cons: mailbox(t, layout, { role: "consumer", mode: "shared", id: down ? 2 : 1, onRecord }) };
+      cons: mailbox(t, layout, { role: "consumer", mode: "shared", id: down ? 2 : 1, onRecord }),
+      sprod: mailbox(t, slab, { role: "producer", mode: "shared", id: down ? 3 : 4 }),
+      scons: mailbox(t, slab, { role: "consumer", mode: "shared", id: down ? 4 : 3, onRecord }) };
   });
   // Every 1024th miss: stop if a peer stopped or the window is out of time, else
   // give the core away for 50 us.
@@ -231,13 +246,31 @@ function l9Side(isolate, ctl, ends) {
       tally[OPS]++;
       if (keeping) kept.add(kept.size);
     },
+    spush(i) {
+      const len = i % (SLOT_W + 1);
+      let x = lanes[i & m], r = x.sprod.pushSlab(x.src, 0, len, x.src, 0);
+      for (let j = i + 1; r === mailbox.FULL; j++) {
+        nap();
+        x = lanes[j & m];
+        r = x.sprod.pushSlab(x.src, 0, len, x.src, 0);
+      }
+      if (r !== mailbox.OK) throw fail("pushSlab returned " + r);
+      tally[OPS]++;
+      tally[MOVED]++;
+      if (keeping) kept.add(kept.size);
+    },
+    sdrain(i) {
+      for (let j = i; lanes[j & m].scons.drain() === 0; j++) nap();
+      tally[OPS]++;
+      if (keeping) kept.add(kept.size);
+    },
   };
   const isDone = (i, k) => Atomics.load(ctl, DONE + i) >= k;
   const allDone = (k) => { for (let i = 0; i < ISOLATES; i++) if (!isDone(i, k)) return false; return true; };
   const stop = (r, msg) => { r.ran = false; r.err = msg; Atomics.compareExchange(ctl, ERR, 0, 1 + isolate); };
   return {
     lanes,
-    attached: () => lanes.every((x) => x.prod.attached && x.cons.attached),
+    attached: () => lanes.every((x) => x.prod.attached && x.cons.attached && x.sprod.attached && x.scons.attached),
     /** Window k: the measured ops, then the same work unmeasured until every isolate has measured. */
     run(k) {
       const { name, keep, ...does } = WINDOWS[k - 1], what = does[isolate === 0 ? "main" : "worker"];
@@ -249,12 +282,14 @@ function l9Side(isolate, ctl, ends) {
       if (!r.ran) stop(r, r.err);
       signal(ctl, DONE + isolate, k);
       try {
+        let len = 0;
         while (r.ran && !allDone(k)) {
           let moved = 0;
           for (const x of lanes) {
             if (isDone(x.peer, k)) continue;
             if (what === "push") { if (x.prod.push(x.src, 0) === mailbox.OK) moved++; }
-            else moved += x.cons.drain();
+            else if (what === "spush") { if (x.sprod.pushSlab(x.src, 0, len, x.src, 0) === mailbox.OK) { moved++; len = len === SLOT_W ? 0 : len + 1; } }
+            else moved += (what === "drain" ? x.cons : x.scons).drain();
           }
           if (moved === 0) nap();
         }
@@ -434,7 +469,7 @@ async function l9(side, ctl, box, check) {
     if (why !== "") bad.push((keep ? "control C9 / C9w, " : "") + name + ": " + why);
   }
   if (bad.length !== 0) throw fail("M9 L9 " + bad.join(" | "));
-  if (k !== 3) throw fail("M9 L9: " + k + " windows judged, not 3");
+  if (k !== 6) throw fail("M9 L9: " + k + " windows judged, not 6");
 }
 
 function judgeGc(box) {
@@ -543,7 +578,7 @@ export async function m9Tier() {
     ending = true;
     for (const w of workers) await w.terminate();
     for (const p of ports) p.close();
-    if (side !== null) for (const { prod, cons } of side.lanes) { prod.dispose(); cons.dispose(); }
+    if (side !== null) for (const { prod, cons, sprod, scons } of side.lanes) { prod.dispose(); cons.dispose(); sprod.dispose(); scons.dispose(); }
   }
   const ids = ends.map(({ t }) => idsOn(t));
   if (ids.join() !== "0,0,0,0") throw fail("M9: lane ids after dispose() " + ids.join() + " != 0,0,0,0");

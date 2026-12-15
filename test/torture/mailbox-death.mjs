@@ -5,9 +5,20 @@
 //   M5  L5: a worker producer pushes K records, writes one more by hand up to a
 //       chosen point and exits. d1 = half the words, d2 = all of them, d3 = the
 //       TAIL store too. Main drains only after the exit: K, K and K + 1 records.
+//       d4 is the slab lane L5S (pushSlab): the hand-written record has its fixed
+//       words, its length element and its slot words, and no TAIL store: K
+//       records. Main checks all three before its first drain (an injector that
+//       writes nothing fails); the control is the late TAIL store ("delivered
+//       K+1 != K"), and that trace judged as d3s (d3 on the slab) is clean.
 //       M5 proves the consumer and the commit point. It cannot see a push() that
 //       publishes early, because the worker does the last write itself; the unit
 //       test "push order: copy before TAIL store" covers that.
+//       d4 cannot see a pushSlab() that publishes early either (the worker writes
+//       record K + 1 by hand); test/mailbox-slab-copy.test.js "B5a A4 control:
+//       publishFirst" and tier MO control sPublishFirst (row sSteady2) cover that.
+//       At K = 0, d4 cannot tell a wrong ring stride from the right one (position
+//       0 is element 0 for any stride); K = 1 catches it (reviewer mutant
+//       sharedRingStride).
 //       M5 covers both directions. Reverse (L5R): main's producer on a real
 //       WorkerHandle fills a ring of CAP 8, and the worker's consumer calls
 //       process.exit(0) inside onRecord of record j, before drain() stores HEAD:
@@ -65,8 +76,8 @@ import { withHandle, heldOn } from "./mailbox-respawn.mjs";
 import { oracleOk, floorOk } from "./mailbox.mjs";
 import * as L from "./mb-layout.mjs";
 import {
-  CTL, CTL_WORDS, W_DONE, SALT, L5, L5R, L8, L8R, rawWord,
-  makeGen, sameRecord, producerState, pushOne, until, windowBad, nak6Why, l8Side,
+  CTL, CTL_WORDS, W_DONE, SALT, L5, L5R, L5S, L8, L8R, rawWord,
+  makeGen, slabGen, sameRecord, producerState, pushOne, until, windowBad, nak6Why, l8Side,
 } from "./mb-entry.mjs";
 
 const MB_ENTRY = fileURLToPath(import.meta.resolve("./mb-entry.mjs"));
@@ -114,8 +125,10 @@ function spawn(data) {
 
 const waitUntil = (run, pred, what) => until(pred, what, run.check);
 
+/** Runs body on one worker; returns the lane ids main's transports still hold after dispose() (0, else it throws). */
 async function withRun(what, data, body) {
   const run = spawn(data);
+  let left = 0;
   try {
     await body(run);
   } catch (e) {
@@ -126,40 +139,61 @@ async function withRun(what, data, body) {
     for (const lane of run.lanes) lane.dispose();
   }
   for (const { __lwMb: m } of run.ports) {
-    if (m && m.producer.size + m.consumer.size !== 0) throw fail(what + ": a transport still holds a lane id after dispose()");
+    const n = m ? m.producer.size + m.consumer.size : 0;
+    left += n;
+    if (n !== 0) throw fail(what + ": a transport still holds a lane id after dispose()");
   }
+  return left;
 }
 
 // ---------------------------------------------------------------------------
 // M5 -- L5: the producer thread dies inside a record.
 // ---------------------------------------------------------------------------
 const RAW = Int32Array.from({ length: L5.W }, (_, i) => rawWord(i));
+// d4: the record the L5S worker writes by hand (mb-entry.mjs runL5S).
+const RAW_S = Object.freeze({ fixed: Int32Array.from({ length: L5S.WORDS }, (_, i) => rawWord(i)), len: L5S.SLOT_WORDS,
+  slot: Int32Array.from({ length: L5S.SLOT_WORDS }, (_, j) => rawWord(0x100 + j)) });
+const isSlab = (variant) => variant === "d4" || variant === "d3s";
 
-/** Did a consumer deliver what `variant` published? exp[0 .. K] come from the generator. */
+/** Is a the record b? Fixed: the W words. Slab ({ fixed, len, slot }): the fixed words, the length, then len slot words. */
+function sameL5(slab, a, b) {
+  if (!slab) return sameRecord(a, 0, b, L5.W, L5.TYPE);
+  const { WORDS, TYPE } = L5S;
+  return sameRecord(a.fixed, 0, b.fixed, WORDS, TYPE) && a.len === b.len && sameRecord(a.slot, 0, b.slot, a.len, TYPE);
+}
+
+/**
+ * Did a consumer deliver what `variant` published? exp[0 .. K] come from the
+ * generator. d3s is d3 on the slab lane: the judge of the d4 control's trace.
+ */
 function l5Why(variant, K, got, exp, raw) {
-  const { W, TYPE } = L5, want = variant === "d3" ? K + 1 : K;
-  if (sameRecord(raw, 0, exp[K], W, TYPE)) return "the raw record equals the generator's record " + K;
+  const slab = isSlab(variant), want = variant === "d3" || variant === "d3s" ? K + 1 : K;
+  if (sameL5(slab, raw, exp[K])) return "the raw record equals the generator's record " + K;
   if (got.length !== want) return "delivered " + got.length + " != " + want;
   for (let i = 0; i < K; i++) {
-    if (!sameRecord(got[i], 0, exp[i], W, TYPE)) return "record " + i + " is not the generator's";
+    if (!sameL5(slab, got[i], exp[i])) return "record " + i + " is not the generator's";
   }
-  if (want > K && !sameRecord(got[K], 0, raw, W, TYPE)) return "record " + K + " is not the raw record";
+  if (want > K && !sameL5(slab, got[K], raw)) return "record " + K + " is not the raw record";
   return "";
 }
 
-/** One worker, one death. Returns the count delivered after it. */
+/** One worker, one death. Returns [delivered after it, controls failed, lane ids left after dispose()]. */
 async function l5Case(variant, K, start) {
-  const { ID, CAP, W, TYPE } = L5, d3 = variant === "d3";
+  const slab = variant === "d4", { ID, CAP, TYPE } = slab ? L5S : L5, d3 = variant === "d3";
+  const { W } = L5, { WORDS, SLOT_WORDS } = L5S;
   const tag = "M5 " + variant + " K=" + K + (start ? " wrapped" : "");
   const must = (what, got, want) => { if (got !== want) throw fail(tag + ": " + what + " " + got + " != " + want); };
   let delivered = -1, failed = 0;
-  await withRun(tag, { mode: "inject", lane: "L5", variant, k: K }, async (run) => {
+  const left = await withRun(tag, { mode: "inject", lane: "L5", variant, k: K }, async (run) => {
     const { transport: t, ctl } = run, got = [];
     let sab = null, recs = 0;
     t.on("lw:mb:sab", (m) => { if (m && m.id === ID) sab = m.sab; });
     t.on("lw:mb:rec", () => { recs++; });
-    const lane = mailbox(t, { capacity: CAP, words: W, type: TYPE },
-      { role: "consumer", mode: "shared", id: ID, onRecord: (v, off) => { got.push(v.slice(off, off + W)); } });
+    const lane = slab
+      ? mailbox(t, { capacity: CAP, words: WORDS, type: TYPE, slotWords: SLOT_WORDS }, { role: "consumer", mode: "shared", id: ID,
+        onRecord: (v, off, len, m, mo) => { got.push({ fixed: m.slice(mo, mo + WORDS), len, slot: v.slice(off, off + len) }); } })
+      : mailbox(t, { capacity: CAP, words: W, type: TYPE },
+        { role: "consumer", mode: "shared", id: ID, onRecord: (v, off) => { got.push(v.slice(off, off + W)); } });
     run.lanes.push(lane);
     await waitUntil(run, () => lane.attached && Atomics.load(ctl, CTL.W_STAGE) >= 1, tag + " attach");
     const h = L.hdr(sab);
@@ -181,20 +215,37 @@ async function l5Case(variant, K, start) {
     must("HEAD", Atomics.load(h, L.HEAD), start);
     must("TAIL", Atomics.load(h, L.TAIL), tail);
     if (start !== 0 && !(tail < 0)) throw fail(tag + ": TAIL " + tail + " never went negative (the wrap was not crossed)");
-    const e = L.elemOf(pos, CAP, W), slot = new Int32Array(sab, L.PAYLOAD, CAP * W).slice(e, e + W);
-    must("raw words in the slot", slot.join(), [...RAW].map((v, i) => (variant === "d1" && i >= W / 2 ? 0 : v)).join());
-
-    const gen = makeGen(SEED ^ SALT.L5_KEY, W, TYPE);
-    const exp = Array.from({ length: K + 1 }, () => { const r = new Float64Array(W); gen.fill(r); return r; });
-    const judge = (v) => l5Why(v, K, got, exp, RAW);
+    let exp, raw;
+    if (slab) {
+      // Every word pushSlab() writes, each checked on its own: the ring words, the length element, the slot.
+      const e = L.elemOf(pos, CAP, WORDS + 1), ring = new Int32Array(sab, L.PAYLOAD, CAP * (WORDS + 1));
+      const s = L.slotOf(pos, CAP, SLOT_WORDS), sv = new Int32Array(sab, L.slabAt(CAP, WORDS, TYPE), CAP * SLOT_WORDS);
+      must("raw words in the ring record", ring.slice(e, e + WORDS).join(), RAW_S.fixed.join());
+      must("length element", ring[e + WORDS], RAW_S.len);
+      must("raw words in the slab slot", sv.slice(s, s + SLOT_WORDS).join(), RAW_S.slot.join());
+      const gen = slabGen(SEED ^ SALT.L5S_KEY, WORDS, SLOT_WORDS, TYPE);
+      exp = Array.from({ length: K + 1 }, () => {
+        const r = { fixed: new Float64Array(WORDS), len: 0, slot: new Float64Array(SLOT_WORDS) };
+        r.len = gen.fill(r.fixed, r.slot);
+        return r;
+      });
+      raw = RAW_S;
+    } else {
+      const e = L.elemOf(pos, CAP, W), slot = new Int32Array(sab, L.PAYLOAD, CAP * W).slice(e, e + W);
+      must("raw words in the slot", slot.join(), [...RAW].map((v, i) => (variant === "d1" && i >= W / 2 ? 0 : v)).join());
+      const gen = makeGen(SEED ^ SALT.L5_KEY, W, TYPE);
+      exp = Array.from({ length: K + 1 }, () => { const r = new Float64Array(W); gen.fill(r); return r; });
+      raw = RAW;
+    }
+    const judge = (v) => l5Why(v, K, got, exp, raw);
     const n = lane.drain(), why = judge(variant);
     if (why !== "") throw fail(tag + ": " + why);
     must("drain() count", n, got.length);
     must("second drain", lane.drain(), 0);
     delivered = n;
 
-    // Controls, on the same lane. d1 / d2: main makes the TAIL store the worker
-    // never made. d2 then reads as a clean d3, so that store was all it lacked.
+    // Controls, on the same lane. d1 / d2 / d4: main makes the TAIL store the worker
+    // never made. d2 (d4) then reads as a clean d3 (d3s), so that store was all it lacked.
     const control = (what, v, want) => {
       const bad = controlWhy(judge(v), want);
       if (bad !== "") throw fail(tag + " control (" + what + "): " + bad);
@@ -207,13 +258,14 @@ async function l5Case(variant, K, start) {
       must("drain after the late TAIL store", lane.drain(), 1);
       control("late TAIL store", variant, late);
       if (variant === "d1") control("judged as d3", "d3", "record " + K + " is not the raw record");
+      else if (slab) must("the trace judged as d3s", judge("d3s"), "");
       else must("the trace judged as d3", judge("d3"), "");
     }
     lane.dispose();
     must("STATE after dispose()", Atomics.load(h, L.STATE), 1);
     must("drain after dispose()", lane.drain(), 0);
   });
-  return [delivered, failed];
+  return [delivered, failed, left];
 }
 
 // ---------------------------------------------------------------------------
@@ -340,12 +392,16 @@ export async function m5Reverse() {
 
 export async function m5Tier() {
   if (!SAB_OK) throw fail("M5: no SharedArrayBuffer/Atomics (fail closed)");
-  for (const [variant, want] of [["d1", 8], ["d2", 4], ["d3", 4]]) {
-    const r = [];
-    for (const K of L5.KS) r.push(await l5Case(variant, K, 0));
-    r.push(await l5Case(variant, L5.WRAP_K, L5.WRAP_START));
+  for (const [variant, want] of [["d1", 8], ["d2", 4], ["d3", 4], ["d4", 4]]) {
+    const r = [], C = variant === "d4" ? L5S : L5;
+    for (const K of C.KS) r.push(await l5Case(variant, K, 0));
+    r.push(await l5Case(variant, C.WRAP_K, C.WRAP_START));
     const n = r.map((x) => x[0]), failed = r.reduce((s, x) => s + x[1], 0);
-    log("    M5 " + variant + ": K=" + L5.KS.join("/") + "/" + L5.WRAP_K + "(wrapped) delivered=" + n.join("/") + " controls failed=" + failed + "/" + want);
+    // d4 also prints what withRun() measured: the lane ids main's transport still held after dispose().
+    // It can only print 0: withRun() throws first on any nonzero count. It records that the check ran;
+    // it cannot show a leak.
+    log("    M5 " + variant + ": K=" + C.KS.join("/") + "/" + C.WRAP_K + "(wrapped) delivered=" + n.join("/") + " controls failed=" + failed + "/" + want +
+      (variant === "d4" ? " slab lane ids left=" + r.map((x) => x[2]).join("/") : ""));
     if (failed !== want) throw fail("M5 " + variant + ": " + failed + " controls failed, not " + want);
   }
   await m5Reverse();

@@ -6,9 +6,10 @@
 // run as a node:worker_threads entry with workerData { mode, lane, seed, ctl }
 // it drives the worker side of a lane through the REAL `mailbox` export of
 // Worker.js over nodeThreadTransport(parentPort):
-//   mode "run"     L1, L3; L2 (one of four workers); L7 (one of three threads in turn on one WorkerHandle);
+//   mode "run"     L1, L3, L3S (the slab wrap); L2 (one of four workers); L7 (one of three threads in turn on one WorkerHandle);
 //                  L8 (the fallback, l8Side on both threads); L8R (the consumers of the refused-offer cases)
-//   mode "inject"  L5 (K pushes, a raw half-done write, then process.exit); L5R (a consumer on main's
+//   mode "inject"  L5 (K pushes, a raw half-done write, then process.exit; variant d4: the same on the
+//                  slab lane L5S, by pushSlab); L5R (a consumer on main's
 //                  producer of a real WorkerHandle that calls process.exit inside onRecord of record j)
 //
 // Lockstep: `ctl` is a test-side Int32Array(CTL_WORDS) on its own SAB. The
@@ -55,6 +56,8 @@ export const SALT = Object.freeze({
   L5_KEY: 0x6d620502, L5R_KEY: 0x6d620503,
   L7_OP: 0x6d620701, L7_KEY: 0x6d620702,
   L8_OP: 0x6d620801, L8_KEY: 0x6d620802, L8R_KEY: 0x6d620803,
+  // Slab lanes (B6a): the lane number in hex, then 1 for the slab.
+  L3S_KEY: 0x6d620312, L4S_OP: 0x6d620411, L4S_KEY: 0x6d620412, L5S_KEY: 0x6d620512, L6S_KEY: 0x6d620612,
 });
 
 // L1: 4 lanes, ids 1 / 2 main -> worker, 3 / 4 worker -> main.
@@ -81,6 +84,14 @@ export const L3 = Object.freeze({ ID: 5, CAP: 8, W: 2, TYPE: "i32", START: 0x7ff
 export const L5 = Object.freeze({ ID: 6, CAP: 8, W: 4, TYPE: "i32", KS: Object.freeze([0, 1, 7]), WRAP_START: 0x7ffffffc, WRAP_K: 7 });
 // L5R: main's producer id 15 fills the ring; the worker's consumer exits inside onRecord of record j.
 export const L5R = Object.freeze({ ID: 15, CAP: 8, W: 4, TYPE: "i32", JS: Object.freeze([0, 3, 7]), J: 3, WRAP_START: 0x7ffffffc });
+// Slab lanes (B6a, decisions/0003 T-02). WORDS is the layout's `words` (the
+// length is the record's last word, mb-layout.mjs), SLOT_WORDS its `slotWords`.
+// L3S: worker producer id 17 started at HEAD = TAIL = 2^31 - 4, ROUNDS x (pushSlab until FULL, main drains).
+export const L3S = Object.freeze({ ID: 17, CAP: 8, WORDS: 2, SLOT_WORDS: 3, TYPE: "f64", START: 0x7ffffffc, ROUNDS: 4 });
+// L5S: worker producer id 16 pushes K records by pushSlab, writes one more by hand (d4) and exits.
+export const L5S = Object.freeze({ ID: 16, CAP: 8, WORDS: 3, SLOT_WORDS: 5, TYPE: "i32", KS: Object.freeze([0, 1, 7]), WRAP_START: 0x7ffffffc, WRAP_K: 7 });
+// L6S: the stamp lane, id 18; N records in phase A, N_CTRL on a control's mutant.
+export const L6S = Object.freeze({ ID: 18, CAP: 32, WORDS: 2, SLOT_WORDS: 16, TYPE: "i32", N: 32768, N_CTRL: 2048 });
 /** Word i of the record the L5 worker writes by hand, past push(). */
 export const rawWord = (i) => 0x5a5a0000 + i;
 // L7: one lane each way, the same two ids for every thread of the handle. REST records stay undrained at the end.
@@ -163,6 +174,82 @@ export function consumerState(s, w, type) {
   C.onRecord = (view, off) => {
     gen.fill(exp);
     if (!sameRecord(view, off, exp, w, type)) {
+      if (C.mismatches === 0) C.firstBad = C.seen;
+      C.mismatches++;
+    }
+    C.seen++;
+  };
+  return C;
+}
+
+/**
+ * The record stream of a slab lane: makeGen's draws for the `words` fixed words
+ * (word 0 of every 97th record a special), then the length, an integer in
+ * [0, slotWords], then that many payload words. fill(fixed, slot) writes the next
+ * record into two Float64Arrays, advances and returns the length.
+ */
+export function slabGen(s, words, slotWords, type) {
+  const next = xorshift32(s);
+  const spec = type === "f64" ? F64_SPECIALS : I32_SPECIALS;
+  let r = 0;
+  return {
+    fill(fixed, slot) {
+      for (let k = 0; k < words; k++) fixed[k] = (next() - 0.5) * 8589934592 + next();
+      if (words > 0 && r % SPECIAL_EVERY === 0) fixed[0] = spec[((r / SPECIAL_EVERY) | 0) % spec.length];
+      const len = (next() * (slotWords + 1)) | 0;
+      for (let k = 0; k < len; k++) slot[k] = (next() - 0.5) * 8589934592 + next();
+      r++;
+      return len;
+    },
+    get count() { return r; },
+  };
+}
+
+/**
+ * Producer-side state of a slab lane. `gen` is any { fill(fixed, slot) -> len }
+ * (default slabGen(s, ...)); every pushSlab() outcome has its own count.
+ */
+export function slabProducerState(lane, s, words, slotWords, type, gen) {
+  return {
+    lane, gen: gen || slabGen(s, words, slotWords, type),
+    fixed: new Float64Array(words), slot: new Float64Array(slotWords), len: 0, staged: false,
+    pushes: 0, accepted: 0, full: 0, exhausted: 0, tooSmall: 0, other: 0, lastOther: -1,
+  };
+}
+
+/**
+ * One pushSlab() of the staged record: the generator's length, or `len` when it
+ * is >= 0 (a bad length keeps the record staged). Never throws on a code: OK
+ * unstages, every code is counted (other: RETIRED, REJECTED, anything else).
+ */
+export function pushSlabOne(P, len = -1) {
+  if (!P.staged) { P.len = P.gen.fill(P.fixed, P.slot); P.staged = true; }
+  const r = P.lane.pushSlab(P.slot, 0, len < 0 ? P.len : len, P.fixed, 0);
+  P.pushes++;
+  if (r === mailbox.OK) { P.accepted++; P.staged = false; }
+  else if (r === mailbox.FULL) P.full++;
+  else if (r === mailbox.SLAB_EXHAUSTED) P.exhausted++;
+  else if (r === mailbox.SLOT_TOO_SMALL) P.tooSmall++;
+  else { P.other++; P.lastOther = r; }
+  return r;
+}
+
+/**
+ * Consumer-side state of a slab lane; build the lane with { onRecord: C.onRecord },
+ * then set C.lane, and drain with drainOne(C). A record is a mismatch when its
+ * fixed words, its length or its payload is not the generator's (each counted).
+ */
+export function slabConsumerState(s, words, slotWords, type) {
+  const gen = slabGen(s, words, slotWords, type), fixed = new Float64Array(words), slot = new Float64Array(slotWords);
+  const C = { lane: null, seen: 0, delivered: 0, mismatches: 0, firstBad: -1, drains: 0,
+    badFixed: 0, badLen: 0, badSlot: 0, onRecord: null };
+  C.onRecord = (v, off, len, m, mo) => {
+    const want = gen.fill(fixed, slot);
+    let bad = 0;
+    if (!sameRecord(m, mo, fixed, words, type)) { C.badFixed++; bad = 1; }
+    if (len !== want) { C.badLen++; bad = 1; }
+    else if (!sameRecord(v, off, slot, len, type)) { C.badSlot++; bad = 1; }
+    if (bad !== 0) {
       if (C.mismatches === 0) C.firstBad = C.seen;
       C.mismatches++;
     }
@@ -554,9 +641,38 @@ async function runL3(ctl, seed) {
   signal(ctl, CTL.W_STAGE, W_DONE);
 }
 
-/** L5: K real pushes, then one record written past push(), then a real exit. */
+/**
+ * L3S: L3 on a slab lane. Rounds as runL3, pushSlab until FULL. After the last
+ * round main reads TAIL / HEAD, then M_STAGE 1 + ROUNDS: this producer is
+ * disposed and its transport's __lwMb size goes to FULL + 1. ACCEPTED + 1 counts
+ * the codes other than OK / FULL.
+ */
+async function runL3S(ctl, seed) {
+  const { ID, CAP, WORDS, SLOT_WORDS, TYPE, ROUNDS } = L3S;
+  const t = nodeThreadTransport(parentPort);
+  const P = slabProducerState(mailbox(t, { capacity: CAP, words: WORDS, type: TYPE, slotWords: SLOT_WORDS },
+    { role: "producer", mode: "shared", id: ID }), seed ^ SALT.L3S_KEY, WORDS, SLOT_WORDS, TYPE);
+  await until(() => P.lane.attached, "mb-entry L3S attach");
+  signal(ctl, CTL.W_STAGE, 1);
+  waitWord(ctl, CTL.M_STAGE, 1, "L3S positions");
+  for (let r = 1; r <= ROUNDS; r++) {
+    // Until the first code that is not OK, bounded at CAP + 1 attempts.
+    for (let k = 0; k <= CAP && pushSlabOne(P) === mailbox.OK; k++);
+    Atomics.store(ctl, CTL.ACCEPTED, P.accepted);
+    Atomics.store(ctl, CTL.FULL, P.full);
+    Atomics.store(ctl, CTL.ACCEPTED + 1, P.tooSmall + P.exhausted + P.other);
+    signal(ctl, CTL.W_STAGE, 1 + r);
+    waitWord(ctl, CTL.M_STAGE, 1 + r, "L3S round " + r);
+  }
+  P.lane.dispose();
+  Atomics.store(ctl, CTL.FULL + 1, t.__lwMb.producer.size + t.__lwMb.consumer.size);
+  signal(ctl, CTL.W_STAGE, W_DONE);
+}
+
+/** L5: K real pushes, then one record written past push(), then a real exit. d4 is the slab lane: runL5S. */
 async function runL5(ctl, seed, variant, k) {
-  if (variant !== "d1" && variant !== "d2" && variant !== "d3") throw new Error("mb-entry L5: unknown variant '" + variant + "'");
+  if (variant === "d4") return runL5S(ctl, seed, k);
+  if (variant !== "d1" && variant !== "d2" && variant !== "d3") throw new Error("mb-entry L5: unknown variant '" + variant + "' (known: d1, d2, d3, d4)");
   const { ID, CAP, W, TYPE } = L5;
   const t = nodeThreadTransport(parentPort), post = t.post;
   let sab = null;
@@ -577,6 +693,38 @@ async function runL5(ctl, seed, variant, k) {
   const pv = new Int32Array(sab, L.PAYLOAD, CAP * W);
   for (let i = 0; i < (variant === "d1" ? W / 2 : W); i++) pv[e + i] = rawWord(i);
   if (variant === "d3") Atomics.store(h, L.TAIL, (pos + 1) | 0);
+  signal(ctl, CTL.W_STAGE, W_DONE);
+  process.exit(0);
+}
+
+/**
+ * L5 d4 (L5S, decisions/0003 T-03): K real pushSlab() calls, then record K + 1
+ * written by hand, everything pushSlab() writes but the TAIL store: the fixed
+ * words rawWord(i) of its ring record, its length element = SLOT_WORDS, and its
+ * slot words rawWord(0x100 + j). Then a real exit.
+ */
+async function runL5S(ctl, seed, k) {
+  const { ID, CAP, WORDS, SLOT_WORDS, TYPE } = L5S;
+  const t = nodeThreadTransport(parentPort), post = t.post;
+  let sab = null;
+  t.post = (type, d, tr) => { if (type === "lw:mb:sab") sab = d.sab; post(type, d, tr); };
+  const P = slabProducerState(mailbox(t, { capacity: CAP, words: WORDS, type: TYPE, slotWords: SLOT_WORDS },
+    { role: "producer", mode: "shared", id: ID }), seed ^ SALT.L5S_KEY, WORDS, SLOT_WORDS, TYPE);
+  await until(() => P.lane.attached, "mb-entry L5S attach");
+  signal(ctl, CTL.W_STAGE, 1);
+  waitWord(ctl, CTL.M_STAGE, 1, "L5S positions");
+  for (let i = 0; i < k; i++) {
+    const r = pushSlabOne(P);
+    if (r !== mailbox.OK) throw new Error("mb-entry L5S: pushSlab " + i + " of " + k + " returned " + r + ", not OK");
+  }
+  Atomics.store(ctl, CTL.ACCEPTED, P.accepted);
+  Atomics.store(ctl, CTL.FULL, P.full);
+  const h = L.hdr(sab), pos = Atomics.load(h, L.TAIL), r = L.elemOf(pos, CAP, WORDS + 1), e = L.slotOf(pos, CAP, SLOT_WORDS);
+  const pv = new Int32Array(sab, L.PAYLOAD, CAP * (WORDS + 1));
+  const sv = new Int32Array(sab, L.slabAt(CAP, WORDS, TYPE), CAP * SLOT_WORDS);
+  for (let i = 0; i < WORDS; i++) pv[r + i] = rawWord(i);
+  pv[r + WORDS] = SLOT_WORDS;
+  for (let j = 0; j < SLOT_WORDS; j++) sv[e + j] = rawWord(0x100 + j);
   signal(ctl, CTL.W_STAGE, W_DONE);
   process.exit(0);
 }
@@ -672,10 +820,11 @@ if (workerData?.mode === "run" || workerData?.mode === "inject") {
     else if (mode === "run" && lane === "L1") await runL1(i32, seed | 0);
     else if (mode === "run" && lane === "L2") await runL2(i32, seed | 0, workerData.w);
     else if (mode === "run" && lane === "L3") await runL3(i32, seed | 0);
+    else if (mode === "run" && lane === "L3S") await runL3S(i32, seed | 0);
     else if (mode === "run" && lane === "L7") await runL7(i32, seed | 0, workerData.end, workerData.g);
     else if (mode === "run" && lane === "L8") await runL8(i32, seed | 0, workerData.lmode, workerData.iso);
     else if (mode === "run" && lane === "L8R") runL8R(seed | 0, workerData.cases);
-    else throw new Error("mb-entry: unknown lane '" + lane + "' in mode '" + mode + "' (known: run L1, L2, L3, L7, L8, L8R; inject L5, L5R)");
+    else throw new Error("mb-entry: unknown lane '" + lane + "' in mode '" + mode + "' (known: run L1, L2, L3, L3S, L7, L8, L8R; inject L5, L5R)");
   } catch (e) {
     // Surface as the worker's 'error' event on the main thread (a FAIL there).
     process.nextTick(() => { throw e; });
