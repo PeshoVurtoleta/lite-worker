@@ -13,8 +13,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ARMS, loadArm } from "./arms/index.mjs";
-import { CELLS, DIRS, SLOW, SMOKE_MS, cellById, orderOf } from "./cells.mjs";
-import { CONTROLS, PAGE_CONTROLS } from "./controls.mjs";
+import { CELLS, DIRS, SLOW, SMOKE_MS, T_MS, cellById, orderOf } from "./cells.mjs";
+import { CONTROLS, PAGE_CONTROLS, judgeControl } from "./controls.mjs";
 import { analyse, leaveOut, markdown, median, readLog } from "./report.mjs";
 import { runBrowser } from "./browsers.mjs";
 import { startServer } from "./serve.mjs";
@@ -80,6 +80,7 @@ async function inBrowser(browser, tmp) {
     clean(r);
     assert.equal(r.end.invalid, 0, r.said); assert.equal(r.end.controlsMissed, 0, r.said);
     const log = readLog(readFileSync(r.file, "utf8"), "x"), a = analyse([log], true);
+    assert.match(markdown(a), /\| longest pause of the producer, worst round \| \d+\.\d ms/);
     assert.deepEqual(a.left, []); assert.equal(a.groups.length, 1); assert.equal(a.groups[0].cells.length, 16);
     assert.equal(log.controls.length, 10); assert.match(log.prov.host.version, /^\d+\./); assert.ok(log.prov.quiet && log.prov.load.length === 3);
     const blocked = log.controls.filter((c) => c.control === "block-main-thread");
@@ -106,6 +107,19 @@ async function inBrowser(browser, tmp) {
       })
     });
     clean(r); assert.equal(r.end.controlsMissed, 1, r.said); assert.match(r.said, /block-main-thread +mw +NOT CAUGHT/);
+  });
+  await check(browser + ": a lane that takes nothing after its 20,000th record is \"stuck\" and nothing else, both directions (C19)", async () => {
+    const r = await go({ cells: "F1", arms: "mb-shared" }, {
+      setup: (page) => page.route("**/controls.mjs", async (route) => {      // the page runs it like its own five
+        const res = await route.fetch(), text = await res.text(), from = "\"block-main-thread\"];";
+        assert.equal(text.split(from).length, 2);
+        await route.fulfill({ response: res, body: text.replace(from, "\"block-main-thread\", \"stick\"];") });
+      })
+    });
+    clean(r); assert.equal(r.end.invalid, 0, r.said); assert.equal(r.end.controlsMissed, 0, r.said);
+    const rows = readLog(readFileSync(r.file, "utf8"), "x").controls.filter((c) => c.control === "stick");
+    assert.deepEqual(rows.map((c) => c.dir), DIRS); for (const row of rows) assertStuck(row);
+    return rows[0].reason;
   });
   await check(browser + ": slow= gives other burns, the log says so, and the run is partial", async () => {
     const r = await go({ cells: "F1", dirs: "mw", arms: "mb-shared-slow", slow: "F1:7" });
@@ -213,6 +227,7 @@ async function inBrowser(browser, tmp) {
 
 // --- 2. hand-written logs --------------------------------------------------------------------------------
 const FLAT = { id: "F1", load: "flat" }, FR = { id: "FR", load: "paced" }, SLAB = { id: "S64-4K-8", load: "flat" };
+const FULL = { id: "S64-4K-full", load: "flat" }, LIGHT = { id: "S64-4K-full-light", load: "flat" };
 const SHARED = ["mb-shared", "mb-shared-aa", "mb-shared-slow"];
 let serial = 0;
 function isMailbox(arm) { return arm.startsWith("mb-") || arm === "idle"; }
@@ -226,8 +241,16 @@ function burnt(slow, times) {
 function assertRow(row) {
   const cell = cellById(row.cell), what = row.cell + " " + row.dir + " " + row.arm;
   assert.equal(row.sum, sumOf(cell, row.sent), what + ": the sum of every word");
+  assert.ok(Number.isFinite(row.tailMs), what + ": no tailMs");
+  if (cell.load === "paced") assert.equal(row.pauseMs, null, what); else assert.ok(row.pauseMs > 0 && row.pauseMs >= row.tailMs, what + ": pauseMs " + row.pauseMs);
   if (row.arm === "mb-shared-slow") { assert.ok(row.producerWaste, what + ": no burn on the producer"); if (cell.burn === 0) assert.equal(row.producerWaste, row.waste, what); }
   else assert.equal(row.producerWaste, 0, what + ": a burn on the producer");
+  assert.ok(!("libSha" in row), what + ": no arm here needs a package");
+}
+// A run of the control "stick": 20,000 records taken and delivered, no more, and one reason.
+function assertStuck(row) {
+  assert.deepEqual(row.reasons.map((r) => r.kind), ["stuck"], JSON.stringify(row.reasons)); assert.equal(row.valid, false);
+  assert.equal(row.sent, 20000); assert.equal(row.delivered, 20000); assert.ok(row.refused > 0); assert.equal(judgeControl("stick", row).caught, true);
 }
 
 // spec: { cell, rounds, rate: { arm: ratio or [ratio per round] }, cpu: same, edit(row), prov, busy, controls, end }
@@ -246,7 +269,7 @@ function handLog(spec = {}) {
     for (const arm of arms) {
       const row = {
         type: "run", cell: cell.id, dir: "mw", arm, round, valid: true, reasons: [], sent: 1e6, delivered: 1e6, due: cell === FR ? 1e6 : null,
-        onTime: cell === FR && arm !== "idle" ? [999936, 1e6] : null, engineSha: isMailbox(arm) ? lines[0].engineSha : null, refused: 10, backlog: 1024,
+        onTime: cell === FR && arm !== "idle" ? [999936, 1e6] : null, engineSha: isMailbox(arm) ? lines[0].engineSha : null, refused: 10, backlog: 1024, pauseMs: cell === FR ? null : 3,
         rate: 1e7 * at(rate[arm], round), cpu: { processUs: 1e5 * at(cpu[arm], round), producerUs: 5e4 * at(cpu[arm], round), consumerUs: 5e4 * at(cpu[arm], round) },
         gc: { producer: { minor: 0, major: 0, incremental: 0, weakcb: 0 }, consumer: { minor: arm === "pm-clone" ? 9 : 0, major: 0, incremental: 0, weakcb: 0 } },
         alloc: { producer: 1e5, consumer: arm === "pm-clone" ? 2e8 : 1e5 }, mem: { growth: 1 << 20 }
@@ -257,6 +280,17 @@ function handLog(spec = {}) {
   }
   if (spec.end !== false) lines.push({ type: "end", load: [1, 1, 1], busy: [], hides: 0, harnessSha: lines[0].harnessSha, ...spec.endWith });
   return readLog(lines.map((l) => JSON.stringify(l)).join("\n") + "\n", id);
+}
+// The same for several cells and both directions.
+function wideLog(cells) {
+  const log = handLog();
+  Object.assign(log.prov.settings, { dirs: DIRS, cells }); log.prov.plan = []; log.runs = [];
+  log.controls = DIRS.flatMap((dir) => log.controls.map((c) => ({ ...c, dir })));
+  for (const cell of cells) for (const dir of DIRS) {
+    const one = handLog({ cell });
+    log.prov.plan.push({ ...one.prov.plan[0], dir }); log.runs.push(...one.runs.map((r) => ({ ...r, dir })));
+  }
+  return log;
 }
 const three = (a, b = {}, c = {}) => [handLog(a), handLog(b), handLog(c)];
 const metric = (a, key, group = 0) => a.groups[group].cells[0].metrics.find((m) => m.key === key);
@@ -364,6 +398,11 @@ await check("report: a mailbox arm that dies or is killed is a STOP, and the exi
     return spawnSync(process.execPath, [join(HERE, "report.mjs"), join(dir, name)], { encoding: "utf8" }).status;
   };
   assert.equal(exit({}, "good"), 0); assert.equal(exit(spec, "stop"), 1);
+  // C19: a lane that sticks, the same. The window arm is bounded too, but it is no mailbox.
+  const stuck = { edit: spoil("mb-shared", 1, "stuck") }, b = analyse(three(stuck));
+  assert.deepEqual(b.engineFindings.map((x) => x.kinds), [["stuck"]]); assert.match(markdown(b), /STOP, AN ENGINE FINDING: [^\n]*stuck/); assert.equal(exit(stuck, "stuck"), 1);
+  const raw = { rate: { "pm-clone-window": 1 }, edit: spoil("pm-clone-window", 1, "stuck") }, c = analyse(three(raw, raw, raw));
+  assert.equal(c.engineFindings.length, 0); assert.match(metric(c, "rate").arms["pm-clone-window"].noResult, /^stuck 1/); assert.equal(exit(raw, "raw"), 0);
   rmSync(dir, { recursive: true });
 });
 await check("report: a row of another engine than the provenance names voids the run", () => {
@@ -374,17 +413,22 @@ await check("report: a row of another engine than the provenance names voids the
   assert.equal(idle("e1"), ""); assert.match(idle("e2"), /^void: 1 rows ran on another engine than e1 \(e2\)$/); assert.match(idle(null), /^void: 1 rows/);
 });
 await check("report: a \"-light\" table stands directly after its full one, direction by direction (C16)", () => {
-  const light = { id: "S64-4K-full-light", load: "flat" }, cells = [FLAT, { id: "S64-4K-full", load: "flat" }, light, SLAB], log = handLog();
-  Object.assign(log.prov.settings, { dirs: DIRS, cells }); log.prov.plan = []; log.runs = [];
-  log.controls = DIRS.flatMap((dir) => log.controls.map((c) => ({ ...c, dir })));
-  for (const cell of cells) for (const dir of DIRS) {
-    const one = handLog({ cell });
-    log.prov.plan.push({ ...one.prov.plan[0], dir }); log.runs.push(...one.runs.map((r) => ({ ...r, dir })));
-  }
+  const log = wideLog([FLAT, FULL, LIGHT, SLAB]);
   const titles = (x) => [...markdown(analyse([x])).matchAll(/^### (\S+), (\S+) -> /gm)].map((m) => m[1] + " " + m[2]);
   assert.deepEqual(titles(log), ["F1 main", "F1 worker", "S64-4K-full main", "S64-4K-full-light main", "S64-4K-full worker", "S64-4K-full-light worker", "S64-4K-8 main", "S64-4K-8 worker"]);
   assert.deepEqual(CELLS.filter((c) => c.id.endsWith("-light")).map((c) => { const { id, step, ...rest } = c, full = cellById(id.slice(0, -6)), { id: ignored, step: every, ...same } = full; assert.deepEqual(rest, same); return [id, step, every, c.browser]; }),
     [["S64-4K-full-light", 16, 1, true], ["S64-16K-full-light", 16, 1, true], ["S1024-4K-full-light", 16, 1, false], ["S1024-16K-full-light", 16, 1, false]]);
+});
+await check("report: a log with a full cell and no \"-light\" twin, or the other way round, is left out, per direction; --smoke takes it (C16)", () => {
+  const why = (cells, loose = false) => leaveOut(wideLog(cells), loose);
+  assert.deepEqual(why([FLAT, FULL, LIGHT, SLAB]), []);
+  assert.deepEqual(why([FLAT, FULL, SLAB]), DIRS.map((d) => "S64-4K-full " + d + " without S64-4K-full-light: the two are published together"));
+  assert.deepEqual(why([FLAT, LIGHT]), DIRS.map((d) => "S64-4K-full-light " + d + " without S64-4K-full: the two are published together"));
+  assert.deepEqual(why([FLAT, FULL], true), []); assert.deepEqual(why([LIGHT], true), []);
+  const log = wideLog([FULL, LIGHT]), gone = (x) => !(x.cell === LIGHT.id && x.dir === "wm");
+  log.prov.plan = log.prov.plan.filter(gone); log.runs = log.runs.filter(gone);
+  assert.deepEqual(leaveOut(log, false), ["S64-4K-full wm without S64-4K-full-light: the two are published together"]);
+  assert.match(markdown(analyse([log])), /No table[^]*S64-4K-full wm without S64-4K-full-light/);
 });
 await check("report: a small ratio is not printed as 0.00 (review 8)", () => {
   const md = markdown(analyse(three({ rate: { "pm-clone": 0.0042 } }, { rate: { "pm-clone": 0.0042 } }, { rate: { "pm-clone": 0.0042 } })));
@@ -452,12 +496,46 @@ await check("report: FR publishes kept up or not, never a ratio of records/s (C4
   assert.match(md, /\| pm-clone \| [^|]+ \| did not keep up \(94\.9%/);
   assert.equal(metric(a, "cpuProcess").ratio, true); assert.notEqual(metric(a, "cpuProcess").arms["mb-shared-slow"].ratios, null);
 });
+await check("report: the longest pause of the producer is a plain range on Node and in browsers, not in FR, and decides nothing (C21)", () => {
+  const edit = (r) => { if (r.arm === "pm-clone") r.pauseMs = 240; }, frames = (r) => { edit(r); r.frames = { count: 0, longest: 9 }; };
+  const page = { prov: { host: { kind: "browser", name: "Chromium", version: "1" } }, controls: PAGE_CONTROLS, edit: frames };
+  for (const spec of [{ edit }, page]) {
+    const a = analyse([handLog(spec)]), m = metric(a, "pause"), md = markdown(a);
+    assert.equal(m.arms["pm-clone"].text, "240.0 ms .. 240.0 ms"); assert.equal(m.arms["pm-clone"].ratios, null); assert.equal(m.arms["pm-clone"].reading, ""); assert.equal(m.ratio, false);
+    assert.equal(metric(a, "rate").arms["pm-clone"].reading, "mailbox ahead");
+    assert.match(md, /\| longest pause of the producer, worst round \| 3\.0 ms \.\. 3\.0 ms \| 3\.0 ms \.\. 3\.0 ms \| 240\.0 ms \.\. 240\.0 ms \|/);
+    const b = analyse([handLog({ ...spec, cell: FR })]);
+    assert.equal(metric(b, "pause"), undefined); assert.doesNotMatch(markdown(b), /\| longest pause/);
+  }
+  const pause = (ms) => (r) => { r.pauseMs = ms !== 2 && r.arm === "mb-shared" && r.round === 1 ? ms : 2; };      // one round of one run
+  const c = analyse(three({ edit: pause(2) }, { edit: pause(200) }, { edit: pause(2) })), v = metric(c, "pause").arms;
+  assert.equal(v["mb-shared"].text, "2.0 ms .. 200.0 ms"); assert.equal(v["mb-shared-aa"].text, "2.0 ms .. 2.0 ms");
+  assert.match(markdown(c), /\| longest pause of the producer, worst round \| 2\.0 ms \.\. 200\.0 ms \|/); assert.match(markdown(c), /For an unbounded arm it includes the time after its cap\./);
+  const pad = handLog({ cell: SLAB, rate: { "mb-shared-pad": 1.2 }, edit: (r) => { if (r.arm === "mb-shared-pad") r.pauseMs = 240; } });      // "for every arm": two have no column
+  assert.match(markdown(analyse([pad])), /worst round, arms without a column: mb-shared-slow 3\.0 ms \.\. 3\.0 ms, mb-shared-pad 240\.0 ms \.\. 240\.0 ms\n/);
+  for (const none of [null, undefined]) assert.equal(metric(analyse([handLog({ edit: (r) => { r.pauseMs = none; } })]), "pause").arms["mb-shared"].text, "not known .. not known");
+});
 await check("report: P4 needs 1.15 in every run and A/A inside 0.95 to 1.05", () => {
   const p4 = (...specs) => analyse(specs.map((rate) => handLog({ cell: SLAB, rate }))).groups[0].cells[0].p4.verdict;
   const pad = (x, aa = 1) => ({ "mb-shared-pad": x, "mb-shared-aa": aa });
   assert.equal(p4(pad(1.2), pad(1.15), pad(1.3)), "matters"); assert.equal(p4(pad(1.2), pad(1.14), pad(1.3)), "does not matter");
   assert.match(p4(pad(1.2), pad(1.2, 1.07), pad(1.3)), /^no result \(A\/A 1\.07 in run 2, outside 0\.95/);
   assert.match(p4(pad(1.2), pad(1.2, 1.2), pad(1.3)), /^no result \(A\/A 1\.2 in run 2\)/);
+  const line = /"-light" cells have no row here: mb-shared-pad does not run in them/;
+  assert.match(markdown(analyse([handLog({ cell: SLAB, rate: pad(1.2) })])), line); assert.doesNotMatch(markdown(analyse([handLog({ cell: SLAB })])), line);
+});
+
+await check("report: a log of another harness: the reading names the arm, who is not in the plan has a row, a row of another package voids the run", () => {
+  const lib = { npm: "toy", version: "1.2.3", sha256: "ab".repeat(32), arms: ["toy", "toy-slower"] }, set = (r) => { if (lib.arms.includes(r.arm)) r.libSha = lib.sha256; };
+  const of = (edit = set, more = {}) => handLog({ rate: { toy: 2, "toy-slower": 0.5, "pm-batch": 2 }, edit, prov: { libs: { toy: lib }, notItsJob: { caller: "it makes calls" } }, ...more });
+  const a = analyse([of(), of(), of()]), rate = metric(a, "rate").arms, md = markdown(a);
+  assert.deepEqual(["toy", "toy-slower", "pm-batch", "pm-clone"].map((x) => rate[x].reading), ["toy ahead", "mailbox ahead", "postMessage ahead", "mailbox ahead"]);
+  assert.match(md, /Packages: toy 1\.2\.3 \(abababab; toy, toy-slower\)\./); assert.equal(md.split("| caller | not its job (it makes calls) |  |  |\n").length, 3);      // records/s and CPU
+  assert.match(markdown(analyse([of(set, { cell: FR })])), /\| caller \| not its job \(it makes calls\) \|  \|\n/);
+  const why = (sha, arm) => leaveOut(of((r) => { set(r); if (r.arm === arm && r.round === 1) r.libSha = sha; }), true).join();
+  assert.equal(why(lib.sha256, "toy"), ""); assert.match(why("cd".repeat(32), "toy"), /^void: 1 rows ran on another package than the first line names \(toy: cdcdcdcd\)$/);
+  assert.match(why(undefined, "toy"), /^void: 1 rows/); assert.match(why(lib.sha256, "pm-clone"), /^void: 1 rows/);
+  assert.doesNotMatch(markdown(analyse(three())), /Packages|not its job/);
 });
 
 // --- the files, the order --------------------------------------------------------------------------------
@@ -491,7 +569,7 @@ await check("every word of a record is written, in every cell; a refused one is 
     };
     const env = { ctl, ms: 30, stallMs: 1000, burn: null, slow: 0, now: () => performance.now(), shift: () => 0, turn: setImmediate, meter: { start() {}, async stop() { return null; } } };
     const p = await runProducer(env, cell, { bounded: true, slow: false, producer: () => ({ buf, off: 1, ready: () => true, push, dispose() {} }) });
-    assert.ok(p.sent === id && id > 3 && p.refused > 0, cell.id);
+    assert.ok(p.sent === id && id > 3 && p.refused > 0, cell.id); assert.equal(p.bounded, true); assert.equal(p.ms, 30);
   }
 });
 await check("a damaged middle word of a full-size record is caught where every word is read; in \"-light\" it is not, and that is declared (C16, C14 d)", async () => {
@@ -524,6 +602,55 @@ await check("the producer's go and stamps are on the clock both sides share, and
   assert.ok(p.go >= t0 + shift && p.go <= t1 + shift, "go " + p.go + " is not in " + [t0 + shift, t1 + shift]); assert.ok(p.stamps[0] >= p.go && p.stamps.at(-1) <= t1 + shift);
   const at = (late) => summarize(cell, p, { reasons: [], delivered: p.sent, sum: 0, waste: 0, stamps: p.stamps.map((x) => x + late) }).onTime[0] / p.due;
   assert.ok(at(0) >= 0.95, "in time: " + at(0)); assert.equal(at(200), 0);
+});
+await check("stuck: a bounded flat-out arm whose last stamp is over 50 ms before the end, or over half of a T under 100 ms (C19)", () => {
+  // 40 stamps, half a ms apart, the last one `tail` ms before go + T; null = none. The consumer's come 1 ms later.
+  const run = (T, tail, more = {}, id = "F1") => {
+    const cell = cellById(id), go = 1000, stamps = Float64Array.from({ length: tail === null ? 0 : 40 }, (_, i) => go + T - tail - (39 - i) / 2), sent = tail === null ? cell.grain - 1 : 40 * cell.grain;
+    const p = { sent, idle: false, bounded: true, go, ms: T, due: null, refused: 9, turns: 9, stop: "time", sendMs: T, waste: 0, stampsFull: false, stamps, ...more };
+    const r = summarize(cell, p, { reasons: [], delivered: p.sent, sum: 0, waste: 0, stamps: stamps.map((x) => x + 1) });
+    assert.equal(r.valid, r.reasons.length === 0);
+    return [r.reasons.map((x) => x.kind).join(), r.tailMs === null ? null : Number(r.tailMs.toFixed(6))];
+  };
+  for (const id of ["F1", "S1024-16K-full", "SC"]) for (const [T, most] of [[300, 50], [100, 50], [99, 49.5], [60, 30]]) {
+    const over = Number((most + 0.01).toFixed(6)), under = Number((most - 0.01).toFixed(6));
+    assert.deepEqual(run(T, under, {}, id), ["", under]); assert.deepEqual(run(T, most, {}, id), ["", most]); assert.deepEqual(run(T, over, {}, id), ["stuck", over]);
+  }
+  assert.deepEqual(run(300, -0.1), ["", -0.1]);
+  for (const T of [300, 60]) {
+    assert.deepEqual(run(T, null), ["stuck", T]); assert.deepEqual(run(T, null, { sent: 0 }), ["empty,stuck", T]);
+    assert.deepEqual(run(T, T - 1, { bounded: false }), ["", T - 1]);                      // it stopped by its cap
+    assert.deepEqual(run(T, T - 1, { due: 1000 }, "FR"), ["", T - 1]);                     // rule 5 judges it
+    assert.deepEqual(run(T, null, { idle: true, sent: 0, due: 1000 }, "FR"), ["", T]); assert.deepEqual(run(T, null, { idle: true, sent: 0 }), ["", T]);
+    assert.deepEqual(run(T, T - 1, { stampsFull: true }), ["stamps", null]);               // the last stamp is not the last record
+  }
+  // The end is go + T, not the moment the producer's last turn was over; a number that is not one is "stuck", not valid.
+  for (const sendMs of [100, 340]) { assert.deepEqual(run(300, 50, { sendMs }), ["", 50]); assert.deepEqual(run(300, 51, { sendMs }), ["stuck", 51]); }
+  for (const more of [{ go: NaN }, { ms: NaN }, { stamps: Float64Array.of(1001, NaN) }]) assert.deepEqual(run(300, 1, more), ["stuck", NaN]);
+  const judge = (...kinds) => judgeControl("stick", { valid: kinds.length === 0, reasons: kinds.map((kind) => ({ kind, text: kind })) }).caught;
+  assert.equal(judge("stuck"), true); for (const other of [[], ["timeout"], ["short"], ["stuck", "timeout"], ["empty", "stuck"], ["stuck", "stuck"]]) assert.equal(judge(...other), false, other.join());
+});
+await check("every arm that can refuse says bounded: true, no other does (C19)", async () => {
+  const bounded = [];
+  for (const name of Object.keys(ARMS)) { const b = (await loadArm(name)).bounded; assert.equal(typeof b, "boolean", name); if (b) bounded.push(name); }
+  assert.deepEqual(bounded.sort(), ["idle", "mb-shared", "mb-shared-aa", "mb-shared-pad", "mb-shared-slow", "mb-transfer", "pm-clone-window"]);
+});
+await check("pauseMs: the longest time without a stamp from go to go + T, wherever it sits; null in FR and when the array was full (C21)", () => {
+  const go = 1000, every = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);          // one stamp per ms, ms after go
+  const run = (at, more = {}, id = "F1") => {
+    const stamps = Float64Array.from(at, (x) => go + x), cell = cellById(id);
+    const p = { sent: 9999, idle: false, bounded: true, go, ms: 300, due: null, refused: 0, turns: 9, stop: "time", sendMs: 300, waste: 0, stampsFull: false, stamps, ...more };
+    const r = summarize(cell, p, { reasons: [], delivered: p.sent, sum: 0, waste: 0, stamps: Float64Array.from(every(1, 40), (x) => go + x) });
+    return [r.pauseMs, r.reasons.map((x) => x.kind).join()];
+  };
+  assert.deepEqual(run(every(1, 300)), [1, ""]);
+  assert.deepEqual(run(every(100, 300)), [100, ""]);                                         // from go to the first
+  assert.deepEqual(run([...every(1, 50), ...every(180, 300)]), [130, ""]);                   // between two
+  assert.deepEqual(run(every(1, 260), { sendMs: 340 }), [40, ""]); assert.deepEqual(run(every(1, 220)), [80, "stuck"]);      // from the last to go + T
+  assert.deepEqual(run([...every(1, 250), 340]), [50, ""]);                                  // what is after go + T does not count
+  assert.deepEqual(run([]), [300, "stuck"]); assert.deepEqual(run(every(1, 20), { bounded: false }), [280, ""]);
+  assert.deepEqual(run(every(1, 300), { go: NaN }), [NaN, "stuck"]);
+  assert.deepEqual(run(every(1, 220), { due: 9999 }, "FR"), [null, ""]); assert.deepEqual(run(every(1, 220), { stampsFull: true }), [null, "stamps"]);
 });
 const fakePort = () => { const port = { sent: [], got: null, post(msg, transfer) { port.sent.push({ msg, transfer }); }, onmessage(fn) { port.got = fn; } }; return port; };
 await check("pm-batch: 256 records or 16 full ones per message, a length before each slab record, fresh memory, no copy of a full batch (C8)", async () => {
@@ -591,15 +718,16 @@ await check("engine throws, in either thread", async () => {
   const row = await runChild({ ...base, engine });
   assert.equal(row.valid, false); assert.match(row.reasons[0].text, /crash: no lane/); assert.ok(gone(row.pid));
 });
-await check("an engine that takes nothing: the run is \"empty\", and that is a STOP with exit code 1, for a mailbox arm only", async () => {
+await check("an engine that takes nothing: the run is \"empty\" (and \"stuck\" from go on), and that is a STOP with exit code 1, for a mailbox arm only", async () => {
   const engine = join(tmp, "full.mjs"), rows = [];
   writeFileSync(engine, "export function mailbox() { return { attached: true, push: () => 1, pushSlab: () => 1, watch: () => true, dispose() {} }; }\nmailbox.OK = 0; mailbox.FULL = 1;\n");
   for (const dir of DIRS) {
     const row = await runChild({ ...base, dir, engine });
-    assert.deepEqual(row.reasons.map((r) => r.kind), ["empty"], JSON.stringify(row.reasons)); assert.equal(row.valid, false); rows.push(row);
+    assert.deepEqual(row.reasons.map((r) => r.kind), ["empty", "stuck"], JSON.stringify(row.reasons)); assert.equal(row.valid, false); rows.push(row);
   }
-  const as = (arm) => handLog({ edit: (r) => { if (r.arm === arm && r.round === 1) { r.valid = false; r.reasons = rows[0].reasons; } } });
+  const as = (arm) => handLog({ edit: (r) => { if (r.arm === arm && r.round === 1) { r.valid = false; r.reasons = rows[0].reasons.filter((x) => x.kind === "empty"); } } });
   const log = as("mb-shared"), a = analyse([log]);
+  assert.deepEqual(a.engineFindings.map((x) => x.kinds), [["empty"]]);                     // alone, without "stuck" beside it
   assert.equal(a.engineFindings.length, 1); assert.match(markdown(a), /STOP, AN ENGINE FINDING: [^\n]*took none/); assert.equal(analyse([as("pm-clone")]).engineFindings.length, 0);
   const file = join(tmp, "empty.jsonl");
   writeFileSync(file, [log.prov, ...log.controls, ...log.rounds, ...log.runs, log.end].map((l) => JSON.stringify(l)).join("\n") + "\n");
@@ -609,11 +737,41 @@ await check("another engine than the provenance says", async () => {
   const row = await runChild({ ...base, engineSha: "0".repeat(64) });
   assert.equal(row.valid, false); assert.equal(row.reasons[0].kind, "engine");
 });
+await check("another registry: its arm runs, with the package it names; another package, or none, is a crash; nothing changes without the option", async () => {
+  const at = (f) => pathToFileURL(join(HERE, f)).href, registry = join(tmp, "registry.mjs"), module = join(tmp, "libs.mjs"), sha = "ab".repeat(32);
+  writeFileSync(registry, "import { arms } from " + JSON.stringify(at("arms/pm-clone.mjs")) + ";\nconst own = arms['pm-clone'];\nconst seen = (env) => { if (env.libs.toy.dir !== '/toys') throw new Error('no toy'); };\n" +
+    "export const ARMS = { toy: 0 };\nexport async function loadArm(name) { return { ...own, name, lib: 'toy', producer: (env, cell) => { seen(env); return own.producer(env, cell); }, consumer: (env, cell, fn) => { seen(env); return own.consumer(env, cell, fn); } }; }\n");
+  writeFileSync(module, "export const LIBS = { toy: { entry: 'toy.js', files: { 'toy.js': '" + sha + "' } } };\nexport async function loadLib(dir, name) { return { dir, name }; }\n");
+  const cfg = { ...base, arm: "toy", registry: pathToFileURL(registry).href, libs: { module: pathToFileURL(module).href, dir: "/toys" } };
+  for (const dir of DIRS) { const row = await runChild({ ...cfg, dir, libSha: sha }); assert.equal(row.valid, true, JSON.stringify(row.reasons)); assert.equal(row.libSha, sha); }
+  const text = async (more) => { const row = await runChild({ ...cfg, ...more }); assert.equal(row.valid, false); return row.reasons[0].text; };
+  assert.match(await text({ libSha: "cd".repeat(32) }), /^crash: another toy was loaded: abababab, expected cdcdcdcd/); assert.match(await text({ libs: undefined }), /^crash: arm toy needs the package toy, and no libs were given/);
+  assert.match(await text({ registry: undefined }), /^crash: unknown arm 'toy'/);
+});
 await check("records stop coming: the run ends by its timeout", async () => {
   for (const dir of DIRS) {
     const row = await runChild({ ...base, dir, control: "stall", stallMs: 500 });
     assert.deepEqual(row.reasons.map((r) => r.kind), ["timeout"], JSON.stringify(row.reasons)); assert.ok(gone(row.pid));
   }
+});
+await check("a lane that takes nothing after its 20,000th record is \"stuck\" and nothing else, both directions (C19)", async () => {
+  let text = "";
+  // A transfer lane needs about 40 ms for its first 20,000 records: at T = 60 what is left is no tail over the limit.
+  for (const [arm, ms] of [["mb-shared", SMOKE_MS], ["mb-shared", T_MS], ["mb-transfer", T_MS]]) for (const dir of DIRS) {
+    const row = await runChild({ ...base, dir, arm, ms, control: "stick" });
+    assertStuck(row); assert.ok(gone(row.pid)); text = row.reasons[0].text;
+  }
+  return text;
+});
+await check("a lane that stands still from its 20,000th record to 0.8 T is valid with a high rate, and its row shows the pause (C21)", async () => {
+  const said = [];
+  for (const dir of DIRS) {
+    const row = await runChild({ ...base, dir, ms: T_MS, control: "stand-still" });
+    assert.equal(row.valid, true, JSON.stringify(row.reasons)); assert.ok(row.delivered > 20000 && row.delivered === row.sent);
+    assert.ok(row.pauseMs > 0.7 * T_MS && row.pauseMs < 0.9 * T_MS, dir + ": pauseMs " + row.pauseMs);
+    said.push(dir + " pause " + row.pauseMs.toFixed(1) + " ms, rate / (delivered / T) " + (row.rate * T_MS / 1000 / row.delivered).toFixed(1));
+  }
+  return said.join("; ");
 });
 await check("a consumer thread that is busy for seconds with a backlog is no timeout", async () => {
   const row = await runChild({ ...base, cell: "SC", dir: "wm", arm: "pm-batch", stallMs: 500, burn: 4 * cellById("SC").burn });
@@ -696,6 +854,16 @@ await check("server: the harness files and Worker.js by their exact names, nothi
       assert.equal(r.headers["cache-control"], "no-store"); assert.equal(r.headers["access-control-allow-origin"], undefined);
     }
     return bad.length + " paths refused";
+  } finally { await s.close(); }
+});
+await check("server: another harness gives its own files, headers, page and facts, and only those are used", async () => {
+  const s = await startServer({ port: 0, out: join(tmp, "own"), files: (path) => (path === "/a.mjs" ? join(HERE, "cells.mjs") : null), headers: { "X-Own": "1" }, page: "/own.html", facts: () => ({ own: 7 }) });
+  try {
+    assert.equal(s.url, "http://127.0.0.1:" + s.port + "/own.html");
+    const get = (path) => fetch("http://127.0.0.1:" + s.port + path), a = await get("/a.mjs");
+    assert.equal(await a.text(), readFileSync(join(HERE, "cells.mjs"), "utf8")); assert.equal(a.headers.get("x-own"), "1"); assert.equal(a.headers.get("cross-origin-opener-policy"), null);
+    for (const path of ["/Worker.js", "/bench/mailbox-ab/page.html", "/own.html"]) { const r = await get(path); assert.equal(r.status, 404, path); assert.match(await r.text(), /the page is http:\/\/127\.0\.0\.1:\d+\/own\.html/); }
+    const { busy, ...facts } = await (await get("/host")).json(); assert.ok(Array.isArray(busy)); assert.deepEqual(facts, { own: 7, awake: "none", browser: null });
   } finally { await s.close(); }
 });
 rmSync(tmp, { recursive: true });

@@ -21,7 +21,7 @@ marked PRELIMINARY, and `report.mjs` leaves it out by name. On macOS `run.mjs` k
 `run.mjs` options: `--engine <abs path>`, `--rounds 7`, `--cells F1,SC`, `--arms mb-shared,pm-batch`, `--dirs mw,wm`, `--ms 300`, `--out <dir>`,
 `--smoke`. Anything but the defaults is a partial run, good for looking, not for a table: `report.mjs --smoke` shows it, headed
 NOT A RESULT. Exit codes: 0 done, 1 a control was not caught or a run was invalid, 2 usage. `report.mjs` exits 1 when no run counts, or when a
-mailbox arm lost records, took none, stopped or died in any log it was given: that is a finding about the engine, and it says STOP.
+mailbox arm lost records, took none, got stuck, stopped or died in any log it was given: that is a finding about the engine, and it says STOP.
 
 ## Run it (a browser)
 
@@ -95,12 +95,41 @@ A file in `arms/` that exports `arms = { "<name>": arm }`, and a line in `arms/i
   framing is the arm's own cost.
 - `onRecord(view, offset, n)` checks and sums one record. Call it directly, once per record, in order.
 - `tick()` is called from the consumer's own loop in cell FR. `flush()` is called at the end of every turn of the producer.
+- `finish()`, if the producer's end has one, may be async. It is called once, after the last record and before the end is announced: what `push()` has
+  taken and the arm still holds goes out there.
+- `awaited: true` on the producer's end: `push()` or `flush()` may return a promise. Then another loop runs, chosen before the clock starts: it
+  awaits a promise and nothing else. The promise settles when the record is taken and rejects when it is not; `false` is a refusal, as above.
+- `lib: "<name>"` on the arm: it needs a package, and gets its module as `env.libs.<name>`. No arm in this folder has one; see below.
 - Write what a user of that API would write: no cost the others do not have, no shortcut they could not take.
+
+## Arms from another folder
+
+`bench/compare` runs its own arms through this harness. Without these options nothing here changes, and the commands above have none of them.
+
+| Where | Option |
+|---|---|
+| a child's JSON (`runChild()`, `runControls()`) | `registry`: the address of a module with `ARMS` and `loadArm(name)`, like `arms/index.mjs`. `libs: { module, dir }`: the address of a module with `LIBS` and `loadLib(dir, name)`, and the folder of the packages. `libSha`: the sha256 the run must load |
+| `startPage({ registry, libs, cells, search })` | the same two, the ids of the page's cells, and the query without what is that page's own |
+| `startServer({ files, headers, page, facts })` | `files(path)`: an absolute path or null; the headers of every answer; the page's path; what `/host` says |
+| `runBrowser({ serve })` | those four, passed on |
+
+`loadArm(name, cfg)` in `side.mjs` loads an arm and its package, in the page and in Node. A package that `loadLib()` refuses, or another one than `libSha`, is an invalid run; the log
+line of a good one has its `libSha`. With `libs` in the first line of a log, `report.mjs` leaves out a log with a row of another package, names the packages, and names each arm in
+its reading. `notItsJob: { <name>: why }` there adds a row for a library that these cells are not made for.
 
 ## What the numbers are
 
 - records/s: from the consumer's clock stamps, without the first 20% of the delivered records. An unbounded arm's rate mixes the time it is
   being sent to with the time after its producer stopped, which favours `postMessage`.
+- `tailMs` in the log line of a run that came to its end (a crash or a timeout may leave none): from the producer's last clock stamp to the end of its time. The rate ends at the last stamp, so a lane that stopped
+  taking records early would still show a high one. In a flat-out cell an arm that can refuse is `stuck`, and its run invalid, when `tailMs` is
+  above 50 ms, or above half of the sending time where that is under 100 ms. A shorter stall at the very end is not seen. Unbounded arms stop
+  by their cap and are not judged; FR has its own rule below.
+- `pauseMs`, "longest pause of the producer, worst round": the longest time, from the start of the sending to the end of its time, without a clock stamp of the
+  producer (one per 256 records, 16 in slab cells). Flat-out cells only. No rule judges it, so read it: a lane that stalls early, while the
+  first 20% of the records are delivered, and then recovers keeps a high records/s, because the stall falls into the warm-up. Do not quote a
+  rate beside a pause above 50 ms without naming the pause. For an unbounded arm it includes the time after its cap. A
+  run's value in the table is the largest of its rounds, not their median, so a stall in one round shows.
 - `pm-batch` sends 256 records in one message, or 16 full-size slab records, each slab record behind a word with its length. `pm-clone-window` is
   `pm-clone` with at most 64 records under way; it runs in the full-size slab cells only. Its producer polls for acknowledgements; its user
   would wake on them. In Firefox this understates the arm.
@@ -122,7 +151,8 @@ A file in `arms/` that exports `arms = { "<name>": arm }`, and a line in `arms/i
 - A record on a mailbox lane is only valid inside the callback. A consumer that keeps it pays for a copy; a `postMessage` consumer does not.
 - The winner on full-size records can depend on how much of a record the consumer reads, so both ends are measured. In a `-full` cell it reads
   every word. In its `-full-light` twin it reads 1 word of 16 (one per 64 bytes); 15 of 16 words are written there but not checked.
-  `report.mjs` prints the `-light` table directly after its full one. Quote the two together, never one alone.
+  `report.mjs` prints the `-light` table directly after its full one, and leaves out a log that has only one of the two. Quote them together,
+  never one alone.
 - Writing the payload, and in the `-full` cells reading it, is a large part of the cost of a full-size record, for every arm.
 - Browsers: records/s as above, and long frames: gaps of more than 50 ms between two `requestAnimationFrame` callbacks of the page, from go to
   the first callback after the finish. A control that blocks the main thread for 120 ms must show up in them. Long frames of bounded arms include

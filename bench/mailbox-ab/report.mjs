@@ -7,20 +7,27 @@
 // Exit: 0 a table was made; 1 no run could be used, or STOP: a mailbox arm failed; 2 usage.
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ALLOC_FLOOR, DIR_NAME } from "./cells.mjs";
+import { ALLOC_FLOOR, CELLS, DIR_NAME } from "./cells.mjs";
 import { CONTROLS, PAGE_CONTROLS } from "./controls.mjs";
 
 const REF = "mb-shared", AA = "mb-shared-aa", SLOW = "mb-shared-slow", PAD = "mb-shared-pad", IDLE = "idle", LIGHT = "-light";
 const onMailbox = (arm) => arm.startsWith("mb-") || arm === IDLE;
+// A log of another harness (bench/compare) also has, in its first line, libs: { <name>: { npm, version, sha256, arms } }, the packages its
+// arms need, and notItsJob: { <name>: why }, who is not in the plan because the cells are not what it is for.
 const LOW = 0.90, HIGH = 1.10, KEPT_UP = 0.95, RUNS = 3;
 const P4_FASTER = 1.15, P4_LOW = 0.95, P4_HIGH = 1.05;
 
 // --- metrics: get(row) -> number. slow = where the slow control must land; only records/s and the CPU of the whole
-// process have it, and only they carry rules 2 and 3, a ratio and a reading (PREREG C3). more = higher is better.
+// process have it, and only they carry rules 2 and 3, a ratio and a reading (PREREG C3). more = higher is better. flat = not in FR.
+// worst = a run's value is the largest of its rounds, not the median.
 // The idle arm has no records: what it costs is spread over the records that were due (C11).
 const records = (r) => (r.arm === IDLE ? r.due : r.delivered);
 const per = (us) => (r) => us(r) * 1000 / records(r);
 const perM = (n) => (r) => n(r) * 1e6 / records(r);
+const PAUSE = {                            // C21; a log of an older harness has no such field
+  key: "pause", name: "longest pause of the producer, worst round", flat: true, worst: true, get: (r) => (Number.isFinite(r.pauseMs) ? r.pauseMs : NaN),
+  text: (x) => (Number.isFinite(x) ? x.toFixed(1) + " ms" : "not known")
+};
 const NODE_METRICS = [
   { key: "rate", name: "records/s", get: (r) => r.rate, more: true, slow: "below", text: rateText },
   { key: "cpuProcess", name: "CPU per record, whole process", get: per((r) => r.cpu.processUs), slow: "above", cpu: true, text: nsText },
@@ -39,12 +46,14 @@ for (const side of ["producer", "consumer"]) {
 NODE_METRICS.push(
   { key: "refused", name: "refusals per run", get: (r) => r.refused, text: countText },
   { key: "backlog", name: "largest backlog, records", get: (r) => r.backlog, text: countText },
-  { key: "memory", name: "growth of peak memory", get: (r) => r.mem.growth / 1048576, text: (x) => x.toFixed(1) + " MB" }
+  { key: "memory", name: "growth of peak memory", get: (r) => r.mem.growth / 1048576, text: (x) => x.toFixed(1) + " MB" },
+  PAUSE
 );
 const BROWSER_METRICS = [
   NODE_METRICS[0],
   { key: "longFrames", name: "long frames per run", get: (r) => r.frames.count, text: countText },
-  { key: "longestFrame", name: "longest frame gap", get: (r) => r.frames.longest, text: (x) => x.toFixed(1) + " ms" }
+  { key: "longestFrame", name: "longest frame gap", get: (r) => r.frames.longest, text: (x) => x.toFixed(1) + " ms" },
+  PAUSE
 ];
 function rateText(x) { return x >= 1e6 ? (x / 1e6).toPrecision(3) + "M" : x >= 1e3 ? (x / 1e3).toPrecision(3) + "K" : x.toPrecision(3); }
 function nsText(x) { return x >= 1000 ? (x / 1000).toPrecision(3) + " us" : x.toPrecision(3) + " ns"; }
@@ -90,6 +99,9 @@ export function leaveOut(log, loose) {
   // A row of another engine than the one the first line names; a valid mailbox row that names none is not proven either.
   const other = [...log.controls, ...log.runs].filter((r) => (r.engineSha ? r.engineSha !== p.engineSha : r.valid && onMailbox(r.arm)));
   if (other.length !== 0) why.push("void: " + other.length + " rows ran on another engine than " + String(p.engineSha).slice(0, 8) + " (" + String(other[0].engineSha).slice(0, 8) + ")");
+  const libs = Object.values(p.libs || {}), libOf = (r) => libs.find((l) => l.arms.includes(r.arm));      // the same for the package of an arm
+  const strange = [...log.controls, ...log.runs].filter((r) => { const l = libOf(r); return r.libSha ? !l || r.libSha !== l.sha256 : r.valid && l !== undefined; });
+  if (strange.length !== 0) why.push("void: " + strange.length + " rows ran on another package than the first line names (" + strange[0].arm + ": " + String(strange[0].libSha).slice(0, 8) + ")");
   const want = new Set(), got = new Set();
   for (const c of p.plan) for (const a of c.arms) for (let r = 0; r < p.settings.rounds; r++) want.add(c.cell + " " + c.dir + " " + a + " round " + r);
   let odd = 0;
@@ -108,6 +120,10 @@ export function leaveOut(log, loose) {
     }
   }
   if (loose) return why;
+  for (const s of p.plan) {                                                              // C16: the two are published together
+    const twin = s.cell.endsWith(LIGHT) ? s.cell.slice(0, -LIGHT.length) : s.cell + LIGHT;
+    if (CELLS.some((c) => c.id === twin) && !p.plan.some((x) => x.cell === twin && x.dir === s.dir)) why.push(s.cell + " " + s.dir + " without " + twin + ": the two are published together");
+  }
   if (p.smoke) why.push("a smoke run");
   else if (!p.full) why.push("not a full run");
   if (p.quiet !== "quiet") why.push("PRELIMINARY: host " + p.quiet + " (" + p.quietWhy + ")");
@@ -148,8 +164,9 @@ function analyseCell(runs, spot, metrics, primaryKey, paced) {
   const out = { cell: spot.cell, dir: spot.dir, primary: primaryKey, invalid: bad, behind, metrics: [], p4: null };
 
   for (const m of metrics) {
+    if (m.flat && paced) continue;
     const usable = (a) => spot.arms.includes(a) && !bad[a];
-    const values = (a) => rows.map((by) => median(by[a].map(m.get)));
+    const values = (a) => rows.map((by) => (m.worst ? Math.max(...by[a].map(m.get)) : median(by[a].map(m.get))));
     const below = (a) => m.floor ? rows.map((by) => median(by[a].map(m.get)) < median(by[a].map(m.floor))) : rows.map(() => false);
     const ratios = (a) => rows.map((by) => median(by[a].map((r, i) => ratioOf(m.get(r), m.get(by[REF][i])))));
     const pace = paced && m.key === "rate";                                             // C4: the rate is the offered one
@@ -213,7 +230,7 @@ function analyseCell(runs, spot, metrics, primaryKey, paced) {
 }
 
 function reading(arm, lo, hi, more) {
-  const mailbox = arm.startsWith("mb-") ? REF : "mailbox", other = arm.startsWith("mb-") ? arm : "postMessage";
+  const mailbox = arm.startsWith("mb-") ? REF : "mailbox", other = arm.startsWith("pm-") ? "postMessage" : arm;
   if (hi < LOW) return (more ? mailbox : other) + " ahead";
   if (lo > HIGH) return (more ? other : mailbox) + " ahead";
   return "no clear difference";
@@ -238,17 +255,17 @@ export function analyse(logs, loose) {
     }
     if (why.length !== 0) { left.push({ log: log.name, why }); continue; }
     const p = log.prov;
-    const key = JSON.stringify([p.host.kind, p.host.name, p.host.version, p.machine, p.engineSha, p.harnessSha, p.settings, p.plan]);
+    const key = JSON.stringify([p.host.kind, p.host.name, p.host.version, p.machine, p.engineSha, p.harnessSha, p.settings, p.plan, p.libs, p.notItsJob]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(log);
   }
-  const bad = new Set(["lost", "repeated", "reordered", "damaged", "late", "count", "total", "timeout", "crash", "empty"]);   // a lane that takes nothing, stops delivering or dies included
+  const bad = new Set(["lost", "repeated", "reordered", "damaged", "late", "count", "total", "timeout", "crash", "empty", "stuck"]);   // a lane that takes nothing, sticks, stops delivering or dies included
   return {
     loose, left, invalid, engineFindings: invalid.filter((x) => onMailbox(x.arm) && x.kinds.some((k) => bad.has(k))),
     groups: [...groups.values()].map((runs) => {
       const p = runs[0].prov, metrics = p.host.kind === "node" ? NODE_METRICS : BROWSER_METRICS;
       return {
-        host: p.host, machine: p.machine, engineSha: p.engineSha, harnessSha: p.harnessSha, settings: { rounds: p.settings.rounds, ms: p.settings.ms, burn: p.settings.burn },
+        host: p.host, machine: p.machine, engineSha: p.engineSha, harnessSha: p.harnessSha, libs: p.libs || {}, notItsJob: p.notItsJob || {}, settings: { rounds: p.settings.rounds, ms: p.settings.ms, burn: p.settings.burn },
         complete: runs.length >= RUNS, runs: runs.map((l) => ({ log: l.name, date: l.prov.date, head: l.prov.head, load: [l.prov.load[0], l.end.load[0]], quiet: l.prov.quiet })),
         cells: inOrder(p.plan).map((spot) => {
           const paced = p.settings.cells.find((c) => c.id === spot.cell).load === "paced";
@@ -273,6 +290,7 @@ const NOTES = [
   "pm-clone-window's producer polls for acknowledgements; its user would wake on them. In Firefox this understates the arm.",
   "Long frames of bounded arms include the harness's retry loop.",
   "records/s of a flat-out shared lane depends on how often its consumer runs dry: a slightly slower consumer can make the lane faster.",
+  "The longest pause of the producer is the largest of a run's rounds, not their median. For an unbounded arm it includes the time after its cap.",
   "FR: a part of the CPU per record is the two 4 ms loops, which the idle row shows. Nothing is subtracted, so the ratios there are pulled towards 1."
 ];
 const hidden = (a) => a === AA || a === SLOW || a === PAD;        // they are controls, or P4's
@@ -280,11 +298,13 @@ const hidden = (a) => a === AA || a === SLOW || a === PAD;        // they are co
 export function markdown(a) {
   const out = [];
   if (a.loose) out.push("**NOT A RESULT: made with --smoke, to check the harness.**\n");
-  if (a.engineFindings.length !== 0) out.push("**STOP, AN ENGINE FINDING: a mailbox arm lost or damaged records, took none, stopped delivering, or died.**\n");
+  if (a.engineFindings.length !== 0) out.push("**STOP, AN ENGINE FINDING: a mailbox arm lost or damaged records, took none, got stuck, stopped delivering, or died.**\n");
   for (const g of a.groups) {
     out.push("## " + g.host.name + " " + g.host.version + ", " + g.machine.cpu + ", " + g.machine.os + "\n");
     out.push("Engine " + g.engineSha.slice(0, 8) + ", harness " + g.harnessSha.slice(0, 8) + ", " + "runs: " + g.runs.length + ", rounds in each: " + g.settings.rounds +
       ", " + g.settings.ms + " ms of sending, burn table " + (g.settings.burn ? g.settings.burn.table : "not recorded") + ". Each range is the lowest and highest run median.\n");
+    const libs = Object.values(g.libs);
+    if (libs.length !== 0) out.push("Packages: " + libs.map((l) => l.npm + " " + l.version + " (" + l.sha256.slice(0, 8) + "; " + l.arms.join(", ") + ")").join(", ") + ".\n");
     out.push("Read with the tables:\n\n" + NOTES.map((x) => "- " + x).join("\n") + "\n");
     if (!g.complete && !a.loose) out.push("**INCOMPLETE: " + g.runs.length + " of at least " + RUNS + " full runs. Not for publication.**\n");
     out.push(table(["Run", "Log", "Started", "HEAD", "load1 start, end", "Host"], g.runs.map((r, i) => [i + 1, r.log, r.date, r.head.slice(0, 7), r.load.map((x) => x.toFixed(2)).join(", "), r.quiet])));
@@ -306,17 +326,21 @@ export function markdown(a) {
           if (v.noResult) return m.pace ? [x, "no result (" + v.noResult + ")", ""] : [x, "no result (" + v.noResult + ")", "", ""];
           return m.pace ? [x, v.text, v.reading] : [x, v.text, v.ratios ? range(v.ratios, x2) : v.note ? "none: " + v.note : "", v.reading];
         };
-        out.push(table(m.pace ? ["Arm", m.name, "At the offered rate"] : ["Arm", m.name, "Ratio to mb-shared", "Reading"], shown.filter((x) => !m.pace || x !== IDLE).map(line)));
+        out.push(table(m.pace ? ["Arm", m.name, "At the offered rate"] : ["Arm", m.name, "Ratio to mb-shared", "Reading"], [...shown.filter((x) => !m.pace || x !== IDLE).map(line),
+          ...Object.entries(g.notItsJob).map(([x, why]) => [x, "not its job (" + why + ")", "", ""].slice(0, m.pace ? 3 : 4))]));
       }
       // Plain ranges, no ratio and no reading; the A/A copy stands beside mb-shared to show the spread (C3).
       const wide = shown.flatMap((x) => (x === REF && arms.includes(AA) ? [REF, AA] : [x]));
       out.push(table(["Metric, no ratio", ...wide.map((x) => (x === AA ? AA + " (A/A copy)" : x))], c.metrics.filter((m) => !first.includes(m)).map((m) =>
         [m.name + primary(m), ...wide.map((x) => { const v = m.arms[x]; return v.noResult ? "no result (" + v.noResult + ")" : v.text + (v.note ? " (" + v.note + ")" : ""); })])));
+      const pause = c.metrics.find((m) => m.key === "pause"), rest = arms.filter((x) => x === SLOW || x === PAD);
+      if (pause && rest.length !== 0) out.push(PAUSE.name + ", arms without a column: " + rest.map((x) => x + " " + (pause.arms[x].noResult ? "no result" : pause.arms[x].text)).join(", ") + "\n");
     }
     const p4 = g.cells.filter((c) => c.p4 !== null);
     if (p4.length !== 0) {
       out.push("### P4: a slot of a power of two against the same slot + 128 bytes\n");
       out.push(table(["Cell", "Direction", "mb-shared-pad / mb-shared, records/s", "Verdict"], p4.map((c) => [c.cell, DIR_NAME[c.dir], c.p4.ratios ? range(c.p4.ratios, x2) : "", c.p4.verdict])));
+      out.push("The \"-light\" cells have no row here: " + PAD + " does not run in them.\n");
     }
   }
   if (a.groups.length === 0) out.push("**No table: no run counts.**\n");

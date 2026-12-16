@@ -5,6 +5,7 @@ import { ALLOC_FLOOR } from "./cells.mjs";
 
 const AT = 500;                           // the record the defect sits on
 export const BLOCK_MS = 120;              // how long "block-main-thread" holds the page's main thread (browser-side.mjs does it)
+const STICK_AT = 20000;                   // "stick": how many records the lane takes before it takes no more
 const MIN_BYTES = 16;                     // the least the allocating control must read per record
 
 // id -> the [first word, last word] pairs to send in its place; null = send it as it is
@@ -16,7 +17,7 @@ const PLANS = {
   // Not one of the five: nothing arrives after AT, so the run must end by its timeout (check.mjs).
   "stall": (id) => (id >= AT ? [] : null)
 };
-const EXPECT = { "drop-one": "lost", "send-twice": "repeated", "swap-two": "reordered", "damage-last-word": "damaged", "stall": "timeout" };
+const EXPECT = { "drop-one": "lost", "send-twice": "repeated", "swap-two": "reordered", "damage-last-word": "damaged", "stall": "timeout", "stick": "stuck" };
 
 export const CONTROLS = ["drop-one", "send-twice", "swap-two", "damage-last-word", "alloc-per-record"];
 // A browser cannot read allocated bytes; its long frames need a control of their own (PREREG C13).
@@ -25,13 +26,25 @@ export const kept = { o: null };
 
 export function wrapControl(name, arm) {
   if (name === "block-main-thread") return arm;
-  if (name !== "alloc-per-record" && !PLANS[name]) throw new Error("unknown control '" + name + "'");
+  if (name !== "alloc-per-record" && name !== "stick" && name !== "stand-still" && !PLANS[name]) throw new Error("unknown control '" + name + "'");
   return {
     ...arm,
     producer(env, cell) {
       const end = arm.producer(env, cell), push = end.push, last = cell.n - 1;
       if (name === "alloc-per-record") {
         end.push = function (n) { kept.o = { id: this.buf[this.off], n }; return push.call(this, n); };
+        return end;
+      }
+      // Not one of the five either (check.mjs): what it proves is arithmetic on stamps, the same on every host and in every run.
+      // "stand-still" takes records again from 0.8 T on: no rule catches that, the row's pauseMs shows it (C21).
+      if (name === "stick" || name === "stand-still") {
+        const back = name === "stick" ? Infinity : env.ms * 0.8;
+        let first = -1, open = false;
+        end.push = function (n) {
+          if (first < 0) first = env.now();
+          if (!open && this.buf[this.off] >= STICK_AT && !(open = env.now() - first >= back)) return false;
+          return push.call(this, n);
+        };
         return end;
       }
       const plan = PLANS[name];

@@ -4,10 +4,9 @@
 //   a raw worker    this file + "?worker": a plain module Worker with its native onmessage (postMessage arms)
 //   a lane worker   laneWorker() in defineWorker(), import()s this file and calls workerSide() (mailbox arms)
 // The run itself is side.mjs, the same body as in Node.
-import { ARMS, loadArm } from "./arms/index.mjs";
 import { BROWSER_ROUNDS, CELLS, DIRS, PACE_MS, SMOKE_MS, STALL_MS, T_MS, browserTable, burnsOf, cellById, orderOf } from "./cells.mjs";
 import { BLOCK_MS, PAGE_CONTROLS, judgeControl, wrapControl } from "./controls.mjs";
-import { CTL_WORDS, SEEN, runConsumer, runProducer, summarize } from "./side.mjs";
+import { CTL_WORDS, SEEN, loadArm, registryOf, runConsumer, runProducer, summarize } from "./side.mjs";
 
 const LONG_MS = 50;                       // a longer gap between two frames is a long frame
 const PAUSE_MS = 50;                      // between runs, the same for every arm
@@ -21,7 +20,8 @@ const textOf = (e) => String((e && e.message) || e);
 
 // ---------------------------------------------------------------- one side, in an iframe or in a worker ---
 async function runSide(cfg, ctl, onMain, transport, meter) {
-  let arm = await loadArm(cfg.arm);
+  const loaded = await loadArm(cfg.arm, cfg);
+  let arm = loaded.arm;
   if (cfg.control === "block-main-thread" && onMain) meter = blocking(meter);
   if (cfg.control) arm = wrapControl(cfg.control, arm);
   // One turn of the event loop = one message to oneself.
@@ -29,13 +29,13 @@ async function runSide(cfg, ctl, onMain, transport, meter) {
   let next = null;
   turns.port1.onmessage = () => { const fn = next; next = null; fn(); };
   const env = {
-    dir: cfg.dir, ms: cfg.ms, stallMs: cfg.stallMs, burn: null, slow: cfg.slow, ctl, lite: transport.lite, port: transport.port,
+    dir: cfg.dir, ms: cfg.ms, stallMs: cfg.stallMs, burn: null, slow: cfg.slow, ctl, lite: transport.lite, port: transport.port, libs: loaded.libs,
     now: () => performance.now(), shift: () => performance.timeOrigin - cfg.origin,   // the shared clock is the page's
     turn: (fn) => { next = fn; turns.port2.postMessage(0); },
     frame: onMain ? (fn) => { requestAnimationFrame(fn); } : (fn) => { setTimeout(fn, PACE_MS); },
     meter
   };
-  try { return await ((cfg.dir === "mw") === onMain ? runProducer : runConsumer)(env, cellById(cfg.cell), arm); } finally { turns.port1.close(); }
+  try { return { libSha: loaded.libSha, ...await ((cfg.dir === "mw") === onMain ? runProducer : runConsumer)(env, cellById(cfg.cell), arm) }; } finally { turns.port1.close(); }
 }
 
 function blocking(meter) {
@@ -117,7 +117,7 @@ export async function startFrame() {
   async function run() {
     const ctl = new Int32Array(new SharedArrayBuffer(CTL_WORDS * 4)), clock = new SharedArrayBuffer(16);
     host.progress = () => Atomics.load(ctl, SEEN);
-    const lite = (await loadArm(cfg.arm)).transport === "lite", { port1, port2 } = new MessageChannel();
+    const lite = (await (await registryOf(cfg)).loadArm(cfg.arm)).transport === "lite", { port1, port2 } = new MessageChannel();
     let onHere, onResult;
     const here = new Promise((r) => { onHere = r; }), theirs = new Promise((r) => { onResult = r; });
     port1.onmessage = (ev) => {
@@ -150,7 +150,7 @@ export async function startFrame() {
     const mine = await runSide(cfg, ctl, true, transport, host.meter);
     const other = await within(theirs, "the worker never gave its result", (mine.reasons || []).map((r) => "; " + r.text).join(""));
     const [p, c] = cfg.dir === "mw" ? [mine, other] : [other, mine];
-    return { ...summarize(cellById(cfg.cell), p, c), frames: mine.meter, clock: clocks };
+    return { ...summarize(cellById(cfg.cell), p, c), frames: mine.meter, clock: clocks, ...(mine.libSha === null ? {} : { libSha: mine.libSha }) };   // each thread has checked its own
   }
   function within(promise, what, more) {
     let timer = 0;
@@ -237,7 +237,8 @@ function runOne(cfg) {
 }
 
 // The query: what run.mjs takes, plus auto=1, stall=<ms> and slow=F1:40,SC:950 (calibration: other burns than the table's). An unknown key or value is an error.
-function parseQuery(search) {
+// all: the ids of the cells this page has; registry: the arms.
+function parseQuery(search, all, registry) {
   const o = { cells: null, arms: null, dirs: null, rounds: null, ms: null, stall: null, slow: null, smoke: false, auto: false };
   for (const [key, v] of new URLSearchParams(search)) {
     if (!Object.prototype.hasOwnProperty.call(o, key)) throw new Error("unknown option '" + key + "' (one of " + Object.keys(o).join(", ") + ")");
@@ -253,7 +254,7 @@ function parseQuery(search) {
     if (!Number.isInteger(n) || n < min) throw new Error(key + " must be an integer >= " + min);
     return n;
   };
-  const cells = CELLS.filter((c) => c.browser).map((c) => c.id), arms = Object.keys(ARMS).filter((a) => a !== "mb-shared-pad");
+  const cells = CELLS.filter((c) => c.browser && (all === null || all.includes(c.id))).map((c) => c.id), arms = Object.keys(registry.ARMS).filter((a) => a !== "mb-shared-pad");
   const out = {
     cells: list("cells", cells), arms: list("arms", arms), dirs: list("dirs", DIRS), rounds: whole("rounds", o.smoke ? 1 : BROWSER_ROUNDS, 1),
     ms: whole("ms", o.smoke ? SMOKE_MS : T_MS, 20), stall: whole("stall", STALL_MS, 100), slow: {}, smoke: o.smoke, auto: o.auto, full: false
@@ -299,7 +300,7 @@ function refuse() {
 }
 
 // The whole program: controls, rounds, end. emit(line object) keeps one line of the log.
-async function program(o, browser, ui) {
+async function program(o, browser, ui, { registry, libs }) {
   const first = await hostState(), date = new Date().toISOString(), t0 = performance.now();
   const id = date.replace(/[:.]/g, "-") + "-" + browser.name.replace(/[^A-Za-z0-9]/g, "");
   let saved = true;
@@ -311,8 +312,8 @@ async function program(o, browser, ui) {
       if (!r.ok) throw new Error(String(r.status));
     } catch (e) { if (saved) { saved = false; ui.say("NOT SAVED by the server (" + textOf(e) + "): copy the text below"); } }
   };
-  const arms = {}, plan = [];
-  for (const name of o.arms) arms[name] = await loadArm(name);
+  const arms = {}, plan = [], { loadArm: armOf } = await registryOf({ registry });
+  for (const name of o.arms) arms[name] = await armOf(name);
   for (const id of o.cells) {
     const names = o.arms.filter((a) => arms[a].supports(cellById(id)));
     for (const dir of o.dirs) plan.push({ cell: id, dir, arms: names });
@@ -341,12 +342,14 @@ async function program(o, browser, ui) {
     (o.full ? "" : o.smoke ? " (SMOKE: not for publication)" : " (PARTIAL: not for publication)"));
 
   const base = { ms: o.ms, stallMs: o.stall, engine: new URL("/Worker.js", location.href).href, engineSha: first.engineSha, origin: performance.timeOrigin };
+  if (registry !== null) Object.assign(base, { registry, libs });
   hides = 0;
   let done = 0, invalid = 0, missed = 0, hidden = 0;
   async function one(cfg) {
     while (document.hidden) { ui.progress(done, total, "PAUSED: the tab is hidden, bring it to the front"); await sleep(500); }
     ui.progress(done, total, cfg.cell + " " + cfg.dir + " " + (cfg.control || cfg.arm));
-    const row = await runOne({ ...base, ...cfg });
+    const lib = arms[cfg.arm] && arms[cfg.arm].lib;                // what the server says it gives out, against what the two threads load
+    const row = await runOne({ ...base, ...cfg, ...(lib ? { libSha: first.libs[lib].sha256 } : {}) });
     done++;
     if (row.reasons.some((r) => r.kind === "hidden")) hidden++;
     await sleep(row.reasons.some((r) => r.kind === "timeout" || r.kind === "crash") ? AFTER_BAD_MS : PAUSE_MS);
@@ -356,7 +359,9 @@ async function program(o, browser, ui) {
     const cfg = { cell: "F1", dir, arm: "mb-shared", round: null, slow: 0 }, ref = await one(cfg);
     await emit({ ...ref, type: "control-reference" });
     for (const control of controls) {
-      const row = await one({ ...cfg, control }), verdict = judgeControl(control, row, ref);
+      // The block is longer than a short T: with the consumer on this thread its lane would be "stuck", and rightly (C19). So it gets a full one.
+      const ms = control === "block-main-thread" ? Math.max(o.ms, T_MS) : o.ms;
+      const row = await one({ ...cfg, control, ms }), verdict = judgeControl(control, row, ref);
       if (!verdict.caught) missed++;
       await emit({ ...row, ...verdict });
       ui.say("control " + control.padEnd(18) + dir + "  " + (verdict.caught ? "caught" : "NOT CAUGHT, this run is void") + ": " + verdict.reason);
@@ -384,7 +389,9 @@ async function program(o, browser, ui) {
   await emit({ type: "end", date: new Date().toISOString(), load: last.load, busy: last.busy, wallMs, invalid, controlsMissed: missed, hidden, hides, harnessSha: last.harnessSha, engineSha: last.engineSha });
 }
 
-export async function startPage() {
+// Another page gives its own: registry (an address, see registryOf()), libs (see loadArm()), cells (a list of ids), search (the query without
+// what is that page's own). Its server's /host then has `libs: { <arm.lib>: { sha256 } }`.
+export async function startPage({ registry = null, libs = null, cells = null, search = location.search } = {}) {
   document.body.append(document.getElementById("ui").content.cloneNode(true));
   const $ = (id) => document.getElementById(id);
   const $run = $("run"), $copy = $("copy"), $state = $("state"), $now = $("now"), $bar = $("bar"), $said = $("said"), $log = $("log");
@@ -404,7 +411,7 @@ export async function startPage() {
 
   let o, browser;
   try {
-    o = parseQuery(location.search);
+    o = parseQuery(search, cells, await registryOf({ registry }));
     browser = await browserName((await hostState()).browser);
   } catch (e) { failed(textOf(e)); return; }
   $state.textContent = browser.name + " " + browser.version + ", crossOriginIsolated: " + window.crossOriginIsolated;
@@ -412,7 +419,7 @@ export async function startPage() {
     const why = refuse();
     if (why !== "") { failed(why); return; }
     $run.disabled = true;
-    try { await program(o, browser, ui); } catch (e) { failed(textOf(e)); }
+    try { await program(o, browser, ui, { registry, libs }); } catch (e) { failed(textOf(e)); }
     $log.value = lines.join("\n") + "\n";      // once, at the end: text of this size is work for the main thread
     $copy.disabled = false;
   };

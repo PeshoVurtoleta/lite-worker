@@ -3,17 +3,17 @@
 //
 //   node node-child.mjs '{"cell":"F1","dir":"mw","arm":"mb-shared","ms":300,"engine":"/abs/Worker.js"}'
 //
-// Optional keys: control (controls.mjs), stallMs, slow (else the Node table's), burn (instead of the cell's), round.
+// Optional keys: control (controls.mjs), stallMs, slow (else the Node table's), burn (instead of the cell's), round;
+// registry, libs, libSha: arms from another folder, and the packages they need (loadArm() in side.mjs). The row of such an arm has a libSha.
 import { createHash } from "node:crypto";
 import { readFileSync, writeSync } from "node:fs";
 import { PerformanceObserver, constants, performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import v8 from "node:v8";
 import { MessageChannel, Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { loadArm } from "./arms/index.mjs";
 import { DIRS, PACE_MS, SLOW, STALL_MS, cellById } from "./cells.mjs";
 import { wrapControl } from "./controls.mjs";
-import { CTL_WORDS, SEEN, runConsumer, runProducer, summarize } from "./side.mjs";
+import { CTL_WORDS, SEEN, loadArm, runConsumer, runProducer, summarize } from "./side.mjs";
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 const allocated = () => v8.getHeapStatistics().total_allocated_bytes;
@@ -97,13 +97,14 @@ async function side(cfg, port, ctl, base, whole) {
   const cell = cellById(cfg.cell);
   if (cell === null) throw new Error("unknown cell '" + cfg.cell + "'");
   if (!DIRS.includes(cfg.dir)) throw new Error("unknown direction '" + cfg.dir + "'");
-  let arm = await loadArm(cfg.arm);
+  const loaded = await loadArm(cfg.arm, cfg);
+  let arm = loaded.arm;
   if (!arm.supports(cell)) throw new Error("arm " + cfg.arm + " does not support cell " + cfg.cell);
   if (cfg.control) arm = wrapControl(cfg.control, arm);
   const env = {
     dir: cfg.dir, ms: cfg.ms, stallMs: cfg.stallMs || STALL_MS, burn: cfg.burn === undefined ? null : cfg.burn,
     slow: cfg.slow === undefined ? SLOW.node[cell.id] : cfg.slow,
-    ctl: new Int32Array(ctl), lite: null, port: null,
+    ctl: new Int32Array(ctl), lite: null, port: null, libs: loaded.libs,
     now: () => performance.now(), shift: () => clockShift(base),
     turn: setImmediate, frame: (fn) => setTimeout(fn, PACE_MS),
     meter: makeMeter(whole)
@@ -119,7 +120,7 @@ async function side(cfg, port, ctl, base, whole) {
   }
   const producing = (cfg.dir === "mw") === whole;
   const result = await (producing ? runProducer : runConsumer)(env, cell, arm);
-  return { result, engineSha };
+  return { result, engineSha, libSha: loaded.libSha };
 }
 
 function main(cfg) {
@@ -161,6 +162,7 @@ function main(cfg) {
       out.reasons.push({ kind: "engine", text: "the two threads loaded different engines" });
     }
     out.engineSha = p.engineSha;
+    if (mine.libSha !== null) out.libSha = mine.libSha;      // each thread has checked its own
     out.cpu = { processUs: whole.processUs, producerUs: pm.threadUs, consumerUs: cm.threadUs };
     out.gc = { producer: pm.gc, consumer: cm.gc };
     out.alloc = { producer: pm.alloc, consumer: cm.alloc };

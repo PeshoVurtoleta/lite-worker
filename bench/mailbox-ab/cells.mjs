@@ -12,6 +12,8 @@ export const PACE_RECORDS = 1000;         // FR: records that become due every P
 export const WARMUP = 0.2;                // share of the delivered records left out of the rate
 export const SETTLE_MS = 20;              // delivered must be unchanged this long after the end
 export const KEPT_MS = 50;                // FR: a record counts as in time up to go + T + this (PREREG C10)
+export const STUCK_MS = 50;               // a bounded flat-out arm with no stamp for longer than this before go + T is "stuck" (PREREG C19),
+export const STUCK_SHARE = 0.5;           // or for more than this share of T, where that is shorter: T under 100 ms
 export const STALL_MS = 30000;            // no progress for this long is a timeout
 export const ALLOC_FLOOR = 524288;        // 0.5 MB: a smaller difference is below what V8's counter can see
 

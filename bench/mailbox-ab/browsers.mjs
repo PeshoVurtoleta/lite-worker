@@ -14,9 +14,10 @@ import { startServer } from "./serve.mjs";
 const NAMES = { chromium: "Chromium (Playwright)", firefox: "Firefox (Playwright)" };
 const SILENCE_MS = 300000;                // no line for this long: give up
 
-// query: the page's own options. setup(page) before it loads, onRow(row, page) after each line of the log (check.mjs).
+// query: the page's own options. serve: what startServer() takes besides, for another harness: files, headers, page, facts.
+// setup(page) before it loads, onRow(row, page) after each line of the log (check.mjs).
 // -> { end, failed, version, file, left: { workers, iframes } }. The page is never polled: its log lines say how far it is.
-export async function runBrowser({ playwright, browser, query = {}, engine = ENGINE, out = null, say = console.log, setup = null, onRow = null, silenceMs = SILENCE_MS }) {
+export async function runBrowser({ playwright, browser, query = {}, engine = ENGINE, out = null, say = console.log, setup = null, onRow = null, silenceMs = SILENCE_MS, serve = {} }) {
   const pw = await import(pathToFileURL(playwright).href), type = (pw.default || pw)[browser] || pw[browser];
   if (!type) throw new Error("this playwright has no " + browser);
   const app = await type.launch({ headless: true });
@@ -27,7 +28,7 @@ export async function runBrowser({ playwright, browser, query = {}, engine = ENG
     const over = new Promise((resolve) => { finish = resolve; });
     const alive = () => { clearTimeout(timer); timer = setTimeout(() => finish({ failed: "no line for " + silenceMs + " ms" }), silenceMs); };
     server = await startServer({
-      port: 0, out, engine, awake: stayAwake(), browser: { name: NAMES[browser], version, headless: true },
+      ...serve, port: 0, out, engine, awake: stayAwake(), browser: { name: NAMES[browser], version, headless: true },
       onLine(row, name) {
         alive();
         if (onRow !== null) onRow(row, page);

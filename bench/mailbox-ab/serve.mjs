@@ -32,16 +32,19 @@ function fileOf(path, engine) {
 }
 
 // browser: { name, version, headless } when the caller knows it better than the page. onLine(row) after each line.
-// -> { url, port, out, close() }
-export async function startServer({ port = PORT, out = null, engine = ENGINE, browser = null, awake = "none", onLine = null } = {}) {
+// Another harness (bench/compare) gives its own: files(path) -> the absolute path of a file or null, for a path as it came, undecoded;
+// headers, sent with every answer; page, the path of its page; facts() -> what /host says besides busy, awake and browser.
+// -> { url, port, out, address, close() }
+export async function startServer({ port = PORT, out = null, engine = ENGINE, browser = null, awake = "none", onLine = null,
+  files = (path) => fileOf(path, engine), headers = HEADERS, page = PAGE, facts = () => hostFacts(engine) } = {}) {
   if (out === null) out = mkdtempSync(join(tmpdir(), "mailbox-ab-"));
   else mkdirSync(out, { recursive: true });
   let origin = "";
 
   function get(path, res) {
-    if (path === "/host") return send(res, 200, "application/json", JSON.stringify({ ...hostFacts(engine), busy: busyNodes(), awake, browser }));
-    const file = fileOf(path, engine);
-    if (file === null) return send(res, 404, "text/plain", "not here; the page is " + origin + PAGE + "\n");
+    if (path === "/host") return send(res, 200, "application/json", JSON.stringify({ ...facts(), busy: busyNodes(), awake, browser }));
+    const file = files(path);
+    if (file === null) return send(res, 404, "text/plain", "not here; the page is " + origin + page + "\n");
     send(res, 200, TYPES[file.slice(file.lastIndexOf(".") + 1)] || "application/octet-stream", readFileSync(file));
   }
   function post(path, req, res) {
@@ -60,12 +63,12 @@ export async function startServer({ port = PORT, out = null, engine = ENGINE, br
       if (onLine !== null) onLine(row, m[1]);
     });
   }
-  function send(res, status, type, body) { res.writeHead(status, { ...HEADERS, "Content-Type": type }); res.end(body); }
+  function send(res, status, type, body) { res.writeHead(status, { ...headers, "Content-Type": type }); res.end(body); }
 
   const server = createServer((req, res) => {
     try {
       // Another name for this address would be another site's page (DNS rebinding).
-      if ("http://" + req.headers.host !== origin) return send(res, 403, "text/plain", "open " + origin + PAGE + "\n");
+      if ("http://" + req.headers.host !== origin) return send(res, 403, "text/plain", "open " + origin + page + "\n");
       if (req.method === "POST") return post(req.url, req, res);
       if (req.method !== "GET") return send(res, 405, "text/plain", "GET or POST\n");
       const at = req.url.indexOf("?");
@@ -75,7 +78,7 @@ export async function startServer({ port = PORT, out = null, engine = ENGINE, br
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
   port = server.address().port;
   origin = "http://127.0.0.1:" + port;
-  return { url: origin + PAGE, port, out, address: server.address().address, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
+  return { url: origin + page, port, out, address: server.address().address, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
 }
 
 async function main(argv) {

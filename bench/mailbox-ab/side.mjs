@@ -3,6 +3,7 @@
 //
 //   env.lite        object with mailbox(layout, options)          ("lite" arms)
 //   env.port        { post(msg, transfer), onmessage(fn(data)) }  ("raw" arms)
+//   env.libs        null, or { [arm.lib]: the module of the package that the arm needs }; see loadArm()
 //   env.ctl         Int32Array of CTL_WORDS over shared memory, zeroed, one per run, given to both sides
 //   env.now()       this thread's clock, ms; env.shift() = what to add to it to get the clock both sides share
 //   env.turn(fn)    one turn of the event loop
@@ -16,7 +17,7 @@
 // a pointer-compressed engine), stamps in a Float64Array. The hot path never reads ctl; it writes SEEN once per
 // stamp, in every arm: a long backlog can keep the consumer's thread in one turn for half a minute, timers included.
 import {
-  BURST, BYTE_CAP, KEPT_MS, PACE_MS, PACE_RECORDS, SETTLE_MS, T_MS, WARMUP, recordBytes
+  BURST, BYTE_CAP, KEPT_MS, PACE_MS, PACE_RECORDS, SETTLE_MS, STUCK_MS, STUCK_SHARE, T_MS, WARMUP, recordBytes
 } from "./cells.mjs";
 
 export const CTL_WORDS = 8;
@@ -27,6 +28,22 @@ const STAMPS = 1048576;                   // per 300 ms of sending; a full array
 const NEXT = 0, COUNT = 1, SUM = 2, WASTE = 3;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Where the arms of a run come from. cfg.registry: the address of a module with the same two exports as arms/index.mjs, ARMS and
+// loadArm(name); without it, that one.
+export function registryOf(cfg) { return cfg.registry ? import(cfg.registry) : import("./arms/index.mjs"); }
+// -> { arm, libs, libSha }. An arm that names a package (arm.lib) gets its module as env.libs[arm.lib]. cfg.libs: { module, dir }; module is
+// the address of a file with LIBS and loadLib(dir, name), which refuses a file whose sha256 is not in its table. libSha: the sha256 of the
+// package's file, for the log; null without a package. cfg.libSha: the one this run must load.
+export async function loadArm(name, cfg) {
+  const arm = await (await registryOf(cfg)).loadArm(name);
+  if (!arm.lib) return { arm, libs: null, libSha: null };
+  if (!cfg.libs) throw new Error("arm " + name + " needs the package " + arm.lib + ", and no libs were given");
+  const { LIBS, loadLib } = await import(cfg.libs.module), libs = { [arm.lib]: await loadLib(cfg.libs.dir, arm.lib) };
+  const libSha = LIBS[arm.lib].files[LIBS[arm.lib].entry];
+  if (cfg.libSha && cfg.libSha !== libSha) throw new Error("another " + arm.lib + " was loaded: " + libSha.slice(0, 8) + ", expected " + String(cfg.libSha).slice(0, 8));
+  return { arm, libs, libSha };
+}
 
 // Wait for cond(). alive() returns a number that changes while there is progress.
 async function until(env, cond, ms, what, alive) {
@@ -92,6 +109,26 @@ export async function runProducer(env, cell, arm) {
     sent = id;
     if (hasFlush) end.flush();
   }
+  // The same for an end whose push() or flush() may return a promise (end.awaited: sabcom on the main thread). Only a promise is awaited:
+  // one more turn of the microtask queue per record is a cost its user does not have. It settles when the record is taken; only false is a refusal.
+  async function sendAwaited(left) {
+    let id = sent, x = W[0];
+    turns++;
+    if (left > 0 && !held) write(end.buf, end.off, id);
+    held = false;
+    while (left > 0) {
+      let got = end.push(n);
+      if (typeof got === "object") got = await got;
+      if (got === false) { refused++; held = true; break; }
+      id++;
+      if ((id & mask) === 0) { if (ns < room) stamps[ns++] = now(); else full = true; }
+      for (let i = extra; i > 0; i--) x = (Math.imul(x ^ i, 1540483477) + 1) | 0;
+      if (--left > 0) write(end.buf, end.off, id);
+    }
+    W[0] = x;
+    sent = id;
+    if (hasFlush) { const out = end.flush(); if (typeof out === "object") await out; }
+  }
 
   await new Promise((resolve, reject) => {
     function flat() {
@@ -111,10 +148,29 @@ export async function runProducer(env, cell, arm) {
         setTimeout(pacedStep, PACE_MS);
       } catch (e) { reject(e); }
     }
+    async function flatAwaited() {
+      try {
+        await sendAwaited(cap - sent < BURST ? cap - sent : BURST);
+        if (sent >= cap) { why = byRecords ? "records" : "bytes"; resolve(); return; }
+        if (now() - t0 >= T) { resolve(); return; }
+        turn(flatAwaited);
+      } catch (e) { reject(e); }
+    }
+    async function pacedAwaited() {
+      try {
+        const t = now() - t0;
+        due = Math.floor((t < T ? t : T) / PACE_MS) * PACE_RECORDS;
+        await sendAwaited(due - sent < cap - sent ? due - sent : cap - sent);
+        if (t >= T) { resolve(); return; }
+        setTimeout(pacedAwaited, PACE_MS);
+      } catch (e) { reject(e); }
+    }
+    const first = end.awaited === true ? (paced ? pacedAwaited : flatAwaited) : paced ? pacedStep : flat;
     env.meter.start();
     t0 = now();
-    (paced ? pacedStep : flat)();
+    first();
   });
+  if (typeof end.finish === "function") await end.finish();   // records that push() took and the arm still holds
   const sendMs = now() - t0;
   Atomics.store(ctl, SENT, sent + 1);
   await until(env, () => Atomics.load(ctl, FIN) === 1, env.stallMs + 5000, "the consumer side never finished",
@@ -122,7 +178,7 @@ export async function runProducer(env, cell, arm) {
   const meter = await env.meter.stop();
   end.dispose();
   return {
-    sent, idle, go: t0 + env.shift(), ms: T, due: paced ? due : null, refused, turns, stop: why, sendMs, waste: W[0],
+    sent, idle, bounded: arm.bounded, go: t0 + env.shift(), ms: T, due: paced ? due : null, refused, turns, stop: why, sendMs, waste: W[0],
     stampsFull: full, stamps: common(env, stamps, ns), meter
   };
 }
@@ -237,6 +293,23 @@ export function summarize(cell, p, c) {
   if (p.stampsFull) reasons.push({ kind: "stamps", text: "the producer's stamp array is full" });
   if (p.idle ? p.sent !== 0 : p.sent === 0) reasons.push({ kind: "empty", text: p.idle ? "the idle arm sent records" : "nothing was sent" });
   const grain = cell.grain, cs = c.stamps, ps = p.stamps;
+  // C19: the rate ends at the last stamp, so a lane that stopped taking records early would still show a high one.
+  // From the producer's last stamp (go, if it has none) to go + T; null = not known. An unbounded arm stops by its cap.
+  const tailMs = p.stampsFull ? null : ps.length === 0 ? p.ms : p.go + p.ms - ps[ps.length - 1];
+  const tailMost = Math.min(STUCK_MS, p.ms * STUCK_SHARE);
+  if (cell.load === "flat" && p.bounded && !p.idle && tailMs !== null && !(tailMs <= tailMost)) {
+    reasons.push({ kind: "stuck", text: "stuck: under " + grain + " records taken in the last " + tailMs.toFixed(1) + " ms of " + p.ms + " (limit " + tailMost + " ms)" });
+  }
+  // C21: the longest time between go and go + T without a stamp of the producer: shown, never judged. null in FR and when the
+  // array was full. Math.max keeps a NaN.
+  let pauseMs = null;
+  if (cell.load === "flat" && !p.stampsFull) {
+    const over = p.go + p.ms;
+    let at = p.go;
+    pauseMs = 0;
+    for (let i = 0; i < ps.length; i++) { const t = Math.min(ps[i], over); pauseMs = Math.max(pauseMs, t - at); at = t; }
+    pauseMs = Math.max(pauseMs, over - at);
+  }
   // Stamp i was taken at record (i + 1) * grain.
   const from = Math.max(0, Math.ceil(c.delivered * WARMUP / grain) - 1), to = cs.length - 1;
   let rate = null;
@@ -259,7 +332,7 @@ export function summarize(cell, p, c) {
   return {
     valid: reasons.length === 0, reasons,
     sent: p.sent, due: p.due, delivered: c.delivered, refused: p.refused, turns: p.turns, stop: p.stop, sendMs: p.sendMs,
-    rate, rateRecords: to > from ? (to - from) * grain : 0, backlog, onTime, sum: c.sum,
+    tailMs, pauseMs, rate, rateRecords: to > from ? (to - from) * grain : 0, backlog, onTime, sum: c.sum,
     waste: c.waste, producerWaste: p.waste
   };
 }
