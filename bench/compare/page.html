@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>lite-worker beside Comlink, ringbuf.js and sabcom</title>
+<link rel="icon" href="data:,">
+<style>
+body { margin: 1rem; font: 1rem/1.5 system-ui, sans-serif; color: #222222; background: #ffffff; }
+iframe { position: fixed; top: 0; right: 0; width: 3rem; height: 3rem; border: 0; }
+pre, textarea { font: 0.8rem/1.4 ui-monospace, monospace; }
+pre { white-space: pre-wrap; }
+textarea { width: 100%; height: 12rem; box-sizing: border-box; }
+progress { width: 100%; }
+</style>
+</head>
+<body>
+<template id="ui">
+<h1>lite-worker beside Comlink, ringbuf.js and sabcom</h1>
+<p id="scenario"></p>
+<p id="state">...</p>
+<p>Keep this tab in front until it says done: a run with a hidden tab is no result. Close other tabs and programs first.</p>
+<p><button id="run" type="button" disabled>Run</button> <button id="copy" type="button" disabled>Copy</button></p>
+<progress id="bar" value="0" max="1"></progress>
+<p id="now">Nothing runs before you click Run.</p>
+<pre id="said"></pre>
+<label for="log">The log, filled at the end. serve.mjs has written the same lines to its file.</label>
+<textarea id="log" readonly></textarea>
+</template>
+<script type="module">
+// ?s=1 (or no s): scenario 1, the page of bench/mailbox-ab with the registry of this folder. "?frame" is the iframe of one of its runs.
+// ?s=2 to 5: start({ s, search }) of scenes.mjs, also for iframes of its own; search = the rest of the query. It fills the template above.
+import { startFrame, startPage } from "../mailbox-ab/browser-side.mjs";
+const NAMES = {
+  1: "1. A steady stream of small records", 2: "2. One occasional call with a reply", 3: "3. The consumer stalls, the producer does not",
+  4: "4. The worker ends mid-stream", 5: "5. A page without COOP and COEP"
+};
+// Never silent: shown, and told to the server.
+function stopped(text) {
+  const $p = document.createElement("p");
+  $p.id = "stopped";
+  $p.textContent = "STOPPED " + text;
+  document.body.append($p);
+  fetch("/result?id=failed", { method: "POST", body: JSON.stringify({ type: "failed", text }) }).catch(() => {});
+}
+async function scene(s, search) {
+  const res = await fetch("./scenes.mjs");
+  if (res.status === 404) return stopped("scenario " + s + " is not here yet: there is no scenes.mjs");
+  await (await import("./scenes.mjs")).start({ s, search });
+}
+if (location.search === "?frame") startFrame(); else {
+  const query = new URLSearchParams(location.search), s = query.get("s") === null ? "1" : query.get("s");
+  query.delete("s");
+  const name = Object.prototype.hasOwnProperty.call(NAMES, s) ? NAMES[s] : null;
+  if (name === null) stopped("s=" + s + ": no such scenario (1 to 5)");
+  else if (s !== "1") scene(Number(s), query.toString()).catch((e) => stopped(String((e && e.message) || e)));
+  else {
+    const address = (path) => new URL(path, location.href).href;
+    startPage({ registry: address("./arms/index.mjs"), libs: { module: address("./libs.mjs"), dir: address("/libs/") }, cells: ["F1", "FR"], search: query.toString() });
+    document.getElementById("scenario").textContent = name;
+  }
+}
+</script>
+</body>
+</html>
