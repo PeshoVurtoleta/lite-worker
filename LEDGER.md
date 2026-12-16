@@ -36,7 +36,7 @@ B15 to B22, C20, D22, E13, F20, the closing of B11's "Left over" and the citatio
 d698aea (replies, send(), thrown values) and 67d4065 (mailbox), folded in by lane W.
 A22, A23, B23 to B26, C21, D23, E14 to E17, F21, F22, the closing of F14 and V41 in F19 come from lane U's 72136e0 (frameChannel: replaced ends, lost
 buffers, `dropped`), folded in by wave 7 lane D.
-A24, B27, C22 and D24, the F22 closing and the 2026-12-16 update of E15 come from wave 7 lane F (the fix of F22, Worker.js 6e2f80b2, no commit yet).
+A24, B27, C22 and D24, the F22 closing and the 2026-12-16 update of E15 come from wave 7 lane F's 24cddcc (the fix of F22, Worker.js 6e2f80b2).
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -809,7 +809,7 @@ still reads 3 and not 4: frame 1 can precede the attach.
 
 **Found.** 2026-12-16, review of wave 7 lane D (F22). Two ring producers of one size on one transport share the buffers that come back. A buffer the old one has sent is detached in the new one's pool;
 72136e0's `if (free.length < count)` then refused the good ones, and every `produce()` of the new one threw. 1.4.0 could stop too, with a new consumer in place of the kept one.
-**Verdict.** FIXED in wave 7 lane F, Worker.js 6e2f80b2 (no commit yet), in three rules, none enough alone (D24): (1) `produce()` passes over a buffer that is detached when it takes it
+**Verdict.** FIXED in 24cddcc (wave 7 lane F, Worker.js 6e2f80b2), in three rules, none enough alone (D24): (1) `produce()` passes over a buffer that is detached when it takes it
 (the view constructor throws and the catch takes the next one; a producer that is alone pays nothing, test U3-6); (2) when a buffer comes back to a full pool, detached ones make room; (3) a hello counts only live buffers.
 A `fill()` that detaches its own buffer and throws: 1.4.0 and ca947a41 threw on every later `produce()` and a new consumer did not cure it; now the user's error comes out and the
 buffer is replaced when the next consumer is built (`w7/F/probe/fill.mjs`, U3-7). A lone producer whose user kept a buffer from a throwing `fill()` and detaches it later: the same, at `count` 2 one more frame, then `false` until a new consumer (`w7/F/review1/edge-*.txt`).
