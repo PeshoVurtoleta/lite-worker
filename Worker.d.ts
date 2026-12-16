@@ -204,7 +204,8 @@ export declare class WorkerHandle {
    * Terminate the worker, reject all pending calls and retire the mailbox lanes
    * built on this handle: a producer's push returns 4 (RETIRED) from now on, a
    * consumer still delivers what had arrived, then serves no later producer. Build
-   * both ends again for the next worker. The handle stays reusable -- call
+   * both ends again for the next worker. A {@link frameChannel} consumer you keep on
+   * this handle reads the next worker's producer. The handle stays reusable -- call
    * {@link WorkerHandle.spawn} again to restart.
    */
   terminate(): this;
@@ -246,7 +247,7 @@ export interface FrameChannelOptions {
    *  - `"transfer"` -- always use the transferable ring.
    */
   mode?: "auto" | "shared" | "sab" | "transfer";
-  /** Pool size -- the number of buffers that ping-pong (or shared slots). Default 2, minimum 2. */
+  /** Pool size -- the number of buffers that ping-pong (or shared slots). Default 2, minimum 2. Both ends must pass the same one. */
   count?: number;
   /** Instance capacity, required when `layout` is a bare stride number. */
   capacity?: number;
@@ -270,7 +271,12 @@ interface FrameChannelBase {
   readonly byteLength: number;
   /** Number of pooled buffers. */
   readonly count: number;
-  /** Detach from the transport and release references. Idempotent. */
+  /**
+   * Detach from the transport and release references. Idempotent. After a producer's
+   * dispose(), a shared consumer you keep goes over to the next producer of the same
+   * layout, `count` and `mode` on the same transport, built before or after this call. On the
+   * ring, call it before the new producer's first `produce()`.
+   */
   dispose(): void;
 }
 
@@ -281,6 +287,8 @@ export interface ProducerFrameChannel extends FrameChannelBase {
    * Fill the next free buffer via `fill(view, buffer)` and publish it. In
    * transferable mode this transfers the buffer and returns `false` when no
    * buffer is free -- the frame is dropped (latest-wins) and your loop advances.
+   * Buffers lost with a disposed or terminated consumer are replaced when the next one
+   * is built; a transport without `post` / `on` cannot do that.
    * In shared mode the writer always has a slot, so it returns `true` and an
    * unread frame is simply superseded in place. Either way nothing queues.
    */
@@ -295,10 +303,12 @@ export interface ProducerFrameChannel extends FrameChannelBase {
 export interface ConsumerFrameChannel extends FrameChannelBase {
   readonly role: "consumer";
   /**
-   * The freshest frame's view, or `null` before the first frame arrives.
+   * The freshest frame's view, or `null` before the first frame arrives (in shared mode
+   * also after going over to a new producer, until that one's first frame).
    * Non-destructive and allocation-free -- views are cached (one per slot in
    * shared mode, one per buffer in transferable mode) -- so it is safe to call
-   * every animation frame.
+   * every animation frame. In shared mode a call that meets a publish can leave
+   * `hasNew` true for the frame it just gave; `readInto()` does not.
    *
    * Live-view boundary. Transferable mode: the view is yours until the next
    * frame arrives; then its buffer is sent back and, over a real worker, the
@@ -321,13 +331,17 @@ export interface ConsumerFrameChannel extends FrameChannelBase {
   readInto(dst: Float32Array | Uint8Array): boolean;
   /** True when a frame has arrived that has not yet been read. */
   readonly hasNew: boolean;
-  /** Count of frames superseded before they were read (dropped, latest-wins). */
+  /**
+   * Frames this consumer never saw (latest-wins). transfer: frames superseded before they were
+   * read. shared: counted at each read, from the attach; it goes on at a new producer and takes
+   * in the old one's unread frames.
+   */
   readonly dropped: number;
   /** Shared mode only: `readInto()` tries a publish landed in, plus `read()` calls that met one in progress. */
   readonly torn: number;
-  /** transfer: frames arrived on the ring; shared: frames seen at last read (read-driven, not publish-driven). 0 before any activity. */
+  /** transfer: frames arrived on the ring; shared: frames seen at last read (read-driven, not publish-driven; starts again at a new producer). 0 before any activity. */
   readonly received: number;
-  /** shared: FRAMES seq value at the last read; transfer: mirrors `received`. -1 before the first. */
+  /** shared: FRAMES seq value at the last read; transfer: mirrors `received`. -1 before the first, and again at a new producer (shared). */
   readonly lastFrame: number;
 }
 
@@ -339,8 +353,19 @@ export type FrameChannel = ProducerFrameChannel | ConsumerFrameChannel;
  *
  * A fixed pool of `count` ArrayBuffers (default 2) ping-pongs between producer
  * and consumer via ownership transfer: no per-frame data allocation, no object
- * clone, and memory that cannot grow. When the consumer falls behind, intermediate
- * frames drop (latest-wins) instead of queueing.
+ * clone. When the consumer falls behind, intermediate frames drop (latest-wins)
+ * instead of queueing.
+ *
+ * Either end can be replaced. dispose() the old producer (on the ring, before the new
+ * one's first `produce()`), or terminate() its worker, and
+ * a consumer you keep reads the next one; a shared consumer does not leave a producer
+ * that did neither. `terminate()` reaches only consumers built on the handle itself. A
+ * ring producer built for a consumer you keep also takes in the old one's buffers:
+ * `count` + 1 at rest, up to `count` more per replacement while it runs fast.
+ *
+ * Two channels on one transport need different byte lengths: messages carry no channel
+ * name, so two of one size take each other's frames. See "Replacing an end" in README.md
+ * for the cases in which a kept consumer has to be built again.
  */
 export declare function frameChannel(
   transport: RawTransport,

@@ -1,7 +1,8 @@
 # lite-worker roadmap
 
 Baseline: 1.4.0 (`7558bac`) is the last release. `main` holds unreleased work on
-top of it: CHANGELOG `[Unreleased]` and the first parts of track M (M3).
+top of it: CHANGELOG `[Unreleased]`, with the SPSC mailbox of track M (M3 done, M4 in
+progress) and the fixes of the prerelease audit.
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -51,7 +52,7 @@ them is `decisions/0002-mailbox.md` (M-01 to M-12).
   returned in one ack per drain.
 - **E1** `llms.txt:198` fixed now (`[Unreleased]`); no docs-only release.
 
-## Track M -- lossless cross-thread mailbox (design settled 2026-10-18; M3 in progress)
+## Track M -- lossless cross-thread mailbox (design settled 2026-10-18; M3 done, M4 in progress)
 
 **Sequencing (maintainer, 2026-10-18):** the lite-signal 1.6.0 release has the highest
 priority. Track M does not start before it ships. It is wave 5 of the suite-wide order
@@ -60,7 +61,9 @@ priority. Track M does not start before it ships. It is wave 5 of the suite-wide
 **Note (maintainer, 2026-10-18, later):** lite-signal 1.6.0 is paused.
 Planning and doc-gap work on track M (M0-M2) may proceed; CODE (M3 and later,
 any `Worker.js` edit) still needs the maintainer's explicit approval.
-That approval was given in October 2026; M3 is in progress.
+That approval was given in October 2026. M3 is done, M4 is in progress. `Worker.js`
+is frozen for this release since 72136e0 (2026-12-16), except for one fix that lands before it:
+LEDGER F22 (maintainer, 2026-12-16).
 
 ### Problem
 
@@ -152,15 +155,15 @@ From `RESEARCH.md` section 3:
 - `.github/workflows/nightly.yml`: the long lanes, each night and by hand, never a
   required check. Firing rates of C1-r, C2-r and C10-r (REPORTED), 20 passes of
   torture tier FT on macOS (arm64), and `npm run orders` on both runners.
-- Neither gates a STATISTICAL claim. Which timing claims hosted CI gates, if any,
-  is to be decided before the release; until then they are REPORTED only.
+- Neither gates a STATISTICAL claim, and nothing else does: every timing number of this
+  package is REPORTED (maintainer, 2026-12-16, Q-T1).
 
 ### Gates (planned)
 
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 (`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
-`test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`),
-`npm run torture` (`node --expose-gc test/torture.mjs`) and `npm run import-audit`
+`test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`; 648 tests),
+`npm run torture` (`node --expose-gc test/torture.mjs`, 24 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
 
@@ -199,10 +202,12 @@ M-12; design in decisions/0003:
   as shipped (maintainer, 2026-12-15; it was 40 KiB, set before the mailbox). Hosted
   CI does not run it (LEDGER C3 says why).
 
-STATISTICAL tier, once per release, under `quiet-lock.mjs`:
+STATISTICAL tier: none. No timing claim is gated (maintainer, 2026-12-16, Q-T1). Measured
+once per release under `quiet-lock.mjs`, and REPORTED:
 
-- Interleaved A/B against `postMessage`, K rounds, a HOST verdict.
-- C5-r / C6-r if they miss 100/100 after tuning: K = 5, HOST exit 2.
+- Interleaved A/B against `postMessage`, K rounds, with the host's state.
+- C5-r / C6-r (M5; firing rates, not timing; not measured yet): if they miss 100/100 after
+  tuning, K = 5, HOST exit 2.
 - CPU time reported next to messages/s.
 - A browser run as well as Node.
 
@@ -229,11 +234,12 @@ in a later minor.
 3. **M2:** the torture design (decisions/0002 M-12, expanded in
    decisions/0003) written **before** code. Mutant builds and firing rates
    are M3 / M5 work; M2 is the design.
-4. **M3** (in progress; E2 passed 2026-10-18):
+4. **M3** (done 2026-12-16 with 72136e0; E2 passed 2026-10-18):
    B0 parity vectors first, then SPSC lanes (Int32 / Float64), the
    slab, `mailbox()` roles in both directions, both wake-up paths, lifecycle
    retire, transfer fallback.
-5. **M4:** the STATISTICAL gate and a browser measurement. The README, llms.txt,
+5. **M4** (in progress): the A/B against `postMessage` on Node and in browsers, REPORTED
+   (no timing gate, Q-T1). The README, llms.txt,
    `Worker.d.ts` and CHANGELOG text of the SPSC lane is written (2026-12-15) and
    credits Lamport; the credit to Vyukov comes with his queue, in M5.
 6. **M5:** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for

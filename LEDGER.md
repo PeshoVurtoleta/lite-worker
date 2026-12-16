@@ -34,6 +34,8 @@ F19 and the 2026-12-15 updates of C3 and F3 (F-04) come from wave 6c lane V (typ
 audit, `.handoff/audit-w6b/`).
 B15 to B22, C20, D22, E13, F20, the closing of B11's "Left over" and the citation in law 7 come from wave 6c: lane U's
 d698aea (replies, send(), thrown values) and 67d4065 (mailbox), folded in by lane W.
+A22, A23, B23 to B26, C21, D23, E14 to E17, F21, F22, the closing of F14 and V41 in F19 come from lane U's 72136e0 (frameChannel: replaced ends, lost
+buffers, `dropped`), folded in by wave 7 lane D.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -49,7 +51,8 @@ MP, 2026-10-19), f6b35ba (MP under npm test, 2026-10-19), 51c3260 (B1 mailbox la
 (lite-utils tooling, 2026-12-12), ba40d8d (B3-L cached HEAD, 2026-12-13).
 
 Path short forms: AV = `.handoff/audit-verify-2026-12-12`, DP = `.handoff/lanes-w1/D/probe`,
-RA = `.handoff/lanes-w1/A`, W = `.handoff/lanes-w6c/W`, `cases/` in B15 to B22 = `.handoff/audit-w6b/verify/cases/`,
+RA = `.handoff/lanes-w1/A`, W = `.handoff/lanes-w6c/W`, U = `.handoff/lanes-w6c/U`, w7 = `.handoff/lanes-w7`,
+`cases/` in B15 to B26 = `.handoff/audit-w6b/verify/cases/`,
 plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 
 ## How to read this file
@@ -81,7 +84,7 @@ plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 1. **No path loses a record silently.** A push that cannot be kept returns a code; a state that
    cannot be trusted retires the lane and writes nothing. *(A1, A2, B1, B3, B4, E1)*
 2. **A limit is accepted from a run, never from a prose trace.** The one time it was not, the
-   "limit" was record loss. *(B1, B4, E1, E2, E11)*
+   "limit" was record loss. *(B1, B4, E1, E2, E11, E16)*
 3. **Publish, then look; arm, then look again.** Every lost-wake and lost-record protocol here
    read a word on the wrong side of a store. *(A3, A4, B4)*
 4. **A gate is tested by its mutants.** A control must fail for its own reason, and a control that
@@ -415,6 +418,24 @@ no new retry (ruled Q-W13): 2 attempts. Review 4's fuzz missed (1): it ran no op
 **Source.** `.handoff/b5/port3e/rb/RESULT.md`; `.handoff/b5/RULINGS-w3e.md`.
 **Reopen only if:** watch() changes outside a pass.
 
+### A22. frameChannel: a token in the offer, to tell a new producer from a repeat
+
+**Tried.** The prerelease audit's fix for V04: the offer carries a random token and an attached consumer takes any offer with a new one.
+**Evidence.** 2026-12-15, main's case M4, Node 22, 24 and 26: with two channels of one size on a worker, the consumer of the first goes over to the second's
+producer; the engine before kept it on its own (D22).
+**Verdict.** REFUSED. A token says that an offer is new, not whose it is. The consumer asks whether its own producer has ended (B23).
+**Source.** `.handoff/audit-w6b/main/bodies/`; `decisions/0001` W6C-F1; test U2-a6 (mutant m1-no-TAKEN).
+**Reopen only if:** offers carry a channel name that the user sets on both ends.
+
+### A23. frameChannel ring: fill the pool up to `count` at the hello
+
+**Tried.** When a consumer says hello, allocate `count - free.length` buffers.
+**Evidence.** 2026-12-16, mutant m3-topup-at-hello against the U2 tests, Node v26.8.2, one run: U2-a13, U2-a14 and U2-a23 fail. With two sizes on one transport every hello of the
+other channel's consumer allocates again, because buffers in flight count as lost.
+**Verdict.** REFUSED: at the hello nobody knows which buffers are on their way back. The mark asks (B24).
+**Source.** `.handoff/lanes-w6c/U/u2/helper/runs/mutants.txt`; `decisions/0001` W6C-F3.
+**Reopen only if:** never allocate on a guess about buffers in flight.
+
 ---
 
 ## B. Engine defects found and fixed
@@ -705,7 +726,7 @@ Chromium: `.handoff/audit-w6b/verify/cases-2/V52-ring-alloc-in-browser.mjs`, `ve
 **Found.** 2026-12-15, prerelease audit, unreleased. push() returned FULL 200 of 200 times and watch() returned true.
 **Verdict.** FIXED in 67d4065: handle.mailbox() and mailbox(handle, ...) throw what spawn() throws. A lane built before
 spawn(), or between terminate() and spawn(), works as before. A handle from a second copy of the module is not recognised
-(by reading). handle.frameChannel() on a destroyed handle still does not throw (`W/probe/run.out`); not ruled on.
+(by reading). handle.frameChannel() on a destroyed handle still does not throw: F21.
 **Source.** Test U4-e; `cases/V20-mailbox-on-destroyed.mjs`.
 **Reopen only if:** a lane between terminate() and spawn() is refused.
 
@@ -726,6 +747,52 @@ f64 slab lane.
 **Verdict.** FIXED: the texts in 1df384e, the engine in 67d4065.
 **Source.** Test U4-h and the one in test/mailbox-slab.test.js that builds the largest lanes; `cases/V31-capacity-2p29.mjs`.
 **Reopen only if:** the payload bound changes.
+
+### B23. A shared consumer stayed on a producer that had ended (V04)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. A shared consumer took one SharedArrayBuffer in its life. After the
+producer's dispose(), or terminate() + spawn(), it gave the old last frame for good while produce() returned true.
+**Verdict.** FIXED in 72136e0. The header's word [3] is LIFE (ENDED, TAKEN, MOVED). The consumer moves only when its own producer has ended, to
+one that has not ended and that no consumer has taken. terminate() sets ENDED for the consumers on the handle: a dead worker cannot.
+**Evidence.** 2026-12-16, Node v26.8.2, a worker's producer replaced under a consumer kept on main, 10 frames from the new one: 07098432 reads
+frame 1, ca947a41 the newest (`w7/D/probe/out1/docs2-*.txt`). Chromium 151 and Firefox 153 too (`U/u2/coder/logs-r3/browser.txt`).
+**Refused.** A token in the offer: A22. **Limits.** E14, E15.
+**Source.** Tests U2-a1 to U2-a10b, U2-f3, U2-f10 to U2-f13; `decisions/0001` amendment 2026-12-16; `cases/V04-shared-consumer-one-sab.mjs`.
+**Reopen only if:** a consumer leaves a producer that has not ended, or two channels that each have their own byte length mix.
+
+### B24. Ring buffers lost with a consumer never came back (V02)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. A buffer held by a consumer that is gone, or on its way to it, was lost. With
+all `count` lost, also when they were sent before the first consumer existed, produce() returned false for good.
+**Verdict.** FIXED in 72136e0. On a hello the producer posts a mark behind the frames already sent; the answer says what the consumer holds, and
+only what is neither back nor held is allocated. A mode "transfer" consumer posts a hello for this. produce() did not change.
+**Evidence.** 2026-12-16, Node v26.8.2, one consumer replaced 50 times with a frame on its way, `count` 2 and 3: the new one reads and the pool is whole 50 of
+50 times on ca947a41, 0 of 50 on 07098432 (`w7/D/probe/out1/docs-*.txt`, S10). 3,000 random schedules, two sizes: never above `count` (`p4.txt`, F1).
+**Caught by review 1, never released.** The first build (34415794) took the mark for a bye. An ended shared consumer beside a live ring producer
+answered it with a hello, which brought the next mark, without end: 80,354 messages to main in 1 s in Chromium 151 and 47,933 in Firefox 153, and 0
+with the fix (`U/u2/coder/logs-r3/browser2*.txt`). Test U2-f16 holds it.
+**Refused.** Top up at the hello: A23. **Limits.** E16, E17.
+**Source.** Tests U2-a11 to U2-a14, U2-a23, U2-f4 to U2-f9; `cases/V02-ring-late-consumer.mjs`; D22.
+**Reopen only if:** free + in flight + held is above `count` under one producer, or a ring produce() posts for this.
+
+### B25. readInto() gave one frame twice (V21)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. A publish was SEQ, PUB, SEQ, FRAMES. A readInto() between the last two copied the
+new frame under the old number; `hasNew` then stayed true and the next call gave it again.
+**Verdict.** FIXED in 72136e0: SEQ, PUB, FRAMES, SEQ, still five atomics per produce(). read() can still give a frame twice, at one point, between PUB and FRAMES.
+Loading PUB first would hide a frame instead.
+**Source.** Tests U2-a18 to U2-a20, U2-f14; `cases/V21-hasnew-again.mjs`; `w7/D/probe/out1/docs-*.txt`, S9.
+**Reopen only if:** readInto() returns true with a frame that is not number `lastFrame`.
+
+### B26. `dropped` left out the frames before the first read (V22)
+
+**Found.** 2026-12-15, prerelease audit, also in the released 1.4.0. 5 frames published and 1 read gave `dropped` 0.
+**Verdict.** FIXED in 72136e0: it counts from the attach, and goes on over a move with the old producer's unread frames (Q-U1, maintainer, 2026-12-15).
+`lastFrame` and `received` start again. Counting from 0, the audit's fix, gave 10,001 for a late consumer (D22, M3).
+**Evidence.** 2026-12-16, Node v26.8.2, one run: 100 frames, then a consumer, then 5 frames and 1 read: 4 on ca947a41, 0 on 07098432 (S7). The audit's own case
+still reads 3 and not 4: frame 1 can precede the attach.
+**Source.** Tests U2-a15 to U2-a17, U2-f3; `cases/V22-dropped-first-read.mjs`; `U/u2/coder/logs-r3/probe3.txt`.
+**Reopen only if:** a consumer that read every frame since its attach has `dropped` above 0.
 
 ---
 
@@ -1044,6 +1111,18 @@ fail. len0 2, the other four 1 each: U1-a and U1-i, U1-i, U1-i, U1-n, U1-l. The 
 19 new tests and A6.
 **Verdict.** FIXED before the commit. The seven new tests that the old engine passes are guards: they hold what a wrong fix breaks.
 **Source.** `.handoff/lanes-w6c/U/u1/mut/`; `W/mut/run.sh`, `W/mut/*.log`.
+**Reopen only if:** never land a rule of a fix with no mutant of that rule.
+
+### C21. Thirteen mutants that the first frameChannel tests let through
+
+**Found.** 2026-12-16, review round 1 of unit 2. The tests written from the assertions passed 13 of the reviewer's mutants: a constant mark; `known` not closed by the
+answer; returns not counted; no cap on `free`; both size checks gone; the unread frames not added at a move; `lastFrame` not restarted; a bye whose throw
+escapes; the consumers' ends called after retireLanes(); a disposed consumer left in the handle's list; read()'s loads swapped; a "transfer" consumer that takes shared
+memory; a ring produce() that waits for the answer.
+**Evidence.** 2026-12-16, Node v26.8.2, one run each, test/Worker.test.js and test/parity.test.js, 148 tests: ca947a41 0 fail; each of the 13 fails 1 or 2; 34415794 (the endless
+loop, B24) fails 3; 07098432 fails 30.
+**Verdict.** FIXED before the commit: tests U2-f1 to U2-f17. The same lesson as C20, one unit later.
+**Source.** `.handoff/lanes-w6c/U/u2/helper/runs/f-final.txt`, `helper/mut3/`, `review1/mk.py`.
 **Reopen only if:** never land a rule of a fix with no mutant of that rule.
 
 ---
@@ -1398,6 +1477,14 @@ landed in another form (B15).
 **Source.** `.handoff/audit-w6b/main/bodies/`, `results-1.tsv`, `results-2.tsv`; `.handoff/lanes-w6c/LANES.md`.
 **Reopen only if:** never hand on a fix whose only run is the case that failed.
 
+### D23. A text match that every entry passes
+
+**Trap.** The parity trace of the live build has one message more than the golden, the new hello. The first filter looked for the fc call with mode "transfer" by the word
+`transfer` in the entry. Every entry of the log has a key `transfer`, so it removed another entry.
+**Verdict.** Match the value (`"mode":"transfer"` in the call's data), and throw unless exactly one entry fits. The golden was not recut.
+**Source.** `test/torture/parity-trace.mjs` dropTransferHello(); test U2-p (0 or 2 fits throw); `.handoff/lanes-w6c/U/u2/BRIEF-B3.md`.
+**Reopen only if:** never filter a trace by a word without counting what it matched.
+
 ---
 
 ## E. Known limits
@@ -1573,6 +1660,51 @@ into the memory of a spoofed offer.
 **Source.** `.handoff/lanes-w6c/U/u4/probe/` (fz26.mjs, fz26-r2.log, v26.mjs, v26.out); `decisions/0002` amendment W6C-4.
 **Reopen only if:** a run shows a record lost in that state, or a cure that does not write.
 
+### E14. frameChannel: when a kept shared consumer does not follow its producer
+
+**Limit.** It stays on its last frame when (a) the old producer had neither dispose() nor terminate(), or the transport is an object of the user's own around the handle and
+the worker was terminated; (b) the new producer was built, used and disposed in one turn (the next one is taken); (c) another consumer took the new producer while
+the old one was live, also when that consumer is gone: TAKEN is never cleared; (d) the new producer has mode "transfer" (V05, F19).
+**The run.** 2026-12-16, Node v26.8.2, worker_threads or a MessageChannel, 3 runs ((c)'s second form, a consumer built beside the offer: 1 run), on ca947a41. In every one 07098432
+stays too: there no consumer ever moved. After (c) a consumer built again reads the new producer. No browser has run these limits, nor E15 to E17.
+**Verdict.** KNOWN limit, in the README, llms.txt and `decisions/0001`; the typings name (a) and point to the README.
+**Source.** `w7/D/probe/out1/limits-*.txt` (L1, L5, A11, L6), `docs-*.txt` (S2), `docs2-*.txt`.
+**Reopen only if:** offers carry a channel name (A22).
+
+### E15. frameChannel: two channels of one byte length on one transport
+
+**Limit.** Messages carry no channel name. *Shared:* a new consumer takes the first offer, so the second channel's consumer can attach to the first one's producer; a kept one whose
+producer ended takes the next producer that nobody has taken, also one meant for a new consumer, and both read it; two channels rebuilt in the other order are swapped.
+*Ring:* two such channels do not work, in one direction or in opposite ones.
+**The run.** 2026-12-16, Node v26.8.2, on ca947a41 and 07098432. Shared, four build orders, at once and one after the other: the second consumer reads the first producer in 8
+of 8, on both builds and on 1.4.0 (S3). It reads its own only when its producer's first offer reaches it before the answer to its hello (L2a). Ring: the second consumer reads nothing, with uncaught
+DataCloneErrors and produce() throwing on a detached buffer (L4); in opposite directions raw buffers go back and forth without end in 256 of 16,384 grids, the same 256 on both builds
+(`p10.txt`, directions in `p10b.txt`), or send() throws (`p11.txt`). New in ca947a41: the ring's pool no longer grows past `count` there (`free` was 13 for `count` 2 after 12 frames, now 2; L4). One size in opposite directions in shared mode, and two sizes in
+either mode: every frame right, 100 of 100 (S4).
+**Verdict.** KNOWN limit. The docs say: a byte length of its own for every channel on a transport.
+**Source.** `w7/D/probe/out1/docs-*.txt`, `limits-*.txt`, `p10.txt`, `p11.txt`; `.handoff/lanes-w6c/U/u2/review2/`.
+**Reopen only if:** offers and raw buffers can be told apart by channel with no envelope on the ring.
+
+### E16. frameChannel ring: a producer replaced under a kept consumer adds its buffers
+
+**Limit.** The consumer sends the old producer's buffers back to the new one. At rest `count` + 1; while a fast producer runs, up to `count` more with every replacement.
+**The run.** 2026-12-16, Node v26.8.2, `count` 3, 200 rounds between replacements: 5, 13 and 43 buffers after 1, 5 and 20 of them, the same on 07098432 (`p4.txt`, S3b). A slow producer: `count` + 1
+after each of 5 (A9). First written as "at most `count` + 1"; review 1 ran the fast producer and corrected it (law 2).
+The same `count` + 1 comes from a mode "transfer" consumer built inside fill() on a transport that delivers synchronously (A10), which a Worker does not.
+**Verdict.** ACCEPTED by the maintainer as a documented limit, 2026-12-16 ("Yes, document it"; no engine change).
+**Source.** `w7/D/probe/out1/p4.txt`, `limits-*.txt`; `.handoff/lanes-w6c/U/u2/SPEC.md` A-9, A-10, A-15.
+**Reopen only if:** a run shows growth without a replacement.
+
+### E17. frameChannel ring on a bare { send, onRaw }: lost buffers stay lost
+
+**Limit.** Without post() and on() nobody can ask. A consumer built in time reads every frame. Each one replaced costs at least the buffer it held, and one built after `count` produce() calls gets
+nothing.
+**The run.** 2026-12-16, Node v26.8.2, the same on ca947a41 and 07098432: `count` 2, the first replaced consumer reads one frame, the second none; `count` 3, the third none (`limits2-*.txt`). The late
+consumer: 3 runs (L3).
+**Verdict.** KNOWN limit, in the README, llms.txt, the typings and `decisions/0001`.
+**Source.** `w7/D/probe/out1/limits2-*.txt`, `limits-*.txt`; test U2-a24.
+**Reopen only if:** never put an envelope on the raw stream for it.
+
 ---
 
 ## F. Open findings (not fixed after wave 3e)
@@ -1674,7 +1806,8 @@ of a message that cannot be read back is told by nobody (E7).
 ### F14. frameChannel dispose() calls off() before it clears its fields
 
 **Found.** By reading, 2026-12-13, both ends (law 8).
-**State.** The consumer's half is FIXED in 41ea17a (P3-7, tests A11a to A11d). The producer's is OPEN, not planned.
+**State.** FIXED. The consumer's half in 41ea17a (P3-7, tests A11a to A11d), the producer's in 72136e0 (tests U2-a21 and
+U2-a22, which fail on 07098432).
 **Source.** `.handoff/lanes-w3d/E/plan-P3.md` P3-7.
 **Reopen only if:** fixed without a throwing off().
 
@@ -1754,6 +1887,7 @@ offer and an "auto" producer goes back to the ring (a design, not tried), or the
 | V32 | README: `dpr` is cut at 2 and the text does not say so | V32-canvas-dpr3.mjs |
 | V34 | "timer-driven" in the README and a comment, where it is requestAnimationFrame | none, by reading |
 | V35 | README and llms.txt name a demo that is not in the package | none, by reading |
+| V41 | frameChannel: FRAMES wraps past 2^31 published frames (F-09); `hasNew` stays false, the wrap itself loses `dropped` | V41-frames-2p31.mjs |
 
 **State.** OPEN. The canvas rows (the first nine) are one unit and wait for Q-A4: what a second adoptCanvas() on a live
 worker should do. The fixes tried for them, and the ones not tried, are in section 7 of VERDICTS.md. Law 7: four of that
@@ -1770,7 +1904,28 @@ lanes behind it are not retired.
 **Evidence.** 2026-12-16, Node v26.8.2, one run, host QUIET, three attached consumers, the first such allocation made to
 throw: RangeError out of terminate(). The worker is stopped and the pending call() rejected; the ids of the other two lanes stay taken. destroy() throws
 the same way and `destroyed` stays false. Calling either one again finishes it. Each consumer still delivered its record.
-**State.** OPEN, not planned: it takes a failed allocation of 384 bytes. By reading, the first lane's listeners stay on the handle
+**State.** OPEN, left for the next release (Q-T2, maintainer, 2026-12-16): it takes a failed allocation of 384 bytes. By reading, the first lane's listeners stay on the handle
 until destroy() has finished, and its STATE word is not set.
 **Source.** `.handoff/lanes-w6c/W/probe/seal.mjs`, `seal.out`, `run.out` (section "seal"); `.handoff/lanes-w6c/U/NEXT-U.md`.
 **Reopen only if:** fixed with that schedule as the gate.
+
+### F21. frameChannel() on a destroyed handle does not throw
+
+**Found.** 2026-12-16, lane W (B20). spawn() and mailbox() throw there.
+**Evidence.** 2026-12-16, Node v26.8.2, ca947a41, one run: handle.frameChannel() after destroy() returns a producer whose produce() is true, and a consumer (S8).
+**State.** OPEN, left for the next release (Q-T2, maintainer, 2026-12-16).
+**Source.** `w7/D/probe/out1/docs-ca947a41.txt`; `.handoff/lanes-w6c/W/probe/run.out`.
+**Reopen only if:** fixed with a channel built between terminate() and spawn() still working.
+
+### F22. A ring producer built before the old one's dispose() can stop for good (regression of 72136e0)
+
+**Found.** 2026-12-16, review of wave 7 lane D; reproduced by its own probe. Two ring producers of one size on one transport, the consumer kept: both send frames, then the old
+one is disposed. From then on every produce() of the new one throws "Cannot perform Construct on a detached ArrayBuffer".
+**Evidence.** 2026-12-16, Node v26.8.2, MessageChannel, host QUIET (`overlap-host.txt`), one run, `count` 2 and 3, 3 frames each in the overlap, then 20 from the new one: ca947a41 throws 20 of 20 and the consumer stays on
+an old frame; 07098432 and 1.4.0 throw 0 of 20 and the newest frame is read. With 1 frame each, or frames from one of them only, ca947a41 is right. The reviewer: 175 of 300 random schedules dead
+on ca947a41, 0 on the other two; also on a worker thread. No browser run. A new consumer does not cure it, a new producer does.
+**Cause.** Both producers pool the same returned buffer. The old one transfers it, the new one keeps it detached, and `if (free.length < count)` (72136e0) then refuses the good buffers that come back.
+**A fix that is not enough.** Without the cap the kept consumer reads again, but with a new consumer in place of the kept one the channel is dead in 4 of the 24 cells, as on 07098432 and 1.4.0 (`overlap-nocap.txt`).
+**State.** OPEN. RULED by the maintainer, 2026-12-16: fixed before the release, in a unit of its own. Until then the docs say: on the ring, dispose() the old producer before the new one's first produce().
+**Source.** `w7/D/probe/overlap.mjs`, `out1/overlap-*.txt`; the reviewer's probes: `w7/D/probe/rv2/`.
+**Reopen only if:** fixed without overlap.mjs at 0 dead and `rv2/q3.mjs` at 0 dead of 300 in all three rows, and U2-a13, U2-a14 and U2-f7 still passing.

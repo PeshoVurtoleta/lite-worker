@@ -83,3 +83,46 @@ bodies are byte-for-byte unchanged and the retention gate is unmoved.
   must tear on arm64, or the tier fails as decorative; elsewhere a control that
   does not tear is logged "not provable here". `test/Worker.test.js` 32 to 34 pin
   the place of the store, its word, its cost and the failed allocation.
+
+## Amendment, 2026-12-16 -- an end can be replaced, buffers come back, and what `dropped` counts
+
+Audit rows V02, V04, V21, V22. No new message type and no new public surface.
+
+- **Header word [3] is LIFE** (reserved until now; the line above this amendment that calls it so describes the state before). Bits, set only by
+  `Atomics.or` and only on cold paths: 1 ENDED, 2 TAKEN, 4 MOVED.
+- **W6C-F1, when a shared consumer moves.** Offers carry no channel name, so an attached consumer ignores every offer while its own producer lives.
+  ENDED is set by the producer's `dispose()` and by `terminate()` / `destroy()` on the consumer's handle: a dead worker cannot set it. Then the consumer takes an
+  offer whose memory is not ENDED, and is not TAKEN, or TAKEN while its own memory is MOVED: so several consumers of one producer go over together, and the
+  consumer of another channel does not follow them. A consumer that is not attached takes any valid offer, as before.
+  *Refused:* a random token in the offer. With two channels of one size the consumer of the first goes over to the second's producer (audit, main's M4).
+- **W6C-F2, the bye.** `dispose()` of a shared producer sets ENDED, clears its fields, removes its listener, then posts `lw:fc:sab` with `sab: null`. A consumer
+  whose producer has ended answers with a hello, and the live producers offer again. 1.4.0 ignores the message.
+- **W6C-F3, lost buffers.** On a hello the ring producer posts a mark (`sab: null`, an id, the byte length) behind the frames already sent. Messages keep their
+  order, so when the answer comes, every one of those frames is back, held by the consumer, or lost. Only the lost ones are allocated anew. `produce()` posts
+  nothing for this and did not change.
+  *Refused:* filling `free` up to `count` at the hello: a fast producer keeps the surplus for good.
+  A mode "transfer" consumer therefore says hello too, one message at its construction.
+  A mark is not a bye: an ended consumer that answered it with a hello would bring the next mark, without end (the unit's first build did; review 1 caught it).
+- **W6C-F4, the publish order** is SEQ, PUB, FRAMES, SEQ. It was SEQ, PUB, SEQ, FRAMES: a `readInto()` between the last two gave a frame under the old number,
+  and then gave it again. `read()` can still do that between PUB and FRAMES: loading PUB first would hide a frame instead.
+- **W6C-F5, `dropped`** counts from the consumer's attach, also before its first read, and goes on at a move: the old producer's unread frames are added.
+  `lastFrame` and `received` start again, they are the new memory's numbers.
+
+Limits, each shown by a run:
+- **A shared producer replaced without an end** (neither `dispose()` nor `terminate()`) is not followed. Nor is one behind an object of the
+  user's own around the handle after `terminate()` + `spawn()`: `terminate()` does not know that consumer.
+- **Two ring producers that overlap.** If the old and the new one both send frames before the old one's `dispose()`, the new one can keep a detached buffer and
+  throw on every `produce()`. With the consumer kept, 1.4.0 recovers and this build does not; with a new consumer 1.4.0 can stop too. The cure is to build the producer again. A defect, not a ruled limit: LEDGER F22.
+- **One byte length, two channels, shared.** A new consumer takes the first offer, also the other channel's. Rebuilt in the other order, the two are
+  swapped. A consumer whose producer ended takes the next one that no consumer has taken, also one meant for a new consumer: both then read it.
+- **One byte length, two rings.** They do not work: each takes the other's buffers, in the same direction or in opposite ones. Since this change the pool no
+  longer grows past `count` there.
+- **A bare `{ send, onRaw }`.** A consumer built in time reads every frame; each one replaced costs the producer at least the buffer it held, and one built after
+  `count` `produce()` calls gets nothing.
+- **A ring producer replaced under a kept consumer** takes in the old one's buffers: `count` + 1 at rest (also after 5 replacements), up to `count` more per
+  replacement while it runs fast (43 buffers for `count` 3 after 20). 1.4.0 and the build before do the same. Ruled a documented limit, 2026-12-16. The same
+  `count` + 1 can come from a consumer built inside `fill()` in mode "transfer" on a transport that delivers synchronously, which a Worker does not.
+- **A kept consumer that stays behind.** Producer 2 was disposed before its offer was handled (the next one is taken); or another consumer took producer 2 while
+  producer 1 lived, TAKEN is never cleared; or producer 2 has mode "transfer". The cure is to build the consumer again.
+- The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17. No browser has run these limits.
+- Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT.

@@ -524,7 +524,8 @@ rounds, a HOST verdict that exits 2).
   `lw:mb:nak`, `lw:mb:bye` (the fields are in Amendment PR-1, "Messages", and
   Amendment B3b-2). Designed, not built: `lw:mb:gen` (M-10).
 - Every claim is tiered: correctness, parity and allocation counts are
-  DETERMINISTIC; throughput is STATISTICAL (M4, once per release, quiet host);
+  DETERMINISTIC; throughput is STATISTICAL (M4, once per release, quiet host)
+  (2026-12-16, Q-T1: no timing gate; REPORTED only);
   benchmark tables and waitAsync bytes per arm are REPORTED with provenance.
   No "N times faster than postMessage" claim: `RESEARCH.md` 7.2 shows the
   ratio is host-dependent.
@@ -534,7 +535,7 @@ rounds, a HOST verdict that exits 2).
   pull-mode set) lands in lite-worker-pool's own sessions.
 - Order: M2 (torture design, controls proven failing) -> M3 (SPSC lanes, slab,
   both wake-up paths, retire, fallback; needs approval and E2) -> M4
-  (STATISTICAL gate, browser measurement, docs crediting Vyukov) -> M5 (MPMC
+  (STATISTICAL gate (2026-12-16, Q-T1: none, REPORTED only), browser measurement, docs crediting Vyukov) -> M5 (MPMC
   and its recovery). (2026-12-15, ruled by the maintainer: the credit to Vyukov
   moves from M4 to M5, with his queue; the SPSC text credits Lamport.)
 

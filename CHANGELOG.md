@@ -127,6 +127,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `call()` made in `onError` after `terminate()` + `spawn()` is no longer
   rejected with the old worker's error. An `onError` or `"error"` listener that
   throws no longer leaves the old calls pending; its own error still comes out.
+- **`frameChannel`: either end can be replaced.** A shared consumer took one
+  `SharedArrayBuffer` in its life: after the producer's `dispose()`, or after
+  `terminate()` and `spawn()`, it stayed on the old producer's last frame. It now goes
+  over to the next producer. Two channels on one transport need different byte lengths.
+- **The `frameChannel` ring gets lost buffers back.** Buffers that a disposed or terminated
+  consumer held, or that were on their way to it, never came back, and `produce()` returned
+  `false` for good once all were gone; also when the first `count` frames were sent before
+  the consumer existed. They are replaced when the next consumer is built. This needs
+  `post` and `on` on the transport, and a `mode: "transfer"` consumer now posts one
+  `lw:fc:hello` at its construction.
+- `frameChannel` shared mode: `readInto()` could give one frame twice, the first time under the
+  old number, when it ran between two steps of a publish. `read()` still can.
+- `frameChannel` shared mode: `dropped` left out the frames skipped before the first read. It
+  now counts from the attach, and goes on when the consumer goes over to another producer.
+- A `frameChannel` producer's `dispose()` releases its buffers and removes its listeners even
+  if an `off()` throws.
 - A `frameChannel` consumer that is offered a `SharedArrayBuffer` that is too
   short stays on the transferable ring (it throws a `RangeError`, as before). The
   consumer's `dispose()` releases its buffers even if an `off()` throws.
@@ -148,7 +164,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `test/Worker.test.js`: 3 tests for the `readInto()` fix, 33 for the handle
   and runtime fixes above and 19 for replies, `send()` and thrown values, some on
   real threads or in a child process. 22 of the 33 and 12 of the 19 fail on the
-  engine before those fixes. `npm test` runs 595 tests.
+  engine before those fixes. 52 more there, and 1 in `test/parity.test.js`, are for
+  the replaced ends of `frameChannel`, its lost buffers, `dropped` and repeated frames;
+  29 of the 53 fail on the engine before. `npm test` runs 648 tests.
 - `npm run check` compiles `test/types/` under `tsc --strict`: correct programs
   (mailbox lanes, `call()` handlers), and wrong ones under `@ts-expect-error`.
   `typescript` 7.0.2 is a new dev dependency, pinned exactly.

@@ -48,7 +48,8 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
     that cannot be cloned, a worker error, or a worker that failed to start. Allocates.
   - `on(type, fn) -> off`, `off(type, fn)` -- typed pushes from the worker.
   - `terminate(): this` -- stop the worker, reject pending calls, retire the mailbox lanes
-    built on the handle; handle stays re-spawnable.
+    built on the handle; handle stays re-spawnable. A frameChannel consumer kept on the
+    handle then reads the next worker's producer.
   - `destroy()` -- idempotent full teardown. Afterwards spawn() and mailbox() throw and
     call() rejects.
   - `spawned`, `destroyed` -- booleans.
@@ -88,10 +89,11 @@ without allocating per frame.
 `frameChannel(transport, layout, options)`; also `handle.frameChannel(layout, options)`
 and worker-side `ctx.frameChannel(layout, options)`. A fixed pool of pre-allocated
 ArrayBuffers ping-pongs producer<->consumer via transfer: no per-frame data alloc,
-no clone, memory bounded by the pool. If the consumer falls behind, intermediate
-frames drop (latest-wins) instead of queueing.
+no clone. If the consumer falls behind, intermediate frames drop (latest-wins) instead
+of queueing, so a slow consumer cannot make memory grow.
 
-- `transport`: a WorkerHandle or worker `ctx` -- anything with `{ send, onRaw }`.
+- `transport`: a WorkerHandle or worker `ctx` -- anything with `{ send, onRaw }`. Shared
+  mode, and replacing lost buffers, also need `post` and `on`.
 - `layout`: a Float32 stride number (needs `options.capacity`), `{ stride, capacity }`,
   or `{ bytes }`. The stride form matches lite-gl `LAYOUT` (POINT 8, QUAD/LINE 9): a
   channel of `{ stride, capacity }` holds a `Float32Array(capacity*stride)`, so a
@@ -124,7 +126,8 @@ frames drop (latest-wins) instead of queueing.
   READ-DRIVEN: it reports the frames seen as of the last `read()`/`readInto()`, NOT the
   frames published -- it is not a delivery or drift counter (use the producer's
   `published`, or `dropped`, for that). `lastFrame` is the `FRAMES` seqlock value at the
-  last read (`-1` before the first). Both fail closed: `0`/`-1` before any activity,
+  last read (`-1` before the first). In SHARED mode both start again at a new
+  producer; on the ring they go on. Both fail closed: `0`/`-1` before any activity,
   never `null`.
 - Layout `{ bytes }` alignment: a byte channel uses `Uint8Array` views, which need no
   alignment, so ANY positive byte length is legal -- including odd, non-multiple-of-4
@@ -139,6 +142,34 @@ frames drop (latest-wins) instead of queueing.
   also while you read it, and nothing tells you; a higher `count` only makes that later.
   In both modes do NOT hold the view across a yield; use readInto(dst) for data you keep
   or compare.
+- `dropped`: shared mode counts, at each read, the frames published since this consumer
+  attached that it never saw; the ring counts frames replaced before they were read.
+  A `read()` that meets a publish can leave `hasNew` true for the frame it just gave;
+  `readInto()` does not.
+- Replacing an end, on the same transport:
+  * consumer: dispose() it, build the next. On the ring the buffer it held is lost, and so
+    are the frames on their way unless the next one is built before they arrive; building it
+    makes the producer replace exactly the lost buffers. Until then produce() returns false once none is free. On a bare
+    `{ send, onRaw }` build the consumer before the producer's first frame; each replaced
+    consumer costs at least one buffer there, until no frame arrives.
+  * producer: dispose() the old one, before or after building the next, or terminate() +
+    spawn(). A kept consumer then reads the new one. On the ring dispose() the old one before
+    the new one's first produce(): if both send frames in between, the new one can throw on
+    every produce() until you build another producer. Shared mode: read() gives the old last
+    frame until the new producer is attached, then null until its first frame; `received`
+    and `lastFrame` start again, `dropped` goes on and takes in the old unread frames.
+    With neither dispose() nor terminate() a shared consumer stays on the old producer;
+    terminate() reaches only consumers built on the handle itself, not on a wrapper of it.
+  * memory is `count` buffers, but a ring producer built for a kept consumer also takes in
+    the old one's: `count` + 1 at rest, up to `count` more per replacement while it runs fast.
+  * a kept shared consumer stays on its last frame if the new producer has mode "transfer",
+    was disposed before its offer arrived (the one after that is taken), or was taken by
+    another consumer while the old one was live: dispose() the consumer, build it again.
+- Two channels on one transport need DIFFERENT byte lengths: messages carry no channel name.
+  Two rings of one size take each other's buffers, in the same or in opposite directions
+  (frames astray, produce() or send() throws, or messages without end). Shared mode, one
+  size: a new consumer can attach to the other channel's producer, a kept one whose producer
+  ended takes the next producer of its size, two rebuilt in the other order are swapped.
 - Both expose `role`, `kind` ("f32"|"bytes"), `stride`, `capacity`, `byteLength`, `count`.
 - Wire protocol: direction carries meaning (no tag/envelope) -- a raw buffer at the
   consumer is a fresh frame; at the producer it is a recycle. So a frameChannel OWNS
@@ -153,14 +184,19 @@ frames drop (latest-wins) instead of queueing.
 ## Shared mode (v1.3.0) -- SharedArrayBuffer + Atomics seqlock
 
 Opt-in fast path for frameChannel. Layout: a 4-slot Int32 header
-[SEQ, PUB, FRAMES, reserved] followed by `count` frame slots. Publish = write the
-non-published slot, Atomics.add(SEQ,1) -> odd, Atomics.store(PUB, slot),
-Atomics.add(SEQ,1) -> even, Atomics.add(FRAMES,1). A reader that sees an odd or
-changed SEQ knows it raced.
+[SEQ, PUB, FRAMES, LIFE] followed by `count` frame slots. Publish = write the slot after
+the published one, Atomics.add(SEQ,1) -> odd, Atomics.store(PUB, slot),
+Atomics.add(FRAMES,1), Atomics.add(SEQ,1) -> even. A reader that sees an odd or
+changed SEQ knows it raced. LIFE is written only when an end attaches, moves or ends:
+bits 1 ENDED, 2 TAKEN (a consumer attached), 4 MOVED (its consumers go to the next
+producer).
 
 - Zero postMessage traffic on the data path in steady state.
 - Handshake rides reserved typed messages `lw:fc:sab` (producer -> consumer, carries
   the SAB + layout) and `lw:fc:hello` (consumer -> producer, "re-send, I was late").
+  With no SAB, `lw:fc:sab` says that a shared producer ended, or asks a ring consumer what
+  it holds, and `lw:fc:hello` with data is the answer. So a mode "transfer" consumer also
+  posts one hello when it is built.
   `lw:fc:*` is a reserved namespace -- don't send those types yourself. The consumer
   fails closed: a `lw:fc:sab` whose `sab` is not a real SharedArrayBuffer is rejected
   and the consumer stays on the transferable ring.
