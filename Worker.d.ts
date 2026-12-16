@@ -274,8 +274,7 @@ interface FrameChannelBase {
   /**
    * Detach from the transport and release references. Idempotent. After a producer's
    * dispose(), a shared consumer you keep goes over to the next producer of the same
-   * layout, `count` and `mode` on the same transport, built before or after this call. On the
-   * ring, call it before the new producer's first `produce()`.
+   * layout, `count` and `mode` on the same transport, built before or after this call.
    */
   dispose(): void;
 }
@@ -293,7 +292,11 @@ export interface ProducerFrameChannel extends FrameChannelBase {
    * unread frame is simply superseded in place. Either way nothing queues.
    */
   produce(fill: (view: Float32Array | Uint8Array, buffer: ArrayBuffer | SharedArrayBuffer) => void): boolean;
-  /** Buffers currently free to write (always `count` in shared mode). */
+  /**
+   * Buffers currently free to write (always `count` in shared mode). When two ring producers
+   * overlap on one transport, it can count buffers the other one has sent, also for a while
+   * after that one's dispose(): go by what `produce()` returns.
+   */
   readonly free: number;
   /** Shared mode only: total frames published. */
   readonly published?: number;
@@ -356,8 +359,7 @@ export type FrameChannel = ProducerFrameChannel | ConsumerFrameChannel;
  * clone. When the consumer falls behind, intermediate frames drop (latest-wins)
  * instead of queueing.
  *
- * Either end can be replaced. dispose() the old producer (on the ring, before the new
- * one's first `produce()`), or terminate() its worker, and
+ * Either end can be replaced. dispose() the old producer, or terminate() its worker, and
  * a consumer you keep reads the next one; a shared consumer does not leave a producer
  * that did neither. `terminate()` reaches only consumers built on the handle itself. A
  * ring producer built for a consumer you keep also takes in the old one's buffers:

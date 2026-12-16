@@ -36,6 +36,7 @@ B15 to B22, C20, D22, E13, F20, the closing of B11's "Left over" and the citatio
 d698aea (replies, send(), thrown values) and 67d4065 (mailbox), folded in by lane W.
 A22, A23, B23 to B26, C21, D23, E14 to E17, F21, F22, the closing of F14 and V41 in F19 come from lane U's 72136e0 (frameChannel: replaced ends, lost
 buffers, `dropped`), folded in by wave 7 lane D.
+A24, B27, C22 and D24, the F22 closing and the 2026-12-16 update of E15 come from wave 7 lane F (the fix of F22, Worker.js 6e2f80b2, no commit yet).
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -94,7 +95,7 @@ plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 6. **Bytes are not time, and a ratio without an A/A copy and a slow control is not a result.**
    *(A5, A10, D2, D4)*
 7. **Check the proposed fix as hard as the finding.** Several confirmed findings came with a fix
-   that was wrong. *(A3, A7, A8, A9, D6, D22)*
+   that was wrong. *(A3, A7, A8, A9, D6, D22, D24)*
 8. **Finish your own teardown before you call foreign code, and clear the field first.**
    *(B2, B4)*
 
@@ -436,6 +437,16 @@ other channel's consumer allocates again, because buffers in flight count as los
 **Source.** `.handoff/lanes-w6c/U/u2/helper/runs/mutants.txt`; `decisions/0001` W6C-F3.
 **Reopen only if:** never allocate on a guess about buffers in flight.
 
+### A24. frameChannel ring, two producers that overlap: skip in produce(), or fix only the catch
+
+**Tried.** (a) SKIP: `produce()` pops past detached buffers before `fill()`, one `byteLength` load per call. (b) CATCH: the `catch` does not put a detached buffer back, and the error still comes out of `produce()`.
+**Evidence.** 2026-12-16, Node v26.8.2, 4 rows of 4,000 schedules (`w7/F/PLANNER-BRIEF.md`, table): dead in 16,000 schedules: SKIP alone 7 (1 / 2 / 3 / 1), with the hello rule 1, with eviction 2, with both 0. CATCH alone 21;
+with the hello rule 1; with eviction 4; with both 0, but `produce()` still throws, after the old producer has ended too, in 1,961 of the 16,000.
+**Verdict.** (a) REFUSED: with both other rules it gives 0 dead and no throw, but a lone producer would pay the load on every call; nothing was timed. (b) REFUSED: the caller gets an error it did not cause.
+Built instead (B27): the `catch` takes the next buffer.
+**Source.** `w7/F/PLANNER-BRIEF.md`; `w7/F/out/fuzz-*.txt`.
+**Reopen only if:** a measurement shows the load costs a lone producer nothing, and the three rules still hold.
+
 ---
 
 ## B. Engine defects found and fixed
@@ -771,7 +782,7 @@ only what is neither back nor held is allocated. A mode "transfer" consumer post
 **Caught by review 1, never released.** The first build (34415794) took the mark for a bye. An ended shared consumer beside a live ring producer
 answered it with a hello, which brought the next mark, without end: 80,354 messages to main in 1 s in Chromium 151 and 47,933 in Firefox 153, and 0
 with the fix (`U/u2/coder/logs-r3/browser2*.txt`). Test U2-f16 holds it.
-**Refused.** Top up at the hello: A23. **Limits.** E16, E17.
+**Refused.** Top up at the hello: A23. **Limits.** E16, E17. **Later.** The overlap of two producers: B27.
 **Source.** Tests U2-a11 to U2-a14, U2-a23, U2-f4 to U2-f9; `cases/V02-ring-late-consumer.mjs`; D22.
 **Reopen only if:** free + in flight + held is above `count` under one producer, or a ring produce() posts for this.
 
@@ -793,6 +804,28 @@ Loading PUB first would hide a frame instead.
 still reads 3 and not 4: frame 1 can precede the attach.
 **Source.** Tests U2-a15 to U2-a17, U2-f3; `cases/V22-dropped-first-read.mjs`; `U/u2/coder/logs-r3/probe3.txt`.
 **Reopen only if:** a consumer that read every frame since its attach has `dropped` above 0.
+
+### B27. Two ring producers that overlap could stop for good (was F22)
+
+**Found.** 2026-12-16, review of wave 7 lane D (F22). Two ring producers of one size on one transport share the buffers that come back. A buffer the old one has sent is detached in the new one's pool;
+72136e0's `if (free.length < count)` then refused the good ones, and every `produce()` of the new one threw. 1.4.0 could stop too, with a new consumer in place of the kept one.
+**Verdict.** FIXED in wave 7 lane F, Worker.js 6e2f80b2 (no commit yet), in three rules, none enough alone (D24): (1) `produce()` passes over a buffer that is detached when it takes it
+(the view constructor throws and the catch takes the next one; a producer that is alone pays nothing, test U3-6); (2) when a buffer comes back to a full pool, detached ones make room; (3) a hello counts only live buffers.
+A `fill()` that detaches its own buffer and throws: 1.4.0 and ca947a41 threw on every later `produce()` and a new consumer did not cure it; now the user's error comes out and the
+buffer is replaced when the next consumer is built (`w7/F/probe/fill.mjs`, U3-7). A lone producer whose user kept a buffer from a throwing `fill()` and detaches it later: the same, at `count` 2 one more frame, then `false` until a new consumer (`w7/F/review1/edge-*.txt`).
+**Before.** 2026-12-16, Node v26.8.2, MessageChannel, host QUIET (`w7/D/probe/out1/overlap-host.txt`), one run, `count` 2 and 3, 3 frames each in the overlap, then 20 from the new one: ca947a41 threw 20 of 20 and the consumer stayed on an old frame;
+07098432 and 1.4.0 threw 0 of 20. With 1 frame each, or frames from one only, ca947a41 was right. A new consumer did not cure it, a new producer did. Without the cap of 72136e0 the kept consumer read again, but with a new consumer the channel was dead in 4 of the 24 cells (`overlap-nocap.txt`).
+**Evidence.** 2026-12-16, Node v26.8.2, one run each, correctness only. Host QUIET for the browsers, the tests and torture (`out/b3.log`), PRELIMINARY for the fuzz in `out/` (`PLANNER-BRIEF.md`) and the real threads (`review1/r2.log`). overlap.mjs, 24 cells: ca947a41 4 DEAD, 6e2f80b2 0. q3.mjs "both", 300 schedules: 175 dead on ca947a41, 0 on 07098432, 0 dead and 0 throws on 6e2f80b2. Chromium 151.0.7922.34: 4 of 24 and 204 of 300
+dead, now 0 and 0; Firefox 153.0: 4 of 24 and 203 of 300, now 0 and 0 (`w7/F/out/b3.log`). fuzz.mjs, 4 rows of 4,000 schedules, dead: 1.4.0 0 / 250 / 538 / 859; ca947a41 894 / 983 / 603 / 623; 6e2f80b2 0 / 0 / 0 / 0
+(`w7/F/out/fuzz-*.txt`, `w7/F/B1/t0/fuzz-retry-purge.txt`). The reviewer's fuzz3.mjs, 11 rows of 4,000 with up to three producers: 0 dead on 6e2f80b2, 150 to 899 per row on ca947a41 (`w7/F/review1/fuzz3-*.txt`).
+Real threads, 150 schedules each way: 0 dead on 6e2f80b2; 27 and 38 on ca947a41 (`review1/thread-*.txt`). Alone nothing changed: a golden of 500 schedules without an overlap is byte-identical (`probe/golden.mjs`; 1.4.0 differs in 500).
+Tests U3-1 to U3-8: 7 fail on ca947a41, U3-6 is a guard; `npm test` 656 of 656; torture 24 tiers rc 0 (`w7/F/out/b3.log`).
+**Mutants.** The plan's 15 plus the reviewer's 17; at first two rules held in one pool state only (C22). All 17 of `w7/F/out/fix1.log` now fail a test. Left alive, judged equivalent or not worth a test: a live buffer put at the
+bottom of the pool, and a purge that skips `{bytes}` pools (the code has no such branch).
+**Limits.** `produce()` still throws when the other producer's `produce()` is called inside its `fill()` and sends the same buffer, the old one in the new one's or the new one in the old one's; the next call is right again (`w7/F/review1/edge-6e2f80b2.txt`, `w7/F/review-docs/run.txt`). With `count` 10,000 and the whole pool sent by the other producer it throws a RangeError; at 4,000 it does not (`w7/F/review1/deep.txt`). `free` can count buffers the other producer has sent, also after that one's dispose(), until `produce()` passes over them or a return or a hello drops them (`w7/F/review-docs/run.txt`: `free` 2, none writable).
+On a transport that delivers inside `send()` an overlap with one consumer gave 0 throws in 8,000 schedules (fuzz3.mjs, rows SYNC); with three or more consumers of one size alive, on both ends, it can throw; with at most two it did not in 8,000 schedules (`w7/F/review-docs/run3.txt`; E15).
+**Refused.** A24. **Source.** `w7/F/PLAN.md`, `w7/F/PLANNER-BRIEF.md`; tests U3-1 to U3-8; D24.
+**Reopen only if:** a schedule of ring producers of one size that overlap, with one consumer, leaves the last one dead on a transport that keeps the order, also one that delivers inside `send()` (overlap.mjs, q3.mjs, fuzz.mjs and fuzz3.mjs at 0 dead).
 
 ---
 
@@ -1124,6 +1157,15 @@ loop, B24) fails 3; 07098432 fails 30.
 **Verdict.** FIXED before the commit: tests U2-f1 to U2-f17. The same lesson as C20, one unit later.
 **Source.** `.handoff/lanes-w6c/U/u2/helper/runs/f-final.txt`, `helper/mut3/`, `review1/mk.py`.
 **Reopen only if:** never land a rule of a fix with no mutant of that rule.
+
+### C22. Tests of the overlap fix that held a rule in one pool state only
+
+**Found.** 2026-12-16, the mutant run and review round 1 of wave 7 lane F. Three mutants that a test had to fail passed the first U3 tests. One of the plan's: "purge at every return" (11-purge-every-return: U3-6 ran with `count` 2,
+where the pool is empty at every return, so a purge there does nothing). Two of the reviewer's: hello rules that were right in one pool state only (m08, the hello purges only a full pool; m13, a second hello does not purge).
+**Evidence.** 2026-12-16, Node v26.8.2, one run each: before the test fix 11-purge-every-return reads rc 0 (`w7/F/out/b3.log`); after it U3-6 fails it and U3-4 fails m08 and m13. All 17 mutants of `w7/F/out/fix1.log` fail a test.
+**Verdict.** FIXED before the commit, in U3-4 and U3-6 (`w7/F/review1/Worker.test.fix1.js`). The same lesson as C20 and C21: a rule needs a mutant in each pool state it acts in.
+**Source.** `w7/F/out/fix1.log`, `w7/F/review1/mutlog/`, `w7/F/review1/fuzz3-m*.txt`.
+**Reopen only if:** never land a rule of a fix with a test that runs it in one pool state.
 
 ---
 
@@ -1485,6 +1527,16 @@ landed in another form (B15).
 **Source.** `test/torture/parity-trace.mjs` dropTransferHello(); test U2-p (0 or 2 fits throw); `.handoff/lanes-w6c/U/u2/BRIEF-B3.md`.
 **Reopen only if:** never filter a trace by a word without counting what it matched.
 
+### D24. Gates written from the failing case read 0 for a fix that was not enough
+
+**Trap.** The brief of lane F named two gates, overlap.mjs (24 cells) and q3.mjs (300 schedules), both written from the case that had failed. Every variant read 0 dead in them, also the one with the `catch` alone, and so they could not
+say that the hello rule and the eviction were needed.
+**Evidence.** 2026-12-16, Node v26.8.2: a fuzz of random schedules, 4 rows of 4,000, the consumer replaced inside the overlap in two of them, told them apart: dead in 16,000 schedules, `catch` alone 21; with the hello rule 1; with eviction 4;
+hello and eviction with the old catch 1; all three rules 0 (`w7/F/PLANNER-BRIEF.md`, `w7/F/out/fuzz-*.txt`).
+**Verdict.** Law 7 again (D22): before a fix is called enough, run it on random schedules it was not written from, with the end replaced and with it kept: without eviction the one dead schedule had its consumer kept (`w7/F/out/fuzz-catch-hello.txt`, row 1). Each rule of B27 has a mutant (C22).
+**Source.** `w7/F/PLANNER-BRIEF.md`; `w7/F/probe/fuzz.mjs`.
+**Reopen only if:** never accept a fix because the gates written from the failing case read 0.
+
 ---
 
 ## E. Known limits
@@ -1684,6 +1736,10 @@ either mode: every frame right, 100 of 100 (S4).
 **Verdict.** KNOWN limit. The docs say: a byte length of its own for every channel on a transport.
 **Source.** `w7/D/probe/out1/docs-*.txt`, `limits-*.txt`, `p10.txt`, `p11.txt`; `.handoff/lanes-w6c/U/u2/review2/`.
 **Reopen only if:** offers and raw buffers can be told apart by channel with no envelope on the ring.
+
+**Update 2026-12-16 (B27, Worker.js 6e2f80b2).** Opposite directions: the same 256 of 16,384 grids endless, send() still throws (`w7/F/review1/p10bx.txt`, G1; `w7/F/B1/t2/p11.txt`). Random schedules of up to 4 producers and 5 consumers on the FIFO bus: 1,438 endless on ca947a41, 1,446 on 6e2f80b2 (G2 fifo, 4,000 schedules; all need consumers of one size on both ends).
+Same direction, two consumers of one size (L4, `w7/F/B1/t2/limits-*.txt`): 2026-12-16, Node v26.8.2, 3 runs, `count` 2 and 3, the same each time. The second consumer still reads nothing; the first reads the other channel's frames, 201 to 212 (ca947a41: 201, then its own 102 to 112, because the other producer was throwing);
+produce() no longer throws there (11 errors on ca947a41, 0 on 6e2f80b2; on a transport that delivers inside send() it still can with three or more consumers of one size, on both ends, 455 times in the 4,000 schedules of G2 sync, `w7/F/review1/p10bx.txt`); uncaught DataCloneErrors in the consumer side 12 on ca947a41, 23 on 6e2f80b2. Still a limit: a byte length of its own for every channel.
 
 ### E16. frameChannel ring: a producer replaced under a kept consumer adds its buffers
 
@@ -1920,12 +1976,7 @@ until destroy() has finished, and its STATE word is not set.
 ### F22. A ring producer built before the old one's dispose() can stop for good (regression of 72136e0)
 
 **Found.** 2026-12-16, review of wave 7 lane D; reproduced by its own probe. Two ring producers of one size on one transport, the consumer kept: both send frames, then the old
-one is disposed. From then on every produce() of the new one throws "Cannot perform Construct on a detached ArrayBuffer".
-**Evidence.** 2026-12-16, Node v26.8.2, MessageChannel, host QUIET (`overlap-host.txt`), one run, `count` 2 and 3, 3 frames each in the overlap, then 20 from the new one: ca947a41 throws 20 of 20 and the consumer stays on
-an old frame; 07098432 and 1.4.0 throw 0 of 20 and the newest frame is read. With 1 frame each, or frames from one of them only, ca947a41 is right. The reviewer: 175 of 300 random schedules dead
-on ca947a41, 0 on the other two; also on a worker thread. No browser run. A new consumer does not cure it, a new producer does.
-**Cause.** Both producers pool the same returned buffer. The old one transfers it, the new one keeps it detached, and `if (free.length < count)` (72136e0) then refuses the good buffers that come back.
-**A fix that is not enough.** Without the cap the kept consumer reads again, but with a new consumer in place of the kept one the channel is dead in 4 of the 24 cells, as on 07098432 and 1.4.0 (`overlap-nocap.txt`).
-**State.** OPEN. RULED by the maintainer, 2026-12-16: fixed before the release, in a unit of its own. Until then the docs say: on the ring, dispose() the old producer before the new one's first produce().
-**Source.** `w7/D/probe/overlap.mjs`, `out1/overlap-*.txt`; the reviewer's probes: `w7/D/probe/rv2/`.
-**Reopen only if:** fixed without overlap.mjs at 0 dead and `rv2/q3.mjs` at 0 dead of 300 in all three rows, and U2-a13, U2-a14 and U2-f7 still passing.
+one is disposed. From then on every produce() of the new one threw "Cannot perform Construct on a detached ArrayBuffer".
+**State.** FIXED, B27 (wave 7 lane F, Worker.js 6e2f80b2; RULED by the maintainer, 2026-12-16: fixed before the release). The first evidence: `w7/D/probe/overlap.mjs`, `w7/D/probe/out1/overlap-*.txt`, `w7/D/probe/rv2/`.
+**Source.** See B27.
+**Reopen only if:** see B27.

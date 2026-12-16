@@ -137,6 +137,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the consumer existed. They are replaced when the next consumer is built. This needs
   `post` and `on` on the transport, and a `mode: "transfer"` consumer now posts one
   `lw:fc:hello` at its construction.
+- **`frameChannel` ring: two producers alive at once on one transport.** Built for a kept
+  consumer before the old producer's `dispose()`, both pool the buffers that come back, and
+  the new one could keep a buffer the old one had already sent. In 1.4.0 `produce()` then
+  threw now and then, and the channel could stop for good once the consumer was replaced. The
+  producer now passes over a detached buffer, drops detached ones when a buffer comes back
+  to a full pool, and a hello counts only live buffers. A `fill()` that detaches its own
+  buffer and throws: 1.4.0 threw on every later `produce()` and a new consumer did not
+  cure it; now the user's error comes out and the buffer is replaced when the next
+  consumer is built. Two channels of one byte length on one transport still do not work
+  (see the README).
 - `frameChannel` shared mode: `readInto()` could give one frame twice, the first time under the
   old number, when it ran between two steps of a publish. `read()` still can.
 - `frameChannel` shared mode: `dropped` left out the frames skipped before the first read. It
@@ -166,7 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   real threads or in a child process. 22 of the 33 and 12 of the 19 fail on the
   engine before those fixes. 52 more there, and 1 in `test/parity.test.js`, are for
   the replaced ends of `frameChannel`, its lost buffers, `dropped` and repeated frames;
-  29 of the 53 fail on the engine before. `npm test` runs 648 tests.
+  29 of the 53 fail on the engine before. 8 more there (U3-1 to U3-8) are for two ring
+  producers that overlap; 7 fail on the engine before, U3-6 is a guard. `npm test` runs 656 tests.
 - `npm run check` compiles `test/types/` under `tsc --strict`: correct programs
   (mailbox lanes, `call()` handlers), and wrong ones under `@ts-expect-error`.
   `typescript` 7.0.2 is a new dev dependency, pinned exactly.

@@ -99,10 +99,15 @@ Audit rows V02, V04, V21, V22. No new message type and no new public surface.
   whose producer has ended answers with a hello, and the live producers offer again. 1.4.0 ignores the message.
 - **W6C-F3, lost buffers.** On a hello the ring producer posts a mark (`sab: null`, an id, the byte length) behind the frames already sent. Messages keep their
   order, so when the answer comes, every one of those frames is back, held by the consumer, or lost. Only the lost ones are allocated anew. `produce()` posts
-  nothing for this and did not change.
+  nothing for this; it did not change in 72136e0 (it did later, W6C-F3b).
   *Refused:* filling `free` up to `count` at the hello: a fast producer keeps the surplus for good.
   A mode "transfer" consumer therefore says hello too, one message at its construction.
   A mark is not a bye: an ended consumer that answered it with a hello would bring the next mark, without end (the unit's first build did; review 1 caught it).
+- **W6C-F3b, two ring producers that overlap** (2026-12-16, LEDGER B27, Worker.js 6e2f80b2). Two producers of one size on a transport pool the same returned
+  buffers; the one the other has sent is detached in this pool. Three rules, none enough alone: `produce()` passes over a buffer that is detached when it takes it
+  (the view constructor throws, the catch takes the next one; a producer that is alone pays nothing); when a buffer comes back to a full pool, detached ones make room; a
+  hello counts only live buffers. A `fill()` that detaches its own buffer and throws gives the user's error, and the buffer is replaced at the next consumer's hello.
+  *Refused:* a `byteLength` load at every `produce()` for everybody (a lone producer would pay), and a top-up at the hello (A23).
 - **W6C-F4, the publish order** is SEQ, PUB, FRAMES, SEQ. It was SEQ, PUB, SEQ, FRAMES: a `readInto()` between the last two gave a frame under the old number,
   and then gave it again. `read()` can still do that between PUB and FRAMES: loading PUB first would hide a frame instead.
 - **W6C-F5, `dropped`** counts from the consumer's attach, also before its first read, and goes on at a move: the old producer's unread frames are added.
@@ -111,8 +116,8 @@ Audit rows V02, V04, V21, V22. No new message type and no new public surface.
 Limits, each shown by a run:
 - **A shared producer replaced without an end** (neither `dispose()` nor `terminate()`) is not followed. Nor is one behind an object of the
   user's own around the handle after `terminate()` + `spawn()`: `terminate()` does not know that consumer.
-- **Two ring producers that overlap.** If the old and the new one both send frames before the old one's `dispose()`, the new one can keep a detached buffer and
-  throw on every `produce()`. With the consumer kept, 1.4.0 recovers and this build does not; with a new consumer 1.4.0 can stop too. The cure is to build the producer again. A defect, not a ruled limit: LEDGER F22.
+- **Two ring producers that overlap** are fixed in this release, W6C-F3b above. During an overlap, and for a while after it, `free` can count buffers the other producer has sent, and
+  `produce()` still throws when the other producer's `produce()` is called inside its `fill()` and sends the same buffer.
 - **One byte length, two channels, shared.** A new consumer takes the first offer, also the other channel's. Rebuilt in the other order, the two are
   swapped. A consumer whose producer ended takes the next one that no consumer has taken, also one meant for a new consumer: both then read it.
 - **One byte length, two rings.** They do not work: each takes the other's buffers, in the same direction or in opposite ones. Since this change the pool no
@@ -124,5 +129,5 @@ Limits, each shown by a run:
   `count` + 1 can come from a consumer built inside `fill()` in mode "transfer" on a transport that delivers synchronously, which a Worker does not.
 - **A kept consumer that stays behind.** Producer 2 was disposed before its offer was handled (the next one is taken); or another consumer took producer 2 while
   producer 1 lived, TAKEN is never cleared; or producer 2 has mode "transfer". The cure is to build the consumer again.
-- The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17. No browser has run these limits.
-- Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT.
+- The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17; the overlap fix (W6C-F3b) on 6e2f80b2, LEDGER B27. No browser has run these limits; the overlap fix ran in Chromium 151.0.7922.34 and Firefox 153.0 (4 of 24 cells and 204 / 203 of 300 schedules dead on ca947a41, 0 on 6e2f80b2).
+- Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT; `test/Worker.test.js` U3-1 to U3-8 for W6C-F3b (7 fail on ca947a41, U3-6 is a guard).

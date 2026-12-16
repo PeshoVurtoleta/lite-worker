@@ -153,9 +153,7 @@ of queueing, so a slow consumer cannot make memory grow.
     `{ send, onRaw }` build the consumer before the producer's first frame; each replaced
     consumer costs at least one buffer there, until no frame arrives.
   * producer: dispose() the old one, before or after building the next, or terminate() +
-    spawn(). A kept consumer then reads the new one. On the ring dispose() the old one before
-    the new one's first produce(): if both send frames in between, the new one can throw on
-    every produce() until you build another producer. Shared mode: read() gives the old last
+    spawn(). A kept consumer then reads the new one. Shared mode: read() gives the old last
     frame until the new producer is attached, then null until its first frame; `received`
     and `lastFrame` start again, `dropped` goes on and takes in the old unread frames.
     With neither dispose() nor terminate() a shared consumer stays on the old producer;
@@ -167,7 +165,7 @@ of queueing, so a slow consumer cannot make memory grow.
     another consumer while the old one was live: dispose() the consumer, build it again.
 - Two channels on one transport need DIFFERENT byte lengths: messages carry no channel name.
   Two rings of one size take each other's buffers, in the same or in opposite directions
-  (frames astray, produce() or send() throws, or messages without end). Shared mode, one
+  (frames astray, send() throws, or messages without end). Shared mode, one
   size: a new consumer can attach to the other channel's producer, a kept one whose producer
   ended takes the next producer of its size, two rebuilt in the other order are swapped.
 - Both expose `role`, `kind` ("f32"|"bytes"), `stride`, `capacity`, `byteLength`, `count`.

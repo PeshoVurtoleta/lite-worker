@@ -175,10 +175,10 @@ requestAnimationFrame(draw);
 **Replacing an end.** Either end can be built again on the same transport.
 
 - **The consumer.** `dispose()` the old one and build the next. On the ring, the buffer it held is lost, and so are the frames still on their way to it, unless the next one is built before they arrive; building the next consumer makes the producer replace exactly the lost buffers. Until then `produce()` returns `false` once no buffer is free. A producer you keep on the main thread serves the next worker's consumer in the same way. This needs a transport with `post` and `on`. On a bare `{ send, onRaw }`, build the consumer before the producer's first frame; each consumer you replace there costs the producer at least the buffer it held, until no frame arrives at all.
-- **The producer.** `dispose()` the old one, before or after you build the next, or `terminate()` the worker and `spawn()` it again. A consumer you keep then reads the new producer. On the ring, dispose of the old one before the new one's first `produce()`: if both send frames in between, the new one can throw on every `produce()` from then on. A new consumer does not help; `dispose()` that producer and build another. In shared mode `read()` goes on giving the old producer's last frame until the new one is attached, then `null` until its first frame. Without `dispose()` or `terminate()`, a shared consumer stays on the old producer; `terminate()` reaches only consumers built on the handle itself, not on an object of your own around it.
+- **The producer.** `dispose()` the old one, before or after you build the next, or `terminate()` the worker and `spawn()` it again. A consumer you keep then reads the new producer. In shared mode `read()` goes on giving the old producer's last frame until the new one is attached, then `null` until its first frame. Without `dispose()` or `terminate()`, a shared consumer stays on the old producer; `terminate()` reaches only consumers built on the handle itself, not on an object of your own around it.
 - **Memory.** A ring producer built for a consumer you keep also takes in the old producer's buffers: one more than `count` at rest, and up to `count` more with every replacement while the producer runs fast.
 - **When a kept shared consumer does not follow.** It stays on its last frame when the new producer has `mode: "transfer"`, when that producer was disposed before its offer arrived (it takes the one after that), or when another consumer took the new producer while the old one was still live. `dispose()` the consumer and build it again.
-- **Two channels on one transport need different byte lengths.** Messages carry no channel name. Two rings of one size take each other's buffers, in the same direction or in opposite ones: frames go astray, `produce()` or `send()` throws, or buffers go back and forth without end. In shared mode a new consumer can attach to the other channel's producer, a kept one whose producer ended takes the next producer of its size, and two channels rebuilt in the other order are swapped.
+- **Two channels on one transport need different byte lengths.** Messages carry no channel name. Two rings of one size take each other's buffers, in the same direction or in opposite ones: frames go astray, `send()` throws, or buffers go back and forth without end. In shared mode a new consumer can attach to the other channel's producer, a kept one whose producer ended takes the next producer of its size, and two channels rebuilt in the other order are swapped.
 
 **API.** Producer: `produce(fill) -> boolean` (false = dropped), `free`, `published` (shared), `dispose()`. Consumer: `read() -> view | null`, `readInto(dst) -> boolean`, `hasNew`, `dropped`, `torn` (shared), `received`, `lastFrame`, `dispose()`. Both expose `stride`, `capacity`, `byteLength`, `count`, `kind`, `role`.
 
@@ -458,10 +458,10 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt
 
 ## Testing
 
-**648 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**656 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 648 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
+npm test              # 656 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox)
 npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
 npm run torture       # 24-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)
