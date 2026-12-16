@@ -27,6 +27,7 @@
     "check": "node --check Worker.js && tsc -p test/types",
     "gate": "node --expose-gc bench/gc-gate.mjs",
     "soak": "node --expose-gc bench/frame-soak.mjs",
+    "bench:mailbox": "node bench/mailbox-ab/run.mjs",
     "torture": "node --expose-gc test/torture.mjs",
     "orders": "node test/torture/mb-orders.mjs --long",
     "import-audit": "node test/tools/import-audit.mjs",
