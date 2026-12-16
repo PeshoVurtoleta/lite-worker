@@ -2312,3 +2312,218 @@ test("U2-f17. Q1: 1.4.0 peers, plain page and isolated, both modes, five schedul
     assert.equal(run(U2_OLD, NEW, coi, mode, ops), ref, "1.4.0 producer, new consumer: coi " + coi + " " + mode + " " + ops);
   }
 });
+// ===========================================================================
+// U3 (wave 7, lane F, F22): two ring producers of one size on one transport share the returned buffers; the old one
+// transfers a buffer, the new one must not keep it detached, and its cap must not refuse the good buffers coming back.
+// Expected values come from the plan's ASSERTIONS and from the pool rule (count buffers, none lost), by hand, never from a run.
+// All use the deterministic bus, 16-byte frames (U2L), mode "transfer".
+// ===========================================================================
+const u3put = (p, v) => p.produce((s) => s.fill(v));
+const u3try = (p, v) => { try { return u3put(p, v); } catch { return "T"; } };
+// S0 (count 2): c, p1, pump; p1 sends 1 and 2, pump; p2 built; p1 sends 3, p2 sends 4 and 5, pump.
+// Both pools then hold the same two buffers and c holds frame 5. S: S0, then p1 sends 6 and 7 with no pump (p2's pool is detached).
+function u3S0() {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer", 2)), p1 = frameChannel(a, U2L, u2o("producer", "transfer", 2)); pump();
+  u3put(p1, 1); u3put(p1, 2); pump();
+  const p2 = frameChannel(a, U2L, u2o("producer", "transfer", 2));
+  u3put(p1, 3); u3put(p2, 4); u3put(p2, 5); pump();
+  return { a, b, pump, c, p1, p2 };
+}
+const u3S = () => { const s = u3S0(); u3put(s.p1, 6); u3put(s.p1, 7); return s; };
+// "writable n": n produce() calls with no pump all return true (v, v+1, ...); returns how many did
+const u3writable = (p, v, n = 2) => { let w = 0; for (let i = 0; i < n; i++) if (u3try(p, v + i) === true) w++; return w; };
+// the ArrayBuffer byteLength getter, counted (restored by the caller)
+function u3watchLen(box) {
+  const d = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength"), g = d.get;
+  Object.defineProperty(ArrayBuffer.prototype, "byteLength", { ...d, get() { box.n++; return g.call(this); } });
+  return () => Object.defineProperty(ArrayBuffer.prototype, "byteLength", d);
+}
+const u3rng = (s) => () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+test("U3-1. a producer built while another lives and both sent frames: after the old one is disposed the new one sends every time and its last frame is read (24 cells, then 200 chained overlaps)", () => {
+  let cells = 0, overlapped = 0;
+  for (const count of [2, 3]) for (const [fa, fb] of [[0, 3], [3, 0], [1, 1], [3, 3]]) for (const end of ["keep", "new consumer", "new producer"]) {
+    const tag = "count " + count + ", overlap frames " + fa + "/" + fb + ", " + end;
+    const { a, b, pump } = u2bus(); let c = frameChannel(b, U2L, u2o("consumer", "transfer", count));
+    const p1 = frameChannel(a, U2L, u2o("producer", "transfer", count)); pump();
+    for (let i = 0; i < 5; i++) { u3put(p1, i); pump(); c.read(); }
+    let p2 = frameChannel(a, U2L, u2o("producer", "transfer", count)); pump();
+    let sent1 = 0, sent2 = 0;
+    for (let i = 0; i < Math.max(fa, fb); i++) { if (i < fa && u3try(p1, 50 + i) === true) sent1++; if (i < fb && u3try(p2, 60 + i) === true) sent2++; pump(); c.read(); }
+    assert.equal(sent1, fa, tag + ": the overlap really sent (p1)"); assert.ok(sent2 >= Math.min(fb, 1), tag + ": the overlap really sent (p2 sent " + sent2 + ")");
+    if (sent1 && sent2) overlapped++;
+    p1.dispose(); pump();
+    if (end === "new consumer") { c.dispose(); c = frameChannel(b, U2L, u2o("consumer", "transfer", count)); }
+    if (end === "new producer") { p2.dispose(); p2 = frameChannel(a, U2L, u2o("producer", "transfer", count)); }
+    pump();
+    let ok = 0, thr = 0, last = null;
+    for (let i = 1; i <= 20; i++) { const r = u3try(p2, 100 + i); if (r === true) ok++; else if (r === "T") thr++; pump(); const v = u2val(c); if (v !== null) last = v; }
+    assert.equal(thr, 0, tag + ": produce() threw " + thr + " of 20 after p1.dispose()");
+    assert.equal(ok, 20, tag + ": produce() true " + ok + " of 20");
+    assert.equal(last, 120, tag + ": the last frame read");
+    cells++;
+  }
+  assert.equal(cells, 24); assert.equal(overlapped, 12, "cells with both producers sending (the [1,1] and [3,3] ones)");
+  // chained: each cycle builds the next producer, both send 3 frames, the old one ends, the new one's marker is read
+  const { a, b, pump } = u2bus(), count = 3;
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer", count)); let p = frameChannel(a, U2L, u2o("producer", "transfer", count)); pump();
+  for (let cyc = 0; cyc < 200; cyc++) {
+    const q = frameChannel(a, U2L, u2o("producer", "transfer", count)); pump();
+    for (let i = 0; i < 3; i++) { assert.equal(u3try(p, 10), true, "cycle " + cyc + ": old producer sends"); assert.equal(u3try(q, 20), true, "cycle " + cyc + ": new producer sends"); pump(); c.read(); }
+    p.dispose(); pump(); p = q;
+    const mark = 100 + (cyc % 100), r = u3try(p, mark); pump();
+    assert.equal(r, true, "cycle " + cyc + ": produce() after the old one ended: " + r);
+    assert.equal(u2val(c), mark, "cycle " + cyc + ": the marker frame is read");
+    assert.ok(p.free <= count, "cycle " + cyc + ": free " + p.free + " > " + count);
+  }
+});
+
+test("U3-2. a producer whose pool holds only detached buffers passes over: produce() is false and fill() does not run; with one live buffer it runs once and the frame arrives", () => {
+  let runs = 0;
+  const s = u3S();
+  let r1; try { r1 = s.p2.produce((v) => { runs++; v.fill(8); }); } catch (e) { r1 = "threw " + e.message; }
+  assert.equal(r1, false, "produce() on a pool of two detached buffers");
+  assert.equal(runs, 0, "fill() ran on a detached buffer");
+  assert.equal(s.p2.free, 0, "free after the pass-over");
+  const t = u3S0(); u3put(t.p1, 6);                // one of the two buffers is gone, the other is live
+  runs = 0;
+  let r2; try { r2 = t.p2.produce((v) => { runs++; v.fill(8); }); } catch (e) { r2 = "threw " + e.message; }
+  assert.equal(r2, true, "produce() with one detached and one live buffer");
+  assert.equal(runs, 1, "fill() runs once");
+  t.pump();
+  assert.equal(u2val(t.c), 8, "the frame arrives");
+});
+
+test("U3-3. buffers that come back take the place of detached ones in the pool; the consumer kept (a: both detached, b: one detached)", () => {
+  const s = u3S(); s.pump(); s.p1.dispose();
+  assert.equal(s.p2.free, 2, "(a) free after the returns and p1.dispose()");
+  assert.equal(u3writable(s.p2, 30), 2, "(a) writable");
+  assert.equal(u3try(s.p2, 32), false, "(a) the third call, with no pump");
+  s.pump(); assert.equal(u2val(s.c), 31, "(a) the last value is read");
+  const t = u3S0(); u3put(t.p1, 6); t.pump(); t.p1.dispose();
+  assert.equal(u3writable(t.p2, 40), 2, "(b) writable");
+  t.pump(); assert.equal(u2val(t.c), 41, "(b) the last value is read");
+});
+
+test("U3-4. a new consumer's hello counts only the live buffers: the producer gets back what is lost, and nothing it already has (a: both detached, b: one detached, c: a pool that is not full, a question still open)", () => {
+  const s = u3S(); s.c.dispose(); s.pump(); s.p1.dispose();
+  const c2 = frameChannel(s.b, U2L, u2o("consumer", "transfer", 2)); s.pump();
+  assert.equal(s.p2.free, 2, "(a) free after the new consumer");
+  assert.equal(u3writable(s.p2, 30), 2, "(a) writable");
+  s.pump(); assert.equal(u2val(c2), 31, "(a) the new consumer reads the last value");
+  assert.equal(s.p2.free + 1, 2, "(a) free + held === count; free " + s.p2.free);
+  const t = u3S0(); u3put(t.p1, 6); t.c.dispose(); t.pump(); t.p1.dispose();
+  const sizes = [], restore = u2watchAB(sizes); let c3;
+  try { c3 = frameChannel(t.b, U2L, u2o("consumer", "transfer", 2)); t.pump(); } finally { restore(); }
+  assert.equal(sizes.filter((n) => n === 16).length, 1, "(b) 16-byte ArrayBuffers allocated for building the consumer; sizes " + sizes);
+  assert.equal(u3writable(t.p2, 40), 2, "(b) writable");
+  void c3;
+  // (c) p2 has one buffer out; a first hello is asked and never answered; then p1 sends the buffer p2 still lists; then the new consumer
+  const u = u3S0(); u3put(u.p2, 8); u.c.dispose(); u.b.post("lw:fc:hello", null); u.a.step(); u3put(u.p1, 6); u.pump(); u.p1.dispose();
+  assert.equal(u.p2.free, 1, "(c) control: the pool is not full at the second hello");
+  const c4 = frameChannel(u.b, U2L, u2o("consumer", "transfer", 2)); u.pump();
+  assert.equal(u3writable(u.p2, 50), 2, "(c) writable");
+  u.pump(); assert.equal(u2val(c4), 51, "(c) the new consumer reads the last value");
+});
+
+test("U3-5. a plain hello (no consumer behind it) makes the producers allocate no buffer; the old one ended, the new one still has two", () => {
+  const s = u3S();
+  s.b.post("lw:fc:hello", null);
+  const sizes = [], restore = u2watchAB(sizes);
+  try { s.a.step(); s.pump(); } finally { restore(); }
+  assert.equal(sizes.filter((n) => n === 16).length, 0, "16-byte ArrayBuffers allocated on a guess; sizes " + sizes);
+  s.p1.dispose();
+  assert.equal(u3writable(s.p2, 30), 2, "writable");
+});
+
+test("U3-6. (guard) a lone producer pays nothing: 100 frames, produce() reads no byteLength, each returned buffer is read exactly once", () => {
+  // count 3: one held, one in flight, so a buffer is in the pool at every return and a loop over the pool would be seen
+  const { a, b, pump } = u2bus(), box = { n: 0 };
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer", 3)), p = frameChannel(a, U2L, u2o("producer", "transfer", 3)); pump();
+  let returns = 0, inProduce = 0, inReturn = 0, badReturn = 0, noTrue = 0;
+  const restore = u3watchLen(box);
+  try {
+    assert.equal(new ArrayBuffer(1).byteLength, 1); assert.equal(box.n, 1, "control: the counter sees a read");
+    for (let i = 1; i <= 100; i++) {
+      box.n = 0; const r = u3put(p, i); inProduce += box.n; if (r !== true) noTrue++;
+      b.step();                                     // the frame reaches the consumer (and its recycle send)
+      while (a.q.length) {
+        const raw = !!a.q[0].raw; box.n = 0; a.step();
+        if (raw) { returns++; inReturn += box.n; if (box.n !== 1) badReturn++; }
+      }
+    }
+  } finally { restore(); }
+  assert.equal(new ArrayBuffer(1).byteLength, 1); assert.equal(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get.name, "get byteLength", "the getter is restored");
+  assert.equal(noTrue, 0, "produce() was true every time");
+  assert.ok(returns >= 98, "buffers returned: " + returns);
+  assert.equal(inProduce, 0, "byteLength reads inside produce()");
+  assert.equal(badReturn, 0, "returns that did not read exactly one byteLength (" + inReturn + " reads for " + returns + " returns)");
+  void c;
+});
+
+test("U3-7. a fill() that detaches its own buffer: the error comes out, the buffer is not pooled; a fill() that throws without detaching changes nothing", () => {
+  const count = 3, E = new Error("fill boom");
+  const { a, b, pump } = u2bus();
+  let c = frameChannel(b, U2L, u2o("consumer", "transfer", count)); const p = frameChannel(a, U2L, u2o("producer", "transfer", count)); pump();
+  assert.equal(p.free, count, "control: a full pool");
+  let runs = 0, got = null;
+  try { p.produce((s) => { runs++; structuredClone(s.buffer, { transfer: [s.buffer] }); throw E; }); } catch (e) { got = e; }
+  assert.equal(got, E, "the fill() error itself comes out, got " + got);
+  assert.equal(runs, 1, "fill() ran once");
+  assert.equal(p.free, 2, "free: the detached buffer is not pooled");
+  for (let i = 1; i <= 8; i++) { assert.equal(u3try(p, i), true, "frame " + i); pump(); }
+  assert.equal(u2val(c), 8, "the last frame is read");
+  c.dispose(); c = frameChannel(b, U2L, u2o("consumer", "transfer", count)); pump();
+  assert.equal(p.free, 3, "free after a new consumer: the detached buffer is replaced");
+  const f0 = p.free; let got2 = null, runs2 = 0;
+  try { p.produce(() => { runs2++; throw E; }); } catch (e) { got2 = e; }
+  assert.equal(got2, E, "a throwing fill() without detaching: the error itself"); assert.equal(runs2, 1);
+  assert.equal(p.free, f0, "a throw without detaching leaves free unchanged");
+});
+
+// U3-8: seeded schedules, as in probe fuzz.mjs. Each schedule has its own seed; the structure (count, prefix), the ops and
+// the survivor draw come from three independent streams of it. Failure text: row, schedule seed, step. Rows: replace x end
+// (four) and a kept 1.4.0 consumer with no replacement.
+test("U3-8. seeded fuzz, 5 rows x 300 schedules: two ring producers overlap, one survives: no throw, the last of 12 frames is read, writable + held >= count, free <= count at every step", () => {
+  const rows = [[false, "keep", false], [false, "new consumer", false], [true, "keep", false], [true, "new consumer", false], [false, "keep", true]];
+  const N = 300; let overlaps = 0, bothSent = 0, replaced = 0, survivors = [0, 0], schedules = 0;
+  for (let ri = 0; ri < rows.length; ri++) {
+    const [replace, end, old] = rows[ri], CH = old ? U2_OLD.frameChannel : frameChannel;
+    for (let r = 0; r < N; r++) {
+      const seed = (0x9E3779B1 * (ri * 1000 + r + 1)) >>> 0, rs = u3rng(seed), ro = u3rng(seed ^ 0x5bd1e995), rv = u3rng(seed ^ 0x1b873593);
+      const ri_ = (g, n) => Math.floor(g() * n), count = 2 + ri_(rs, 3), pre = ri_(rs, 5), len = 4 + ri_(ro, 40), surv = ri_(rv, 2);
+      const where = (step) => "row " + ri + " (replace " + replace + ", " + end + (old ? ", 1.4.0 consumer" : "") + ") seed " + seed + " count " + count + " step " + step + ": ";
+      const { a, b, pump } = u2bus(); let c = CH(b, U2L, u2o("consumer", "transfer", count)); const p1 = frameChannel(a, U2L, u2o("producer", "transfer", count)); pump();
+      let step = "prefix", back = 0; a.onRaw(() => { back++; });
+      const chk = (ps) => { for (const q of ps) assert.ok(q.free <= count, where(step) + "free " + q.free + " > count"); };
+      const put = (p, v) => { const x = u3try(p, v); assert.notEqual(x, "T", where(step) + "produce() threw"); return x; };
+      for (let i = pre; i > 0; i--) { put(p1, 1); if (ro() < 0.5) a.step(); if (ro() < 0.5) b.step(); }
+      const p2 = frameChannel(a, U2L, u2o("producer", "transfer", count));
+      let s1 = 0, s2 = 0, back0 = -1;
+      for (let i = 0; i < len; i++) {
+        const k = ri_(ro, replace ? 11 : 10); step = "overlap " + i + " op " + k;
+        if (k < 2) { if (put(p1, 2) === true) { s1++; } } else if (k < 4) { if (put(p2, 3) === true) { s2++; if (back0 < 0 && s1) back0 = back; } }
+        else if (k < 6) a.step(); else if (k < 8) b.step(); else if (k < 10) c.read(); else { c.dispose(); c = CH(b, U2L, u2o("consumer", "transfer", count)); replaced++; }
+        chk([p1, p2]);
+      }
+      if (s1 && s2) bothSent++; if (s1 && s2 && back > back0 && back0 >= 0) overlaps++;
+      const [dead, live] = surv ? [p2, p1] : [p1, p2]; survivors[surv]++;
+      step = "end"; dead.dispose();
+      if (end === "new consumer") { c.dispose(); c = CH(b, U2L, u2o("consumer", "transfer", count)); }
+      let last = null;
+      for (let i = 1; i <= 12; i++) { step = "frame " + i; put(live, 100 + i); pump(); last = u2val(c); chk([live]); }
+      assert.equal(last, 112, where("12") + "the last frame read is " + last);
+      step = "at rest"; let w = 0; for (let i = 0; i < count + 2; i++) if (put(live, 9) === true) w++;
+      const held = c.read() ? 1 : 0;
+      assert.ok(w + held >= count, where(step) + "writable " + w + " + held " + held + " < count");
+      schedules++;
+    }
+  }
+  assert.equal(schedules, 1500);
+  // not vacuous: both producers sent in the overlap, and a buffer came back to the transport after both had sent
+  assert.ok(bothSent >= 600, "schedules in which both producers sent: " + bothSent + " of 1500");
+  assert.ok(overlaps >= 300, "schedules in which a buffer came back after both had sent: " + overlaps + " of 1500");
+  assert.ok(replaced >= 200, "consumers replaced inside overlaps: " + replaced);
+  assert.ok(survivors[0] >= 600 && survivors[1] >= 600, "survivors p1 / p2: " + survivors);
+});

@@ -293,7 +293,7 @@ function makeFrameChannel(transport, layout, options) {
     }
 
     // The producer owns every buffer to begin with; they flow to the consumer
-    // and cycle back. `free` = buffers currently owned and writable.
+    // and cycle back. `free` = buffers currently owned and writable (but see purge).
     var free = [];
     for (var i = 0; i < count; i++) free.push(new ArrayBuffer(byteLength));
 
@@ -304,17 +304,25 @@ function makeFrameChannel(transport, layout, options) {
     var mark = 0;          // id of the last question; random, so no other producer's answer fits
     var known = count;     // buffers accounted for; === count means no question is open
 
+    // Two producers of one size on this transport (one replacing the other) pool the same
+    // returned buffers. One that the other has sent since then is detached here: drop it.
+    var purge = function () {
+      var n = 0;
+      for (var r = 0; r < free.length; r++) if (free[r].byteLength !== 0) free[n++] = free[r];
+      return (free.length = n);
+    };
+
     off = transport.onRaw(function (buf) {
       if (disposed) return;
       var ab = buf instanceof ArrayBuffer ? buf : (buf && buf.buffer) || null;
       if (!ab || ab.byteLength !== byteLength) return;
       if (known < count) known++;
-      if (free.length < count) free.push(ab); // returned to pool
+      if (free.length < count || purge() < count) free.push(ab); // returned to pool
     });
     var offAsk = canTalk ? transport.on("lw:fc:hello", function (d) {
       if (disposed) return;
       if (!d) {
-        known = free.length;
+        known = purge();
         if (known === count) return;
         mark = Math.random();
         transport.post("lw:fc:sab", { sab: null, mark: mark, byteLength: byteLength });
@@ -331,11 +339,15 @@ function makeFrameChannel(transport, layout, options) {
       // Fill the next free buffer via fill(view, buffer) and transfer it to the
       // consumer. Returns false when no buffer is free -- the frame is dropped and
       // the caller's simulation simply advances to the next tick. Latest-wins.
-      produce: function (fill) {
+      produce: function produce(fill) {
         if (disposed || free.length === 0) return false;
-        var buf = free.pop();
-        try { fill(makeView(buf), buf); }
-        catch (e) { free.push(buf); throw e; } // keep the pool intact on user error
+        var buf = free.pop(), v = null;
+        try { v = makeView(buf); fill(v, buf); }
+        catch (e) {
+          if (buf.byteLength !== 0) free.push(buf);  // keep the pool intact on user error
+          else if (v === null) return produce(fill); // another producer has sent it: take the next one
+          throw e;
+        }
         transport.send(buf); // auto-transfers the ArrayBuffer
         return true;
       },
