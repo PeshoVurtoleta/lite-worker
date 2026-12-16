@@ -46,6 +46,7 @@
 
 import { spawnSync } from "node:child_process";
 import { Worker as NodeWorker } from "node:worker_threads";
+import { PerformanceObserver, constants as perfConstants } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { measureOps, VERSION as PROFILER } from "@zakkster/lite-gc-profiler";
 import { defineWorker, frameChannel } from "../Worker.js";
@@ -133,6 +134,7 @@ const GATES = [
   ["T3 T6-real shared", "pass"],
   ["T6 transfer", "pass"],
   ["T6 shared", "pass"],
+  ["U2 moved shared", "pass"],
   ["T9 read", "fail"],
   ["T9 Set", "fail"],
   ["T9 12 B/op", "fail"],
@@ -707,6 +709,42 @@ function t6Run(typed, mode) {
   return { m, rep };
 }
 
+// U2 (A8, A9): a consumer that has gone over to a second producer. Over a synchronous typed pair, shared mode: producer 1 publishes
+// and ends (its dispose() is the bye), producer 2 is built, and the consumer's offer handling moves it. Throws unless the consumer
+// really reads producer 2 (an engine without the move fails here, as a failed gate, not as a green one).
+const U2_LAYOUT = { stride: 8, capacity: 16 };
+function u2Moved() {
+  const [pt, ct] = syncPair(true);
+  let first = null;                                   // the first memory, weakly: A9 asks whether it is collected
+  const offFirst = ct.on("lw:fc:sab", (m) => { if (m && m.sab && first === null) first = new WeakRef(m.sab); });
+  const p1 = frameChannel(pt, U2_LAYOUT, { role: "producer", mode: "shared", count: 2 });
+  const cons = frameChannel(ct, U2_LAYOUT, { role: "consumer", mode: "shared", count: 2 });
+  offFirst();
+  p1.produce((f) => { f[0] = 1; });
+  if (cons.read()[0] !== 1) throw fail("U2: the consumer does not read producer 1");
+  p1.dispose();
+  const p2 = frameChannel(pt, U2_LAYOUT, { role: "producer", mode: "shared", count: 2 });
+  p2.produce((f) => { f[0] = 2; });
+  if (cons.read()[0] !== 2) throw fail("U2: after producer 1 ended and producer 2 was built, the consumer reads " + cons.read()[0] + ", not 2 (no move)");
+  return { p2, cons, first };
+}
+// A8, byte half (in the retention child): T6's limit holds after a move. The GC half is u2Gc() below: a synchronous
+// measureOps window delivers no gc entries (they arrive on a later turn), so it cannot count a minor or a major.
+function t6Moved() {
+  const { p2, cons } = u2Moved();
+  const dst = new Float32Array(U2_LAYOUT.stride * U2_LAYOUT.capacity);
+  let v = 2, seen = 0;
+  const fill = (f) => { f[0] = v; };
+  const op = () => { v++; p2.produce(fill); if (cons.hasNew) seen++; cons.read(); cons.readInto(dst); };
+  const win = { ops: 1000000, warmup: 2000, stabilize: true };
+  const { m, rep, n } = retention(op, win, T6_LIMITS);
+  log("    U2 moved shared: " + perOp(m.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
+  if (!passed(rep)) throw fail("U2 moved shared: retention gate " + rep.verdict + " (bytesPerOp=" + perOp(m.bytesPerOp) + ", n=" + n + ")");
+  if (seen === 0) throw fail("U2 moved shared: hasNew never true, the op did not run its path");
+  p2.dispose(); cons.dispose();
+  return { m, rep };
+}
+
 async function t6() {
   log("    T6: read in the retention child, its lines are under T3");
   const g = gate("T6 transfer");
@@ -715,6 +753,74 @@ async function t6() {
   metrics.gcMinor = g.minor;
   metrics.gcMaxMs = g.maxMs;
   gate("T6 shared");
+  gate("U2 moved shared");   // A8
+}
+
+// A8, GC half: 1,000,000 x produce + hasNew + read + readInto after a move, in chunks with a turn between them so that the
+// observer's gc entries arrive: minor 0, major 0. Its control: an op that allocates one object must read minor > 0.
+// A turn of the event loop WITHOUT settle(): settle() forces a gc, which is a major entry of its own.
+const u2turn = () => new Promise((r) => setTimeout(r, 5));
+async function u2GcCount(op, total, chunk, force) {
+  let minor = 0, major = 0;
+  globalThis.gc(); await u2turn(); await u2turn();           // the garbage of the tiers before this one is not the op's
+  const obs = new PerformanceObserver((l) => {
+    for (const e of l.getEntries()) { const k = e.detail ? e.detail.kind : e.kind; if (k === perfConstants.NODE_PERFORMANCE_GC_MINOR) minor++; else if (k === perfConstants.NODE_PERFORMANCE_GC_MAJOR) major++; }
+  });
+  obs.observe({ entryTypes: ["gc"] });
+  try {
+    for (let i = 0; i < total; i += chunk) { for (let k = 0; k < chunk; k++) op(); if (force) globalThis.gc(); await u2turn(); }
+    await u2turn(); await u2turn();
+  } finally { obs.disconnect(); }
+  return { minor, major };
+}
+async function u2Gc() {
+  const { p2, cons } = u2Moved();
+  const dst = new Float32Array(U2_LAYOUT.stride * U2_LAYOUT.capacity);
+  let v = 2, kept = null;
+  const fill = (f) => { f[0] = v; };
+  const op = () => { v++; p2.produce(fill); cons.hasNew; cons.read(); cons.readInto(dst); };
+  for (let i = 0; i < 20000; i++) op();                      // warm up first, the JIT compiles here
+  await u2turn();
+  const r = await u2GcCount(op, 1000000, 50000);
+  const ctl = await u2GcCount(() => { kept = { a: v, b: [v] }; }, 1000000, 50000);
+  log("    U2 A8: 1,000,000 ops after a move: minor=" + r.minor + " major=" + r.major + " | control (one object per op): minor=" + ctl.minor + " major=" + ctl.major);
+  // Control for major: one forced gc() inside an observed window must read major >= 1 (settle() is not used between
+  // chunks because it calls gc() itself: a major entry of its own, 22 of them, in the op's window and the control's).
+  const forced = await u2GcCount(() => {}, 1, 1, true);
+  if (forced.major < 1) throw fail("U2 A8: control decorative -- a forced gc() read major " + forced.major);
+  if (ctl.minor === 0) throw fail("U2 A8: control decorative -- an allocating op read minor 0 (" + (kept && 1) + ")");
+  if (r.minor !== 0 || r.major !== 0) throw fail("U2 A8: GC ran: minor " + r.minor + ", major " + r.major);
+  p2.dispose(); cons.dispose();
+}
+
+// U2 (A9): 64 cycles of attach, move, dispose with the consumers HELD (alive until the end): the lite-leak tracker is empty
+// after the disposals, and every first memory is collected after its move (the consumer let go of it).
+const U2_CYCLES = 64;
+const u2AllCollected = (refs) => refs.length === U2_CYCLES && refs.every((r) => r.deref() === undefined);
+async function u2Cycles() {
+  if (typeof globalThis.gc !== "function") throw fail("U2 A9: needs --expose-gc (fail closed)");
+  const { tracker, leaks } = makeTracker();
+  const held = [], recs = [], firsts = [], strong = [];
+  for (let i = 0; i < U2_CYCLES; i++) {
+    const { p2, cons, first } = u2Moved();
+    held.push(p2, cons); firsts.push(first);
+    recs.push(tracker.track(cons, NOOP_CLEANUP, "channel"));
+  }
+  await settle(); await settle(); globalThis.gc(); await settle();
+  const alive = firsts.filter((r) => r.deref() !== undefined).length;
+  if (!u2AllCollected(firsts)) throw fail("U2 A9: " + alive + " of " + U2_CYCLES + " first memories alive after the move, the consumers held");
+  // Control: a first memory that something still holds MUST read as alive.
+  const kept = u2Moved(); strong.push(kept.first.deref());
+  globalThis.gc(); await settle();
+  if (u2AllCollected([kept.first].concat(firsts.slice(1)))) throw fail("U2 A9: control decorative -- a held memory read as collected");
+  kept.p2.dispose(); kept.cons.dispose();
+  for (let i = 0; i < held.length; i += 2) { held[i].dispose(); held[i + 1].dispose(); }
+  for (const r of recs) tracker.untrack(r);
+  await settle(); await settle();
+  if (tracker.size() !== 0) throw fail("U2 A9: tracker.size() " + tracker.size() + " after " + U2_CYCLES + " cycles");
+  if (tracker.audit().length !== 0) throw fail("U2 A9: " + tracker.audit().length + " findings");
+  if (leaks.length !== 0) throw fail("U2 A9: leaks " + leaks.join(", "));
+  log("    U2 A9: " + U2_CYCLES + " cycles, first memories collected, tracker 0");
 }
 
 // ---------------------------------------------------------------------------
@@ -766,6 +872,8 @@ async function t7() {
   if (leaks.length !== 0) throw fail("T7: " + leaks.length + " leaks: " + leaks.join(", "));
   if (mockRegistry.liveWorkers() !== 0) throw fail("T7: " + mockRegistry.liveWorkers() + " workers left alive");
   if (mockRegistry.liveUrls() !== 0) throw fail("T7: " + mockRegistry.liveUrls() + " Blob URLs retained");
+  await u2Cycles();   // U2 A9
+  await u2Gc();       // U2 A8, GC half
 }
 
 // ---------------------------------------------------------------------------
@@ -887,7 +995,7 @@ async function t9() {
       [pinWhy(["--expose-gc", "--max-semi-space-size=16"]), "--max-semi-space-size=1 is not in process.execArgv"],
     ];
     for (const [mode, name, short, long, empty] of [
-      ["retention", "T6 shared", "6 of 7 gates reported, missing T6 shared", "8 of 7 gates reported, missing none",
+      ["retention", "T6 shared", "7 of 8 gates reported, missing T6 shared", "9 of 8 gates reported, missing none",
         "T6 shared reported '', not 'pass'"],
       ["gc", "M9 GC", "0 of 1 gates reported, missing M9 GC", "2 of 1 gates reported, missing none",
         "M9 GC reported '', not '18+4'"],
@@ -1282,6 +1390,7 @@ async function childMain(mode) {
       ["T3 T6-real shared", t3Real],
       ["T6 transfer", () => t6Run(false, "transfer")],
       ["T6 shared", () => t6Run(true, "shared")],
+      ["U2 moved shared", t6Moved],
       ["T9 read", t9Read],
       ["T9 Set", t9Set],
       ["T9 12 B/op", t9Twelve],

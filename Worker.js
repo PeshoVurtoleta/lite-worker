@@ -146,7 +146,9 @@ self.onmessage = function (ev) {
 // frameChannel: a bounded, latest-wins, ping-pong frame channel over the raw
 // transport. One pool of pre-allocated ArrayBuffers cycles producer->consumer
 // and back via ownership transfer -- no per-frame data allocation, no structured
-// clone of objects, and memory that cannot grow (the pool is fixed).
+// clone of objects, and a fixed pool per producer. A ring producer replaced while
+// its consumer is kept also takes in the old one's buffers. Buffers lost with a
+// consumer are replaced when the next one says hello (needs post() and on()).
 //
 // Direction carries meaning, so no envelope/tag is needed: a raw buffer arriving
 // at the consumer is a fresh frame; a raw buffer arriving at the producer is a
@@ -228,8 +230,10 @@ function makeFrameChannel(transport, layout, options) {
   //   [0] SEQ    seqlock -- even = stable, odd = a publish is in progress
   //   [1] PUB    index of the slot holding the newest published frame
   //   [2] FRAMES total frames published (lets a consumer spot missed frames)
-  //   [3] reserved
-  var HDR_I32 = 4, HDR_BYTES = 16, SEQ = 0, PUB = 1, FRAMES = 2;
+  //   [3] LIFE   bits, set only by Atomics.or and only on cold paths:
+  //              1 ENDED (the producer is gone), 2 TAKEN (a consumer attached),
+  //              4 MOVED (its consumers go over to another producer)
+  var HDR_I32 = 4, HDR_BYTES = 16, SEQ = 0, PUB = 1, FRAMES = 2, LIFE = 3;
   var hdr = null, slots = null, sab = null;
 
   function attachShared(buffer) {
@@ -244,31 +248,33 @@ function makeFrameChannel(transport, layout, options) {
 
   if (role === "producer") {
     if (useShared) {
-      // Allocate the shared region and hand it across once. After this there is
-      // ZERO postMessage traffic on the data path: publishing is three atomics.
+      // Allocate the shared region and hand it across. After this there is ZERO
+      // postMessage traffic on the data path: a publish is five atomics.
       attachShared(new SharedArrayBuffer(HDR_BYTES + count * byteLength));
       var meta = { sab: sab, stride: stride, capacity: capacity, kind: kind, count: count, byteLength: byteLength };
       transport.post("lw:fc:sab", meta);
       // A consumer built after this point missed the handshake; it announces
-      // itself and we re-send, so construction order doesn't matter.
-      var offHello = transport.on("lw:fc:hello", function () {
-        if (!disposed) transport.post("lw:fc:sab", meta);
+      // itself and we re-send, so construction order doesn't matter. A hello
+      // with data answers a ring producer's question: not for us.
+      var offHello = transport.on("lw:fc:hello", function (d) {
+        if (!disposed && !d) transport.post("lw:fc:sab", meta);
       });
 
       return {
         role: "producer", mode: "shared", shared: true,
         kind: kind, stride: stride, capacity: capacity, byteLength: byteLength, count: count,
         // Write the next slot and publish it with a seqlock: bump SEQ odd,
-        // swing PUB, bump SEQ even. A reader that observes an odd SEQ or a
-        // changed SEQ knows it raced and retries.
+        // swing PUB, count FRAMES, bump SEQ even. A readInto() that observes an
+        // odd SEQ or a changed SEQ knows it raced and retries; the same even SEQ
+        // at both ends means PUB and FRAMES belong together.
         produce: function (fill) {
           if (disposed) return false;
           var w = (Atomics.load(hdr, PUB) + 1) % count;
           fill(slots[w], sab);
           Atomics.add(hdr, SEQ, 1);      // -> odd: publish in progress
           Atomics.store(hdr, PUB, w);
-          Atomics.add(hdr, SEQ, 1);      // -> even: stable
           Atomics.add(hdr, FRAMES, 1);
+          Atomics.add(hdr, SEQ, 1);      // -> even: stable
           return true;                    // shared mode never starves
         },
         get free() { return count; },
@@ -276,8 +282,12 @@ function makeFrameChannel(transport, layout, options) {
         dispose: function () {
           if (disposed) return;
           disposed = true;
-          offHello();
-          hdr = null; slots = null; sab = null;
+          Atomics.or(hdr, LIFE, 1);
+          hdr = null; slots = null; sab = null; meta = null;
+          // The bye makes a consumer of this memory say hello to the other producers.
+          try { offHello(); } finally {
+            try { transport.post("lw:fc:sab", { sab: null }); } catch (e) { /* ENDED is set */ }
+          }
         }
       };
     }
@@ -287,11 +297,33 @@ function makeFrameChannel(transport, layout, options) {
     var free = [];
     for (var i = 0; i < count; i++) free.push(new ArrayBuffer(byteLength));
 
+    // Buffers sent to a consumer that is gone never come back. So on a hello we
+    // send a mark behind the frames already sent. Messages keep their order: when
+    // the answer is here, each of those frames has come back (`known`), is held by
+    // the consumer (`held`), or is lost, and only the lost ones are replaced.
+    var mark = 0;          // id of the last question; random, so no other producer's answer fits
+    var known = count;     // buffers accounted for; === count means no question is open
+
     off = transport.onRaw(function (buf) {
       if (disposed) return;
       var ab = buf instanceof ArrayBuffer ? buf : (buf && buf.buffer) || null;
-      if (ab && ab.byteLength === byteLength) free.push(ab); // returned to pool
+      if (!ab || ab.byteLength !== byteLength) return;
+      if (known < count) known++;
+      if (free.length < count) free.push(ab); // returned to pool
     });
+    var offAsk = canTalk ? transport.on("lw:fc:hello", function (d) {
+      if (disposed) return;
+      if (!d) {
+        known = free.length;
+        if (known === count) return;
+        mark = Math.random();
+        transport.post("lw:fc:sab", { sab: null, mark: mark, byteLength: byteLength });
+      } else if (known < count && d.mark === mark && d.byteLength === byteLength) {
+        var lost = count - known - (d.held ? 1 : 0);
+        known = count;     // first: the same answer twice adds nothing
+        while (lost-- > 0) free.push(new ArrayBuffer(byteLength));
+      }
+    }) : null;
 
     return {
       role: "producer", mode: "transfer", shared: false,
@@ -311,8 +343,8 @@ function makeFrameChannel(transport, layout, options) {
       dispose: function () {
         if (disposed) return;
         disposed = true;
-        if (off) off();
         free.length = 0;
+        try { if (off) off(); } finally { if (offAsk) offAsk(); }
       }
     };
   }
@@ -326,30 +358,61 @@ function makeFrameChannel(transport, layout, options) {
   var received = 0;          // transfer mode: raw frames arrived (onRaw swaps)
   var onFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
   var lastFrame = -1;        // shared mode: last FRAMES counter observed
+  var base = 0;              // shared mode: last frame accounted for (FRAMES at the attach, then the last read)
   var torn = 0;              // shared mode: reads that lost the seqlock race
   var fence = null;          // shared mode: this consumer's own word, see readInto()
 
   // A consumer always starts on the transferable path and upgrades in place if
   // the producer hands over a SharedArrayBuffer, so neither side has to agree
-  // up front and construction order doesn't matter.
+  // up front and construction order doesn't matter. Mode "transfer" listens too:
+  // only its answers let a ring producer replace lost buffers.
   var offSab = null;
-  if (wanted !== "transfer" && canTalk) {
+  if (canTalk) {
     offSab = transport.on("lw:fc:sab", function (m) {
+      if (disposed || !m) return;
+      if (!m.sab) {
+        if (hdr) {
+          // A producer ended. If it was ours, ask the live ones for their offers again.
+          // A mark is no bye: to answer it with a hello would bring the next mark, without end.
+          if (m.mark === undefined && (Atomics.load(hdr, LIFE) & 1)) transport.post("lw:fc:hello", null);
+        } else if (m.mark !== undefined && m.byteLength === byteLength) {
+          transport.post("lw:fc:hello", { mark: m.mark, held: display === null ? 0 : 1, byteLength: byteLength });
+        }
+        return;
+      }
       // Fail closed: `lw:fc:*` is a reserved namespace, but the typed plane is
       // shared, so a spoofed message could carry a plain ArrayBuffer as `sab`.
       // Only a real SharedArrayBuffer earns the upgrade; anything else stays on
       // the transferable ring.
-      if (disposed || hdr || !m || !m.sab || !(m.sab instanceof SharedArrayBuffer)) return;
-      if (m.byteLength !== byteLength || (m.count | 0) !== count) return; // layout mismatch: stay on transfer
-      // First: if this throws, hdr is still null and the consumer stays on the ring. Word at byte 128
-      // of 256: nothing else can share its 128-byte line, however the block is aligned.
-      var word = new Int32Array(new SharedArrayBuffer(256), 128, 1);
+      if (wanted === "transfer" || !(m.sab instanceof SharedArrayBuffer)) return;
+      if (m.byteLength !== byteLength || (m.count | 0) !== count) return; // layout mismatch: stay as we are
+      var was = hdr, word = fence;
+      if (was !== null) {
+        // Offers carry no channel name. So we move only when our producer has ended, to one that has
+        // not (our own memory offered again has) and that no consumer has TAKEN. Once another consumer
+        // of our memory has moved (MOVED), a TAKEN one will do too: any, we cannot tell which it took.
+        var own = Atomics.load(was, LIFE);
+        if (!(own & 1)) return;
+        var life = Atomics.load(new Int32Array(m.sab, 0, HDR_I32), LIFE);
+        if ((life & 1) || ((life & 2) && !(own & 4))) return;
+      }
+      // First: if this throws, the consumer is unchanged (on the ring, at the first attach). Word at byte
+      // 128 of 256: nothing else can share its 128-byte line, however the block is aligned.
+      if (word === null) word = new Int32Array(new SharedArrayBuffer(256), 128, 1);
       attachShared(m.sab);
-      fence = word;
+      if (was !== null) {
+        // `dropped` goes on over a move: it takes in what we did not read of the old memory.
+        var left = Atomics.load(was, FRAMES) - base;
+        if (left > 0) dropped += left;
+        Atomics.or(was, LIFE, 4);
+      }
+      Atomics.or(hdr, LIFE, 2);
+      fence = word; lastFrame = -1; base = Atomics.load(hdr, FRAMES);
       var o = off; off = null; display = null; view = null;
       if (o) o();
     });
-    transport.post("lw:fc:hello", null); // in case the producer already sent it
+    try { transport.post("lw:fc:hello", null); } // in case the producer already sent it
+    catch (e) { disposed = true; if (offSab) offSab(); throw e; }
   }
 
   off = transport.onRaw(function (buf) {
@@ -367,6 +430,11 @@ function makeFrameChannel(transport, layout, options) {
     if (onFrame) { readSinceSwap = true; onFrame(view, ab); }
   });
 
+  // On a WorkerHandle: terminate() calls this, because a dead worker cannot set ENDED itself.
+  var ends = transport.__lwFc;
+  function end() { if (hdr) Atomics.or(hdr, LIFE, 1); }
+  if (ends) ends.add(end);
+
   return {
     role: "consumer",
     get mode() { return hdr ? "shared" : "transfer"; },
@@ -380,12 +448,14 @@ function makeFrameChannel(transport, layout, options) {
     read: function () {
       if (hdr) {
         // An odd SEQ only bumps `torn`: no wait, no retry. PUB names a slot that was complete when stored.
+        // Between the producer's PUB and FRAMES we give the new frame under the old number, so the next
+        // read() gives it again. Loading PUB before FRAMES would skip a frame instead.
         var s0 = Atomics.load(hdr, SEQ);
         if (s0 & 1) { torn++; s0 = Atomics.load(hdr, SEQ); }
         var f = Atomics.load(hdr, FRAMES);
         if (f === 0) return null;
-        if (lastFrame >= 0 && f > lastFrame + 1) dropped += f - lastFrame - 1;
-        lastFrame = f;
+        if (f > base + 1) dropped += f - base - 1;
+        base = lastFrame = f;
         return slots[Atomics.load(hdr, PUB)];
       }
       if (display === null) return null;
@@ -410,8 +480,8 @@ function makeFrameChannel(transport, layout, options) {
         dst.set(slots[Atomics.load(hdr, PUB)]);
         Atomics.store(fence, 0, 0);
         if (Atomics.load(hdr, SEQ) === s0) {        // nothing published mid-copy
-          if (lastFrame >= 0 && f > lastFrame + 1) dropped += f - lastFrame - 1;
-          lastFrame = f;
+          if (f > base + 1) dropped += f - base - 1;
+          base = lastFrame = f;
           return true;
         }
         torn++;
@@ -422,20 +492,22 @@ function makeFrameChannel(transport, layout, options) {
       if (hdr) return Atomics.load(hdr, FRAMES) > (lastFrame < 0 ? 0 : lastFrame);
       return display !== null && !readSinceSwap;
     },
+    /** Frames this consumer never saw. Shared mode counts from the attach, and goes on at the next producer. */
     get dropped() { return dropped; },
     /** Shared mode only: readInto() tries a publish landed in, plus read() calls that met one in progress. */
     get torn() { return torn; },
     // Consumer telemetry. transfer: frames arrived on the ring (arrival-driven).
     // shared: frames observed as of the last read (read-driven, NOT publish-driven --
     // it only advances when you read, so it is not a delivery/drift counter). 0
-    // before any activity, never null.
+    // before any activity, never null. It starts again at the next producer.
     get received() { return hdr ? (lastFrame < 0 ? 0 : lastFrame) : received; },
-    // shared: FRAMES seq value at the last read (-1 before the first read).
+    // shared: FRAMES seq value at the last read (-1 before the first read of this producer).
     // transfer: mirrors `received` (-1 before the first arrival).
     get lastFrame() { return hdr ? lastFrame : (received === 0 ? -1 : received); },
     dispose: function () {
       if (disposed) return;
       disposed = true;
+      if (ends) ends.delete(end);
       var o = off, os = offSab;
       off = null; offSab = null; display = null; view = null;
       hdr = null; slots = null; sab = null; fence = null;
@@ -1736,6 +1808,7 @@ class WorkerHandle {
     this._dead = false;
     this._noStart = false;      // this worker's script never ran, see _onErr()
     this.__lwMb = undefined;    // mailbox lane-id registry slot (declared: one hidden class)
+    this.__lwFc = new Set();    // one function per frameChannel consumer: marks its producer ended
 
     this._h = new Map();        // type -> Set(handler) for worker->main pushes
     this._raw = new Set();      // raw buffer handlers
@@ -1927,7 +2000,9 @@ class WorkerHandle {
    * on, a consumer posts no more acks and its drain() delivers only what had
    * arrived by now (see mailbox()), and the lane ids are free again. A lane
    * created after terminate() and before the next spawn() belongs to the next
-   * worker. The handle can spawn() again.
+   * worker. The handle can spawn() again. A frameChannel consumer built on this
+   * handle keeps its last frame, and goes over to the next worker's producer (same
+   * layout, count and mode).
    */
   terminate() {
     const w = this._worker;
@@ -1943,13 +2018,15 @@ class WorkerHandle {
       this._pending.forEach((p) => { if (p.timer) clearTimeout(p.timer); p.reject(err); });
       this._pending.clear();
     }
+    this.__lwFc.forEach((end) => end());   // first: retireLanes() can throw
     if (this.__lwMb !== undefined) retireLanes(this.__lwMb);
     return this;
   }
 
   /**
-   * terminate() for good: the mailbox lanes retire the same way, every on() and
-   * onRaw() handler is removed, and the handle cannot spawn() again.
+   * terminate() for good: the mailbox lanes and the frameChannel producers end the
+   * same way, every on() and onRaw() handler is removed, and the handle cannot
+   * spawn() again.
    */
   destroy() {
     if (this._dead) return;
@@ -1957,6 +2034,7 @@ class WorkerHandle {
     this._dead = true;
     this._h.clear();
     this._raw.clear();
+    this.__lwFc.clear();
   }
 
   // --- internal ------------------------------------------------------------
@@ -2040,8 +2118,15 @@ export function defineWorker(moduleFn, options = {}) {
  *
  * A fixed pool of `count` ArrayBuffers (default 2) ping-pongs between producer
  * and consumer via ownership transfer: no per-frame data allocation, no object
- * clone, and memory that cannot grow. If the consumer falls behind, intermediate
- * frames are dropped (latest-wins) and nothing queues unboundedly.
+ * clone, and a fixed pool per producer. A ring producer replaced while its consumer
+ * is kept also takes in the old one's buffers. If the consumer falls behind,
+ * intermediate frames are dropped (latest-wins) and nothing queues unboundedly.
+ *
+ * With `post(type, data)` and `on(type, fn) -> off` on the transport as well, the
+ * ends use shared memory where they can, either end can be built first, and either
+ * can be replaced: dispose() the old producer (or terminate() its worker) and a
+ * consumer you keep goes over to the next one of the same layout, count and mode;
+ * buffers lost with an old consumer are replaced when the next one is built.
  *
  * `layout` is a Float32 stride (floats per instance, e.g. lite-gl LAYOUT.POINT),
  * `{ stride, capacity }`, or `{ bytes }` for a generic byte buffer.

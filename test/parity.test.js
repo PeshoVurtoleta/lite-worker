@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import {
   FROZEN_PATH, FROZEN_SHA256, ALLOWED_NEW, CONTROLS,
-  trace, firstDiff, allowNew, splice, importText, mutantSource, loadGolden,
+  trace, firstDiff, allowNew, dropTransferHello, splice, importText, mutantSource, loadGolden,
 } from "./torture/parity-trace.mjs";
 
 // Every test is bounded: a mutant that leaves a call pending forever must fail,
@@ -43,7 +43,7 @@ test("MP (b)+(c): trace(frozen) and trace(live) x2 equal the 1.4.0 golden", T, a
   assert.equal(firstDiff(await trace(await import(FROZEN_URL)), g, "trace"), null);
   const live = await import("../Worker.js");
   for (let run = 1; run <= 2; run++) {
-    assert.equal(firstDiff(allowNew(await trace(live), g), g, "trace"), null, "live run " + run);
+    assert.equal(firstDiff(dropTransferHello(allowNew(await trace(live), g)), g, "trace"), null, "live run " + run);
   }
   assert.equal(globalThis.Worker, Worker0, "the recording Worker was uninstalled");
 });
@@ -89,4 +89,30 @@ test("MP ALLOWED_NEW: frozen ['mailbox']; allowNew guards, filters, rejects stal
   const bad = clone();
   bad.handle.ctxKeys.splice(2, 0, ["mailbox", "object"]);
   assert.throws(() => allowNew(bad, g), /not a function/);
+});
+
+// U2 (A-2): the removal of the one new hello. Its control: it throws unless it finds exactly one message.
+test("U2-p. parity: dropTransferHello removes exactly the one hello before the fc transfer call; 0 or 2 of them throw", T, async () => {
+  const g = (await golden()).trace;
+  const clone = () => JSON.parse(JSON.stringify(g));
+  const hello = { dir: "m>w", data: { t: "lw:fc:hello", i: 0, d: null }, transfer: 0 };
+  const at = clone().handle.messages.findIndex((m) => m.data.t === "fc" && JSON.stringify(m.data.d).includes('"mode":"transfer"'));
+  assert.ok(at > 0, "the golden has an fc transfer call");
+  // The golden (no hello before it, like 1.4.0 / the frozen base) must throw: the removal is not decorative.
+  assert.throws(() => dropTransferHello(clone()), /found 0 hello messages.*expected exactly 1/);
+  // One inserted hello is removed and the trace equals the golden again; length + 1 before, equal after.
+  const one = clone(); one.handle.messages.splice(at, 0, hello);
+  assert.equal(one.handle.messages.length, g.handle.messages.length + 1);
+  assert.equal(firstDiff(dropTransferHello(one), g, "trace"), null);
+  // Two of them throw.
+  const two = clone(); two.handle.messages.splice(at, 0, hello);
+  const at2 = two.handle.messages.findIndex((m, i) => i > at + 1 && m.data.t === "fc" && JSON.stringify(m.data.d).includes('"mode":"auto"'));
+  two.handle.messages.splice(at2, 0, hello);
+  two.handle.messages[at2 + 1].data.d.mode = "transfer"; // a second fc transfer call right after a hello
+  assert.throws(() => dropTransferHello(two), /found 2 hello messages/);
+  // A hello before the auto call (the golden's own) is never removed: the match is the transfer call's data.
+  const own = clone();
+  assert.equal(own.handle.messages.filter((m) => m.data.t === "lw:fc:hello").length, 1);
+  assert.throws(() => dropTransferHello(own), /found 0/);
+  assert.equal(own.handle.messages.filter((m) => m.data.t === "lw:fc:hello").length, 1);
 });

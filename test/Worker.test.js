@@ -1610,3 +1610,705 @@ test("U1-o. ordinary thrown values keep today's name / message (Error, custom Ty
     }
   } finally { h.destroy(); }
 }));
+
+// ===========================================================================
+// U2 (frameChannel): V04 a kept consumer goes over to the next producer, V02 buffers lost with a
+// consumer are replaced (and stay bounded), V22 dropped counts from the attach, V21 readInto() never
+// repeats a frame. Expected values come from the U2 ASSERTIONS (A1 .. A10, A-8) and RULES (R1 .. R14),
+// never from a run. "(guard)" = also passes on the frozen base 07098432; its teeth is a spliced mutant.
+// No engine is read here except through the public surface (frameChannel, defineWorker, the typed plane).
+// ===========================================================================
+const u2idle = () => new Promise((r) => setImmediate(r));
+// Wait for a condition (it may be async), bounded; false on timeout. Never a fixed sleep.
+async function u2until(cond, ms = 3000) {
+  const t0 = Date.now();
+  for (;;) { if (await cond()) return true; if (Date.now() - t0 > ms) return false; await u2idle(); }
+}
+// A typed pair like a real postMessage: data is cloned (a SharedArrayBuffer stays one memory), a raw
+// buffer is TRANSFERRED (detached at the sender), delivery by microtask. `posted` lists the typed types sent.
+function u2pair() {
+  const mk = () => ({
+    posted: [], _r: new Set(), _t: new Map(), other: null,
+    onRaw(fn) { this._r.add(fn); return () => this._r.delete(fn); },
+    send(buf) {
+      const ab = buf instanceof ArrayBuffer ? buf : buf.buffer, o = this.other;
+      const c = structuredClone(ab, { transfer: [ab] });
+      queueMicrotask(() => [...o._r].forEach((f) => f(c)));
+    },
+    on(type, fn) { let s = this._t.get(type); if (!s) this._t.set(type, s = new Set()); s.add(fn); return () => s.delete(fn); },
+    post(type, data) {
+      this.posted.push(type);
+      const o = this.other, c = structuredClone(data);
+      queueMicrotask(() => { const s = o._t.get(type); if (s) [...s].forEach((f) => f(c)); });
+    }
+  });
+  const a = mk(), b = mk(); a.other = b; b.other = a; return [a, b];
+}
+// Worker body for the U2 tests (serialized: self-contained). Producers by key.
+const U2_FN = (ctx) => {
+  const P = {};
+  ctx.on("mk", (o) => { P[o.k] = ctx.frameChannel(1, { role: "producer", capacity: o.cap || 1, mode: o.mode, count: o.count }); return 1; });
+  ctx.on("put", (o) => P[o.k].produce((s) => s.fill(o.v)));
+  ctx.on("run", (o) => { let n = 0; for (let i = 0; i < o.n; i++) if (P[o.k].produce((s) => s.fill(o.v + i))) n++; return n; });
+  ctx.on("dis", (k) => { P[k].dispose(); delete P[k]; return 1; });
+  ctx.on("free", (k) => P[k].free);
+};
+// Publish v on worker producer k until the consumer reads v (bounded). False if it never does.
+const u2drive = (h, c, k, v, ms = 3000) => u2until(async () => {
+  await h.call("put", { k, v }); await u2idle();
+  const f = c.read(); return !!f && f[0] === v;
+}, ms);
+const u2cons = (h, mode, cap = 1) => h.frameChannel(1, { role: "consumer", capacity: cap, mode });
+
+// --- A1: V04, four forms (F007 respawn, F008 replaced), and a new producer built BEFORE the old one's dispose() ---
+for (const mode of ["auto", "transfer"]) for (const how of ["respawn", "replaced"]) {
+  test("U2-a1. V04: mode " + mode + ", " + how + (mode === "transfer" ? " (guard)" : "") + ": a kept consumer reads the next producer in the worker", { skip: !SAB_OK }, () => withMock(async () => {
+    const h = u1spawn(U2_FN), c = u2cons(h, mode);
+    try {
+      await h.call("mk", { k: 1, mode });
+      assert.ok(await u2drive(h, c, 1, 1), "control: the first producer is read");
+      if (how === "respawn") { h.terminate(); h.spawn(); } else await h.call("dis", 1);
+      await h.call("mk", { k: 1, mode });
+      assert.ok(await u2drive(h, c, 1, 2), "the next producer's frame 2 is read; read() shows " + (c.read() && c.read()[0]) + ", mode " + c.mode);
+    } finally { c.dispose(); h.destroy(); }
+  }));
+}
+for (const mode of ["auto", "transfer"]) {
+  test("U2-a2. V04: mode " + mode + (mode === "transfer" ? " (guard)" : "") + ": a producer built BEFORE the old one's dispose(), in the worker: the consumer reads the new one", { skip: !SAB_OK }, () => withMock(async () => {
+    const h = u1spawn(U2_FN), c = u2cons(h, mode);
+    try {
+      await h.call("mk", { k: 1, mode });
+      assert.ok(await u2drive(h, c, 1, 1), "control: the first producer is read");
+      await h.call("mk", { k: 2, mode }); // built first ...
+      await h.call("dis", 1);             // ... then the old one ends
+      assert.ok(await u2drive(h, c, 2, 2), "producer 2's frame is read; read() shows " + (c.read() && c.read()[0]));
+    } finally { c.dispose(); h.destroy(); }
+  }));
+  test("U2-a3. V04: mode " + mode + (mode === "transfer" ? " (guard)" : "") + ": a producer built BEFORE the old one's dispose(), on main (F008 with the order turned): the consumer reads the new one", { skip: !SAB_OK }, async () => {
+    const [a, b] = u2pair(), L = { stride: 1, capacity: 4 };
+    const c = frameChannel(b, L, { role: "consumer", mode });
+    const p1 = frameChannel(a, L, { role: "producer", mode });
+    const at = () => { const v = c.read(); return v === null ? -1 : v[0]; };
+    assert.ok(await u2until(() => { p1.produce((s) => s.fill(1)); return at() === 1; }), "control: the first producer is read");
+    const p2 = frameChannel(a, L, { role: "producer", mode });
+    p1.dispose();
+    assert.ok(await u2until(() => { p2.produce((s) => s.fill(2)); return at() === 2; }), "p2 read; read() shows " + at() + ", mode " + c.mode);
+    p2.dispose(); c.dispose();
+  });
+}
+for (const mode of ["transfer", "auto"]) {
+  test("U2-a4. F008: mode " + mode + (mode === "transfer" ? " (guard)" : "") + ": p1.dispose(), then a second producer on the same transport is read", { skip: !SAB_OK }, async () => {
+    const [a, b] = u2pair(), L = { stride: 1, capacity: 4 };
+    const c = frameChannel(b, L, { role: "consumer", mode });
+    const p1 = frameChannel(a, L, { role: "producer", mode });
+    const at = () => { const v = c.read(); return v === null ? -1 : v[0]; };
+    assert.ok(await u2until(() => { p1.produce((s) => s.fill(1)); return at() === 1; }), "control: the first producer is read");
+    p1.dispose();
+    const p2 = frameChannel(a, L, { role: "producer", mode });
+    assert.ok(await u2until(() => { p2.produce((s) => s.fill(2)); return at() === 2; }), "read() shows " + at() + ", mode " + c.mode);
+    p2.dispose(); c.dispose();
+  });
+}
+test("U2-a5. V04 on a real thread: terminate() + spawn(), the next producer is read (auto)", { skip: !SAB_OK }, () => u1with(U1Thread, async () => {
+  const h = u1spawn(U2_FN), c = u2cons(h, "auto");
+  try {
+    await u1bound(h.call("mk", { k: 1 }), U1_T, "mk 1");
+    assert.ok(await u2drive(h, c, 1, 1, U1_T), "control: the first producer is read");
+    h.terminate(); h.spawn();
+    await u1bound(h.call("mk", { k: 1 }), U1_T, "mk 1 again");
+    assert.ok(await u2drive(h, c, 1, 2, U1_T), "frame 2 of the new thread is read; read() shows " + (c.read() && c.read()[0]));
+  } finally { c.dispose(); h.destroy(); }
+}));
+
+// --- A2: M4 and TAKEN (guard) ---
+test("U2-a6. M4: two same-size channels on one worker: the first consumer reads only producer 1, also after producer 1 ended and c2 was rebuilt (guard)", { skip: !SAB_OK }, () => withMock(async () => {
+  const h = u1spawn(U2_FN), c1 = u2cons(h, "auto");
+  let c2 = null;
+  try {
+    await h.call("mk", { k: 1 });
+    assert.ok(await u2drive(h, c1, 1, 1), "control: c1 reads producer 1");
+    const mk2 = h.call("mk", { k: 2 }); c2 = u2cons(h, "auto"); await mk2; // c2 exists when producer 2 is built
+    const seen1 = new Set(); let g = null;
+    for (let i = 0; i < 40; i++) {
+      await h.call("put", { k: 1, v: 1 }); await h.call("put", { k: 2, v: 2 }); await u2idle();
+      const f = c1.read(); if (f) seen1.add(f[0]);
+      g = c2.read();
+    }
+    assert.deepEqual([...seen1], [1], "c1 reads only producer 1");
+    assert.ok(g && g[0] === 2, "c2 reads producer 2 (A3: each reads its own), got " + (g && g[0]));
+    // Producer 1 ends; c2 is rebuilt. c1 must stay on producer 1's last frame.
+    await h.call("dis", 1); c2.dispose(); c2 = u2cons(h, "auto");
+    assert.ok(await u2drive(h, c2, 2, 3), "the rebuilt c2 reads producer 2");
+    for (let i = 0; i < 20; i++) { await h.call("put", { k: 2, v: 3 }); await u2idle(); }
+    assert.equal(c1.read()[0], 1, "c1 still reads only producer 1 (producer 2 is taken by c2)");
+  } finally { c1.dispose(); if (c2) c2.dispose(); h.destroy(); }
+}));
+
+// A crafted offer in the shape of a producer's meta (stride 4, capacity 1, count 2), its LIFE word and one frame preset.
+function u2offer(life, val) {
+  const sab = new SharedArrayBuffer(16 + 2 * 16), hdr = new Int32Array(sab, 0, 4);
+  new Float32Array(sab, 16, 4).fill(val); hdr[1] = 0; hdr[2] = 1; hdr[3] = life;
+  return { sab, stride: 4, capacity: 1, kind: "f32", count: 2, byteLength: 16 };
+}
+test("U2-a7. R3: an attached consumer whose producer ENDED takes a free offer, not an ENDED or a TAKEN one", { skip: !SAB_OK }, () => {
+  for (const [life, takes] of [[0, true], [1, false], [2, false], [3, false]]) {
+    const [pt, ct] = pairSync();
+    const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+    const cons = frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "shared" });
+    prod.produce((f) => f.fill(7));
+    assert.equal(cons.read()[0], 7, "life " + life + ": control, own memory");
+    pt.post("lw:fc:sab", u2offer(life, 9));            // our producer is live: every offer is ignored
+    assert.equal(cons.read()[0], 7, "life " + life + ": live own memory ignores the offer");
+    prod.dispose();                                    // own memory ENDED
+    pt.post("lw:fc:sab", u2offer(life, 9));
+    assert.equal(cons.read()[0], takes ? 9 : 7, "offer life " + life + (takes ? ": taken" : ": ignored"));
+    cons.dispose();
+  }
+});
+
+// --- A3 (F): terminate() + spawn(), two same-size channels, three consumers of one producer ---
+test("U2-a8. V04: two same-size channels, terminate() + spawn(), producers rebuilt in the same order: each consumer reads its own", { skip: !SAB_OK }, () => withMock(async () => {
+  const h = u1spawn(U2_FN), c1 = u2cons(h, "auto");
+  let c2 = null;
+  try {
+    await h.call("mk", { k: 1 });
+    assert.ok(await u2drive(h, c1, 1, 1), "control: c1 reads producer 1");
+    const mk2 = h.call("mk", { k: 2 }); c2 = u2cons(h, "auto"); await mk2;
+    assert.ok(await u2until(async () => { await h.call("put", { k: 2, v: 2 }); await u2idle(); const f = c2.read(); return !!f && f[0] === 2; }), "control: c2 reads producer 2");
+    h.terminate(); h.spawn();
+    await h.call("mk", { k: 1 }); await h.call("mk", { k: 2 });
+    const ok = await u2until(async () => {
+      await h.call("put", { k: 1, v: 11 }); await h.call("put", { k: 2, v: 22 }); await u2idle();
+      const f = c1.read(), g = c2.read(); return !!f && !!g && f[0] === 11 && g[0] === 22;
+    });
+    assert.ok(ok, "after the respawn c1 reads " + (c1.read() && c1.read()[0]) + " (want 11) and c2 " + (c2.read() && c2.read()[0]) + " (want 22)");
+  } finally { c1.dispose(); if (c2) c2.dispose(); h.destroy(); }
+}));
+test("U2-a9. V04: three consumers of one producer all follow it after terminate() + spawn()", { skip: !SAB_OK }, () => withMock(async () => {
+  const h = u1spawn(U2_FN), cs = [u2cons(h, "auto"), u2cons(h, "auto"), u2cons(h, "auto")];
+  try {
+    await h.call("mk", { k: 1 });
+    assert.ok(await u2until(async () => { await h.call("put", { k: 1, v: 1 }); await u2idle(); return cs.every((c) => c.read() && c.read()[0] === 1); }), "control: all three read producer 1");
+    h.terminate(); h.spawn(); await h.call("mk", { k: 1 });
+    const ok = await u2until(async () => { await h.call("put", { k: 1, v: 5 }); await u2idle(); return cs.every((c) => c.read() && c.read()[0] === 5); });
+    assert.ok(ok, "they read " + cs.map((c) => c.read() && c.read()[0]).join(","));
+  } finally { for (const c of cs) c.dispose(); h.destroy(); }
+}));
+
+// --- A4 (guard): the same offer again, our memory live and then ENDED ---
+test("U2-a10. A4: the same offer 3 times (cloned), our memory live and then ENDED: nothing moves, no SharedArrayBuffer is allocated (guard)", { skip: !SAB_OK }, () => {
+  const [pt, ct] = pairSync();
+  let meta = null;
+  ct.on("lw:fc:sab", (m) => { if (m && m.sab && !meta) meta = m; });
+  const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+  const cons = frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "shared" });
+  assert.ok(meta && meta.sab instanceof SharedArrayBuffer, "the test holds the offer");
+  for (let i = 1; i <= 3; i++) prod.produce((f) => f.fill(i));
+  assert.equal(cons.read()[0], 3);
+  const state = () => JSON.stringify([cons.mode, cons.dropped, cons.received, cons.lastFrame, cons.hasNew]);
+  const before = state();
+  assert.equal(cons.mode, "shared");
+  const sizes = [], Native = globalThis.SharedArrayBuffer;
+  try {
+    globalThis.SharedArrayBuffer = watchSab((n) => { sizes.push(n); });
+    for (let i = 0; i < 3; i++) { pt.post("lw:fc:sab", structuredClone(meta)); assert.equal(state(), before, "live: repeat " + i); }
+    prod.dispose();                                   // our memory is ENDED now (and so is the offered one)
+    for (let i = 0; i < 3; i++) { pt.post("lw:fc:sab", structuredClone(meta)); assert.equal(state(), before, "ENDED: repeat " + i); }
+  } finally { globalThis.SharedArrayBuffer = Native; }
+  assert.equal(sizes.length, 0, "SharedArrayBuffers allocated by the repeats");
+  assert.equal(cons.read()[0], 3, "still the same frame");
+  cons.dispose();
+});
+
+test("U2-a10b. A4: our memory ENDED and MOVED (another consumer went on), its own offer 3 times: nothing moves (guard; the offered-ENDED mutant fails here)", { skip: !SAB_OK }, () => {
+  const [pt, ct] = pairSync();
+  let meta = null;
+  ct.on("lw:fc:sab", (m) => { if (m && m.sab && !meta) meta = m; });
+  const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+  const cons = frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "shared" });
+  for (let i = 1; i <= 3; i++) prod.produce((f) => f.fill(i));
+  assert.equal(cons.read()[0], 3);
+  Atomics.or(new Int32Array(meta.sab, 0, 4), 3, 4);  // as if a second consumer of this producer had gone over to another one (MOVED)
+  prod.dispose();                                    // ENDED
+  const state = () => JSON.stringify([cons.mode, cons.dropped, cons.received, cons.lastFrame, cons.hasNew]);
+  const before = state();
+  for (let i = 0; i < 3; i++) { pt.post("lw:fc:sab", structuredClone(meta)); assert.equal(state(), before, "repeat " + i); }
+  assert.equal(cons.read()[0], 3);
+  cons.dispose();
+});
+
+// --- A5: V02 / M2 / F041 / F042 ---
+for (const [tag, pm] of [["transfer", "transfer"], ["auto, no isolation", "auto"]]) {
+  test("U2-a11. V02 / M2 / F041: producer " + tag + ", its pool gone before the consumer exists: a late consumer reads, at rest free + held === count", () => withMock(async () => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
+    globalThis.crossOriginIsolated = false; // auto cannot share: it is a ring
+    const h = u1spawn(U2_FN); let c = null;
+    try {
+      await h.call("mk", { k: 1, mode: pm, count: 2 });
+      assert.equal(await h.call("run", { k: 1, n: 6, v: 1 }), 2, "control: 2 frames leave, then the pool is empty");
+      await u2idle();
+      c = h.frameChannel(1, { role: "consumer", capacity: 1, mode: pm });
+      assert.ok(await u2drive(h, c, 1, 50), "the late consumer reads a frame; free " + await h.call("free", 1));
+      for (let i = 0; i < 5; i++) await u2idle();
+      assert.equal(await h.call("free", 1), 1, "at rest: free 1 + held 1 === count 2");
+    } finally {
+      if (c) c.dispose(); h.destroy();
+      if (saved) Object.defineProperty(globalThis, "crossOriginIsolated", saved); else delete globalThis.crossOriginIsolated;
+    }
+  }));
+}
+test("U2-a12. V02 on a real thread: producer transfer, pool gone, a late consumer reads", () => u1with(U1Thread, async () => {
+  const h = u1spawn(U2_FN); let c = null;
+  try {
+    await u1bound(h.call("mk", { k: 1, mode: "transfer", count: 2 }), U1_T, "mk");
+    assert.equal(await u1bound(h.call("run", { k: 1, n: 6, v: 1 }), U1_T, "run"), 2);
+    c = h.frameChannel(1, { role: "consumer", capacity: 1, mode: "transfer" });
+    assert.ok(await u2drive(h, c, 1, 50, U1_T), "the late consumer reads");
+  } finally { if (c) c.dispose(); h.destroy(); }
+}));
+test("U2-a13. F042: 200 replaced consumers, frames in flight each time: free never above count, at rest free + held === count", () => withMock(async () => {
+  const [a, b] = u2pair(), count = 3, L = { stride: 1, capacity: 1 };
+  const p = frameChannel(a, L, { role: "producer", mode: "transfer", count });
+  let maxFree = 0;
+  for (let i = 0; i < 200; i++) {
+    const c = frameChannel(b, L, { role: "consumer", mode: "transfer", count });
+    await u2idle();                                  // hello, the mark, the answer
+    p.produce((s) => s.fill(i)); p.produce((s) => s.fill(i)); // in flight when the consumer goes
+    if (p.free > maxFree) maxFree = p.free;
+    c.dispose();
+    await u2idle();
+  }
+  const last = frameChannel(b, L, { role: "consumer", mode: "transfer", count });
+  assert.ok(await u2until(() => { p.produce((s) => s.fill(7)); const f = last.read(); return !!f && f[0] === 7; }), "the last consumer reads; free " + p.free);
+  for (let i = 0; i < 5; i++) await u2idle();
+  assert.ok(maxFree <= count, "free never above count: " + maxFree);
+  assert.equal(p.free + 1, count, "at rest: free + the consumer's held frame === count (" + p.free + ")");
+  p.dispose(); last.dispose();
+}));
+// The ArrayBuffer constructor, seen: the sizes it is called with.
+function u2watchAB(sizes) {
+  const N = globalThis.ArrayBuffer;
+  globalThis.ArrayBuffer = new Proxy(N, { construct(T, args) { sizes.push(args[0]); return new T(...args); } });
+  return () => { globalThis.ArrayBuffer = N; };
+}
+test("U2-a14. A5 (guard): two sizes on one transport, c2 rebuilt 200 times: producer 1 allocates 0 buffers", () => {
+  return (async () => {
+    const [a, b] = u2pair();
+    const p1 = frameChannel(a, { stride: 1, capacity: 1 }, { role: "producer", mode: "transfer" });   // 4 bytes
+    const p2 = frameChannel(a, { stride: 1, capacity: 2 }, { role: "producer", mode: "transfer" });   // 8 bytes
+    const c1 = frameChannel(b, { stride: 1, capacity: 1 }, { role: "consumer", mode: "transfer" });
+    p1.produce((s) => s.fill(1)); await u2idle();       // c1 holds one frame of producer 1
+    assert.equal(p1.free, 1, "control: one of 2 buffers is held by c1");
+    const sizes = [], restore = u2watchAB(sizes);
+    try {
+      for (let i = 0; i < 200; i++) {
+        const c2 = frameChannel(b, { stride: 1, capacity: 2 }, { role: "consumer", mode: "transfer" });
+        await u2idle(); p2.produce((s) => s.fill(i)); c2.dispose(); await u2idle();
+      }
+    } finally { restore(); }
+    assert.equal(sizes.filter((n) => n === 4).length, 0, "ArrayBuffers of producer 1's size allocated");
+    assert.equal(p1.free, 1, "producer 1's pool is unchanged");
+    assert.ok(p2.free <= p2.count);
+    p1.dispose(); p2.dispose(); c1.dispose();
+  })();
+});
+
+// --- A6: V22 / M3 / A-8 ---
+for (const mode of ["auto", "transfer"]) {
+  test("U2-a15. V22: mode " + mode + (mode === "transfer" ? " (guard)" : "") + ": 5 published (waiting for the attach first), 1 read: dropped 4; before the read lastFrame -1, received 0", () => withMock(async () => {
+    const h = u1spawn(U2_FN), c = u2cons(h, mode);
+    try {
+      await h.call("mk", { k: 1, mode });
+      if (mode === "auto" && SAB_OK) assert.ok(await u2until(() => c.shared), "the consumer attached");
+      for (let i = 1; i <= 5; i++) assert.equal(await h.call("put", { k: 1, v: i }), true);
+      await u2idle();
+      if (mode === "auto" && SAB_OK) { assert.equal(c.lastFrame, -1); assert.equal(c.received, 0); }
+      const f = c.read();
+      assert.equal(f[0], 5);
+      assert.equal(c.dropped, 4, "5 published, only frame 5 read");
+    } finally { c.dispose(); h.destroy(); }
+  }));
+}
+test("U2-a16. M3: attach at 10,000 frames, 2 published, 1 read: dropped 1, lastFrame 10,002", { skip: !SAB_OK }, () => withMock(async () => {
+  const h = u1spawn(U2_FN); let c = null;
+  try {
+    await h.call("mk", { k: 1 });
+    assert.equal(await h.call("run", { k: 1, n: 10000, v: 0 }), 10000);
+    c = u2cons(h, "auto");
+    assert.ok(await u2until(() => c.shared), "the late consumer attached");
+    await h.call("put", { k: 1, v: 1 }); await h.call("put", { k: 1, v: 2 });
+    await u2idle();
+    assert.equal(c.read()[0], 2);
+    assert.equal(c.dropped, 1, "counts from the attach");
+    assert.equal(c.lastFrame, 10002);
+  } finally { if (c) c.dispose(); h.destroy(); }
+}));
+test("U2-a17. A-8: FRAMES past 2^31 in the offered memory: 5 published, each read: dropped 0 (guard)", { skip: !SAB_OK }, () => {
+  const [pt, ct] = pairSync();
+  let lane = null;
+  ct.on("lw:fc:sab", (m) => { if (m && m.sab && !lane) lane = m.sab; });
+  const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+  new Int32Array(lane, 0, 4)[2] = (2 ** 31 + 7) | 0;      // 2^31 + 7 frames already published (as an Int32: negative)
+  const cons = frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "shared" });
+  assert.equal(cons.mode, "shared");
+  for (let i = 1; i <= 5; i++) {
+    prod.produce((f) => f.fill(i));
+    assert.equal(cons.read()[0], i, "frame " + i);
+    assert.equal(cons.dropped, 0, "dropped after publish " + i);
+  }
+  prod.dispose(); cons.dispose();
+});
+
+// --- A7: V21, a reader at every point of produce(), a publish at every step of readInto() ---
+// Run `run()` with `action` called once, right after the `target`-th Atomics call that run() makes.
+function u2atAtomic(target, action, run) {
+  const names = Object.getOwnPropertyNames(Atomics).filter((k) => typeof Atomics[k] === "function" && k !== "wait" && k !== "waitAsync" && k !== "notify");
+  const saved = new Map(names.map((k) => [k, Atomics[k]]));
+  let n = 0, busy = false, armed = false;
+  try {
+    for (const k of names) {
+      Atomics[k] = function (...a) {
+        const r = saved.get(k)(...a);
+        if (armed && !busy && ++n === target) { busy = true; try { action(); } finally { busy = false; } }
+        return r;
+      };
+    }
+    armed = true; run(); armed = false;
+  } finally { for (const k of names) Atomics[k] = saved.get(k); }
+  return n;
+}
+function u2shared() {
+  const [pt, ct] = pairSync();
+  const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+  const cons = frameChannel(ct, { stride: 4, capacity: 1 }, { role: "consumer", mode: "shared" });
+  let n = 0;
+  const publish = (hook) => prod.produce((f) => { if (hook) hook(); f.fill(++n); });
+  return { prod, cons, publish, frames: () => n };
+}
+test("U2-a18. V21: readInto() run at each of the 5 atomics and in fill() of produce(), then hasNew + readInto(): dst is frame lastFrame, the new frame is given once", { skip: !SAB_OK }, () => {
+  for (let point = 0; point <= 5; point++) {
+    const { prod, cons, publish } = u2shared(), dst = new Float32Array(4), log = [];
+    const reader = () => { if (cons.readInto(dst)) log.push([dst[0], cons.lastFrame]); };
+    publish(); reader();
+    assert.deepEqual(log, [[1, 1]], "point " + point + ": control");
+    log.length = 0;
+    if (point === 0) publish(reader); else assert.equal(u2atAtomic(point, reader, () => publish()), 5, "produce() makes 5 atomic calls");
+    const early = log.length;
+    if (cons.hasNew && cons.readInto(dst)) log.push([dst[0], cons.lastFrame]);   // what a render loop does next
+    for (const [v, l] of log) assert.equal(v, l, "point " + point + ": dst holds " + v + ", lastFrame " + l + " (" + JSON.stringify(log) + ")");
+    assert.equal(log.filter(([v]) => v === 2).length, 1, "point " + point + ": frame 2 given once, " + early + " early: " + JSON.stringify(log));
+    prod.dispose(); cons.dispose();
+  }
+});
+test("U2-a19. V21: a publish run at each of the 5 atomics and at the copy of readInto(): true means dst is frame lastFrame (guard)", { skip: !SAB_OK }, () => {
+  for (let point = 1; point <= 6; point++) {
+    const { prod, cons, publish } = u2shared(), dst = new Float32Array(4);
+    publish();
+    let ok;
+    if (point === 6) { // the copy: right after dst.set()
+      dst.set = function (src) { Float32Array.prototype.set.call(this, src); delete this.set; publish(); };
+      ok = cons.readInto(dst);
+    } else {
+      assert.equal(u2atAtomic(point, () => publish(), () => { ok = cons.readInto(dst); }) >= 5, true, "readInto() makes >= 5 atomic calls");
+    }
+    assert.equal(ok, true, "point " + point + ": readInto() returned true");
+    assert.equal(dst[0], cons.lastFrame, "point " + point + ": dst holds " + dst[0] + ", lastFrame " + cons.lastFrame);
+    prod.dispose(); cons.dispose();
+  }
+});
+test("U2-a20. V21 / R14: read() run at each point of produce() gives the new frame twice at exactly one point (after PUB, before FRAMES), and never loses it", { skip: !SAB_OK }, () => {
+  const twice = [];
+  for (let point = 0; point <= 5; point++) {
+    const { prod, cons, publish } = u2shared(), vals = [];
+    publish(); vals.push(cons.read()[0]);
+    const reader = () => { vals.push(cons.read()[0]); };
+    if (point === 0) publish(reader); else u2atAtomic(point, reader, () => publish());
+    if (cons.hasNew) vals.push(cons.read()[0]);
+    assert.equal(vals[vals.length - 1], 2, "point " + point + ": frame 2 is read, got " + vals.join(","));
+    if (vals.filter((v) => v === 2).length === 2) twice.push(point);
+    prod.dispose(); cons.dispose();
+  }
+  assert.deepEqual(twice, [3], "the points where read() gave frame 2 twice");
+});
+
+// --- A10: producer dispose() with a throwing off() ---
+test("U2-a21. A10: shared producer dispose() with a throwing off(): that error comes out, fields cleared, ENDED set", { skip: !SAB_OK }, () => {
+  const [pt, ct] = pairSync(), boom = new Error("off boom");
+  const on = pt.on.bind(pt);
+  pt.on = (type, fn) => { const off = on(type, fn); return () => { off(); throw boom; }; };
+  let lane = null;
+  ct.on("lw:fc:sab", (m) => { if (m && m.sab && !lane) lane = m.sab; });
+  const prod = frameChannel(pt, { stride: 4, capacity: 1 }, { role: "producer", mode: "shared" });
+  prod.produce((f) => f.fill(1));
+  assert.throws(() => prod.dispose(), (e) => e === boom, "the error of off()");
+  assert.equal(Atomics.load(new Int32Array(lane, 0, 4), 3) & 1, 1, "ENDED set");
+  assert.equal(prod.produce(() => {}), false, "produce() after dispose");
+  assert.equal(prod.published, 0, "fields cleared");
+  assert.doesNotThrow(() => prod.dispose(), "a second dispose() is a no-op");
+});
+test("U2-a22. A10: ring producer dispose() with a throwing raw off(): that error comes out, the hello listener was still removed, produce() is false", () => {
+  const [a, b] = u2pair(), boom = new Error("raw off boom");
+  const onRaw = a.onRaw.bind(a); let helloOff = 0;
+  a.onRaw = (fn) => { const off = onRaw(fn); return () => { off(); throw boom; }; };
+  const on = a.on.bind(a);
+  a.on = (type, fn) => { const off = on(type, fn); return () => { helloOff++; off(); }; };
+  const p = frameChannel(a, { stride: 1, capacity: 1 }, { role: "producer", mode: "transfer" });
+  assert.throws(() => p.dispose(), (e) => e === boom);
+  assert.equal(helloOff, 1, "the hello listener's off() ran once");
+  assert.equal(p.produce(() => {}), false); assert.equal(p.free, 0);
+  assert.ok(b);
+});
+
+// --- main's points: ring produce() posts and allocates nothing while a mark is open; a bare transport; 1.4.0 peers ---
+test("U2-a23. a ring produce() posts nothing and allocates no ArrayBuffer while a mark is open", () => {
+  const [a, b] = u2pair();
+  const p = frameChannel(a, { stride: 1, capacity: 1 }, { role: "producer", mode: "transfer" });
+  p.produce((s) => s.fill(1));                              // one buffer out
+  b.post("lw:fc:hello", null);                               // a consumer says hello: a mark goes out
+  return u2until(() => a.posted.includes("lw:fc:sab")).then((marked) => {
+    assert.ok(marked, "the mark was posted");
+    const sizes = [], restore = u2watchAB(sizes), posts = a.posted.length;
+    try { for (let i = 0; i < 1000; i++) { p.produce((s) => s.fill(2)); } } finally { restore(); }
+    assert.equal(a.posted.length, posts, "produce() posted");
+    assert.equal(sizes.length, 0, "ArrayBuffers allocated by produce()");
+    p.dispose();
+  });
+});
+test("U2-a24. a bare { send, onRaw } transport: no post, no throw, the ring and its drops as before (guard)", async () => {
+  const [a, b] = pair();
+  assert.equal(typeof a.post, "undefined");
+  const p = frameChannel(a, 2, { role: "producer", capacity: 1, count: 2 });
+  const c = frameChannel(b, 2, { role: "consumer", capacity: 1, count: 2 });
+  assert.equal(p.mode, "transfer"); assert.equal(c.mode, "transfer");
+  assert.deepEqual([1, 2, 3].map((v) => p.produce((s) => s.fill(v))), [true, true, false], "a pool of 2, nothing back yet");
+  await u2idle();
+  assert.equal(c.read()[0], 2, "latest wins");
+  assert.equal(c.dropped, 1, "frame 1 superseded unread");
+  assert.equal(p.free, 1, "the superseded buffer came back");
+  assert.equal(p.produce((s) => s.fill(4)), true);
+  assert.doesNotThrow(() => { p.dispose(); c.dispose(); });
+});
+const U2_OLD = await import("./torture/frozen/Worker-1.4.0.js");
+for (const mode of ["auto", "transfer"]) {
+  test("U2-a25. 1.4.0 peers: mode " + mode + ": new producer + 1.4.0 consumer and 1.4.0 producer + new consumer behave as 1.4.0 / 1.4.0 (frames, pool, mode) (guard)", { skip: !SAB_OK }, async () => {
+    async function run(P, C) {
+      const [a, b] = u2pair(), L = { stride: 4, capacity: 2 }, out = [];
+      const p = P.frameChannel(a, L, { role: "producer", mode, count: 2 });
+      const c = C.frameChannel(b, L, { role: "consumer", mode, count: 2 });
+      await u2idle(); out.push("pm " + p.mode, "cm " + c.mode);
+      for (let i = 1; i <= 6; i++) { out.push("produce " + i + " " + p.produce((f) => f.fill(i))); if (i % 2 === 0) await u2idle(); }
+      await u2idle();
+      const f = c.read(); out.push("read " + (f && f[0]), "free " + p.free, "cm " + c.mode, "hasNew " + c.hasNew);
+      p.dispose(); c.dispose();
+      return out;
+    }
+    const ref = await run(U2_OLD, U2_OLD);
+    assert.deepEqual(await run({ frameChannel }, U2_OLD), ref, "new producer, 1.4.0 consumer");
+    assert.deepEqual(await run(U2_OLD, { frameChannel }), ref, "1.4.0 producer, new consumer");
+  });
+}
+
+// ===========================================================================
+// U2-f: rules of the same unit that the tests above let a broken engine pass. Expected values come from the rules,
+// derived by hand, never from a run. "(guard)" = also passes on 07098432; its teeth is a mutant, or, for f1 and f16,
+// the hello / mark loop of this unit's first build (never released). The bus is deterministic: a FIFO pair that
+// delivers one message per step(), so a schedule (a late answer, a return between hello and answer) is exact.
+// ===========================================================================
+function u2bus() {
+  const mk = () => ({
+    posted: [], sent: 0, _r: new Set(), _t: new Map(), q: [], other: null, boom: null,
+    onRaw(fn) { this._r.add(fn); return () => this._r.delete(fn); },
+    send(buf) { const ab = buf instanceof ArrayBuffer ? buf : buf.buffer; this.sent++; this.other.q.push({ raw: structuredClone(ab, { transfer: [ab] }) }); },
+    on(t, fn) { let s = this._t.get(t); if (!s) this._t.set(t, s = new Set()); s.add(fn); return () => s.delete(fn); },
+    post(t, d) { if (this.boom && this.boom(t, d)) throw new Error("post boom"); this.posted.push(t); this.other.q.push({ t, d: structuredClone(d) }); },
+    step() {
+      const m = this.q.shift(); if (!m) return false;
+      if (m.raw) [...this._r].forEach((f) => f(m.raw)); else { const s = this._t.get(m.t); if (s) [...s].forEach((f) => f(m.d)); }
+      return true;
+    }
+  });
+  const a = mk(), b = mk(); a.other = b; b.other = a;
+  const pump = (max = 1000) => { let n = 0; while (n < max && (a.q.length || b.q.length)) { if (a.step()) n++; if (b.step()) n++; } return n; };
+  return { a, b, pump };
+}
+const u2val = (c) => { const v = c.read(); return v === null ? null : v[0]; };
+const u2raws = (t) => t.q.filter((m) => m.raw).length;
+const U2L = { stride: 1, capacity: 4 }, U2L2 = { stride: 1, capacity: 8 };
+const u2o = (role, mode, count) => ({ role, mode, count });
+
+test("U2-f1. T11: a shared producer ended beside a live ring producer (same size and another size): the messages stop (bounded) (guard)", { skip: !SAB_OK }, () => {
+  for (const LR of [U2L, U2L2]) {
+    const { a, b, pump } = u2bus();
+    const c = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto"));
+    const d = frameChannel(b, LR, u2o("consumer", "transfer")), r = frameChannel(a, LR, u2o("producer", "transfer"));
+    p.produce(() => {}); r.produce(() => {}); pump();
+    p.dispose();
+    const n = pump(5000);                       // bounded: an endless hello / mark loop reads 5000
+    assert.ok(n < 50, "messages after dispose(): " + n + " (5000 = the cap, a storm), ring size " + LR.capacity);
+    c.dispose(); d.dispose(); r.dispose();
+  }
+});
+test("U2-f2. T12: a constructor whose hello throws leaves no listener on the transport (auto and transfer)", { skip: !SAB_OK }, () => {
+  for (const mode of ["auto", "transfer"]) {
+    const { b } = u2bus(); b.boom = () => true;
+    assert.throws(() => frameChannel(b, U2L, u2o("consumer", mode)), /post boom/, mode);
+    assert.equal(b._t.get("lw:fc:sab").size, 0, mode + ": lw:fc:sab listeners left");
+  }
+});
+test("U2-f3. T6 / R6 / A-1: a move adds the old producer's unread frames to dropped; lastFrame, received and hasNew restart", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto"));
+  pump();
+  for (let i = 1; i <= 3; i++) p.produce((s) => s.fill(i));
+  c.read();                                   // frames 1..3: read 3, dropped 2
+  p.produce(() => {}); p.produce(() => {});   // 2 more, unread: FRAMES 5
+  p.dispose();
+  const q = frameChannel(a, U2L, u2o("producer", "auto")); pump();
+  assert.equal(c.dropped, 4, "2 + the 2 unread frames of the old producer");
+  assert.equal(u2val(c), null, "read() is null until the new producer's first frame");
+  assert.equal(c.hasNew, false);
+  assert.equal(c.lastFrame, -1); assert.equal(c.received, 0);
+  q.produce((s) => s.fill(7)); assert.equal(c.hasNew, true);
+  q.produce((s) => s.fill(8));
+  assert.equal(u2val(c), 8); assert.equal(c.lastFrame, 2, "the new memory's frame number");
+  assert.equal(c.dropped, 5, "frame 1 of the new producer was never seen: 4 + 1");
+});
+test("U2-f4. V1 / R9: an answer to an older mark, arriving after a newer hello, adds nothing (total stays count)", () => {
+  const { a, b, pump } = u2bus();
+  const p = frameChannel(a, U2L, u2o("producer", "transfer", 3)); p.produce(() => {}); p.produce(() => {}); pump();   // 2 lost
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer", 3));
+  a.step();                                   // hello 1 -> mark 1 posted
+  p.produce(() => {});
+  b.post("lw:fc:hello", null);                // hello 2 follows; the answer to mark 1 is in between
+  pump();
+  assert.equal(p.free + (c.read() ? 1 : 0), 3, "free + held");
+});
+test("U2-f5. T2 / R9: the same answer twice adds nothing", () => {
+  const { a, b, pump } = u2bus();
+  const p = frameChannel(a, U2L, u2o("producer", "transfer", 2)); p.produce(() => {}); pump();
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer", 2));
+  a.step(); b.step();                         // hello in, mark out, mark in: the answer is queued for the producer
+  const ans = a.q[0].d; pump();
+  const f = p.free;
+  p.produce(() => {}); p.produce(() => {});
+  assert.equal(p.free, 0);
+  b.post("lw:fc:hello", ans); a.step();       // the answer again
+  assert.equal(p.free, 0, "a repeated answer allocated buffers (before: " + f + ")");
+  void c;
+});
+test("U2-f6. T3 / R8: buffers that come back between hello and answer are counted (guard)", () => {
+  const { a, b, pump } = u2bus();
+  const p = frameChannel(a, U2L, u2o("producer", "transfer", 3)), c = frameChannel(b, U2L, u2o("consumer", "transfer", 3)); pump();
+  p.produce(() => {}); p.produce(() => {}); p.produce(() => {});
+  b.post("lw:fc:hello", null); pump();
+  assert.equal(p.free + u2raws(a) + u2raws(b) + (c.read() ? 1 : 0), 3, "free + in flight + held");
+});
+test("U2-f7. V2 / R10 / A-9: a ring producer replaced while its consumer is kept: free never above count", () => {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer", 3)); let p = frameChannel(a, U2L, u2o("producer", "transfer", 3)); pump();
+  while (p.produce(() => {}));
+  p.dispose(); p = frameChannel(a, U2L, u2o("producer", "transfer", 3));
+  while (p.produce(() => {}));
+  pump();
+  assert.ok(p.free <= 3, "free " + p.free + " > count 3");
+  void c;
+});
+test("U2-f8. V3 / R7: a consumer of another size, registered first, does not answer for ours (guard)", () => {
+  const { a, b, pump } = u2bus();
+  const c2 = frameChannel(b, U2L2, u2o("consumer", "transfer", 2)), c1 = frameChannel(b, U2L, u2o("consumer", "transfer", 2)), p = frameChannel(a, U2L, u2o("producer", "transfer", 2));
+  pump(); p.produce(() => {}); pump(); b.post("lw:fc:hello", null); pump();
+  assert.equal(p.free + (c1.read() ? 1 : 0), 2, "free + held");
+  void c2;
+});
+test("U2-f9. R9: an answer that carries another byteLength is not ours (the producer's size check)", () => {
+  const { a, b, pump } = u2bus();
+  const p = frameChannel(a, U2L, u2o("producer", "transfer", 3)); p.produce(() => {}); p.produce(() => {}); pump();   // 2 lost
+  b.post("lw:fc:hello", null); a.step();      // mark out
+  const mark = a.other.q.find((m) => m.t === "lw:fc:sab").d.mark;
+  a.q.length = 0; b.q.length = 0;
+  b.post("lw:fc:hello", { mark, held: 0, byteLength: 999 }); a.step();
+  assert.equal(p.free, 1, "an answer of another size allocated buffers");
+});
+test("U2-f10. T7 / R3: a transfer consumer never takes shared memory (guard)", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer")), p = frameChannel(a, U2L, u2o("producer", "auto"));
+  p.produce(() => {}); pump();
+  assert.equal(c.mode, "transfer"); assert.equal(u2val(c), null);
+});
+test("U2-f11. T5 / R1: a throwing bye post stays inside dispose(); ENDED is set", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus();
+  let lane = null; b.on("lw:fc:sab", (m) => { if (m && m.sab && !lane) lane = m.sab; });
+  const p = frameChannel(a, U2L, u2o("producer", "auto")); pump();
+  a.boom = () => true;
+  assert.doesNotThrow(() => p.dispose());
+  assert.equal(new Int32Array(lane, 0, 4)[3] & 1, 1, "ENDED");
+});
+test("U2-f12. T8 / R1: disposed consumers leave the handle's registry", () => {
+  const h = defineWorker(() => {});
+  for (let i = 0; i < 10; i++) frameChannel(h, U2L, u2o("consumer", "auto")).dispose();
+  assert.equal(h.__lwFc.size, 0);
+});
+test("U2-f13. T9 / R1: terminate() sets ENDED also when retireLanes() throws", { skip: !SAB_OK }, () => {
+  const h = defineWorker(() => {}); const c = frameChannel(h, U2L, u2o("consumer", "auto"));
+  const sab = new SharedArrayBuffer(16 + 32);
+  h._onMessage({ data: { t: "lw:fc:sab", d: { sab, count: 2, byteLength: 16 } } });
+  assert.equal(c.mode, "shared", "control: attached");
+  h.__lwMb = { producer: [() => { throw new Error("x"); }], consumer: [] };
+  try { h.terminate(); } catch { /* terminate() may throw it */ }
+  h.__lwMb = undefined;
+  assert.equal(new Int32Array(sab)[3] & 1, 1, "ENDED");
+  c.dispose();
+});
+test("U2-f14. R14: a read() that meets a publish between its loads loses no frame (it may give one twice) (guard)", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto")); pump();
+  p.produce((s) => s.fill(1));
+  const load = Atomics.load;
+  try {
+    for (let at = 1; at <= 3; at++) {
+      let n = 0; const v = 10 * at;
+      Atomics.load = (...x) => { const r = load(...x); if (++n === at) { Atomics.load = load; p.produce((s) => s.fill(v)); } return r; };
+      const g = u2val(c); Atomics.load = load;
+      assert.ok(g === v || (c.hasNew && u2val(c) === v), "publish after load " + at + ": frame " + v + " lost (read gave " + g + ")");
+      u2val(c);
+    }
+  } finally { Atomics.load = load; }
+});
+test("U2-f15. R8: a ring produce() with a mark open does not wait for the answer (guard)", () => {
+  const { a, b, pump } = u2bus();
+  const p = frameChannel(a, U2L, u2o("producer", "transfer", 3)); p.produce(() => {}); pump();
+  b.post("lw:fc:hello", null); a.step();      // hello in: free 2 < 3, a mark is open, no answer yet
+  assert.equal(p.produce(() => {}), true, "produce() with a mark open");
+});
+test("U2-f16. R3: a mark is not a bye: a consumer whose producer has ended does not answer a mark with a hello (no loop) (guard)", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto")); pump();
+  const r = frameChannel(a, U2L2, u2o("producer", "transfer")); r.produce(() => {}); pump();
+  p.dispose(); const n = pump(5000);
+  assert.ok(n < 50, "messages: " + n);
+  void c;
+});
+// Q1: the 1.4.0 peers also on a page without isolation (auto = ring, so a mark meets a 1.4.0 consumer), and in mixed orders.
+test("U2-f17. Q1: 1.4.0 peers, plain page and isolated, both modes, five schedules each: same as 1.4.0 / 1.4.0 (guard)", { skip: !SAB_OK }, () => {
+  const run = (P, C, coi, mode, ops) => {
+    globalThis.crossOriginIsolated = coi;
+    try {
+      const { a, b, pump } = u2bus(), out = []; let p = null, c = null, n = 0;
+      for (const x of ops) {
+        if (x === "P") { if (p) p.dispose(); p = P.frameChannel(a, U2L, u2o("producer", mode, 2)); }
+        else if (x === "C") { if (c) c.dispose(); c = C.frameChannel(b, U2L, u2o("consumer", mode, 2)); }
+        else if (x === "+") out.push(p.produce((s) => s.fill(++n)) ? 1 : 0);
+        else if (x === "r") out.push("r" + u2val(c));
+        else if (x === ".") { if (pump(5000) >= 5000) out.push("STORM"); }
+      }
+      out.push("free" + p.free, c.mode);
+      return out.join(",");
+    } finally { delete globalThis.crossOriginIsolated; }
+  };
+  const NEW = { frameChannel };
+  for (const coi of [false, true]) for (const mode of ["auto", "transfer"]) for (const ops of ["PC.+.r+.r+.r++.r", "CP.+.r+.r+.r++.r", "P++.C.+.r+.r", "CP.+.C.+.r+.r", "CP.+.rP.+.r+.r"]) {
+    const ref = run(U2_OLD, U2_OLD, coi, mode, ops);
+    assert.equal(run(NEW, U2_OLD, coi, mode, ops), ref, "new producer, 1.4.0 consumer: coi " + coi + " " + mode + " " + ops);
+    assert.equal(run(U2_OLD, NEW, coi, mode, ops), ref, "1.4.0 producer, new consumer: coi " + coi + " " + mode + " " + ops);
+  }
+});

@@ -495,6 +495,27 @@ export function allowNew(t, golden, allowed = ALLOWED_NEW) {
 }
 
 /**
+ * U2 (A-2): a mode "transfer" frameChannel consumer now posts one `lw:fc:hello` (the 1.4.0 golden has none
+ * before its mode "transfer" `fc` call). Remove exactly that message from a LIVE trace: the one directly
+ * before the `fc` call whose data holds `"mode":"transfer"` (not `"transfer"`: every log entry has that key).
+ * Throws unless exactly one such pair is found, so on a build that does not send it (1.4.0, the frozen
+ * base) the removal fails closed. Used at the live call sites only; the golden is not recut.
+ */
+export function dropTransferHello(t) {
+  const m = t.handle.messages, at = [];
+  for (let i = 1; i < m.length; i++) {
+    const c = m[i].data;
+    if (c && c.t === "fc" && JSON.stringify(c.d).indexOf('"mode":"transfer"') >= 0) {
+      const h = m[i - 1];
+      if (h.dir === "m>w" && h.data && h.data.t === "lw:fc:hello") at.push(i - 1);
+    }
+  }
+  if (at.length !== 1) throw new Error("MP: dropTransferHello found " + at.length + " hello messages before an fc transfer call, expected exactly 1");
+  m.splice(at[0], 1);
+  return t;
+}
+
+/**
  * Splice one anchor in a source text; any count other than `count` (default 1)
  * fails "source drifted". Every occurrence is replaced.
  */
@@ -573,7 +594,7 @@ export async function mpTier() {
   // (c) the live build behaves like 1.4.0, twice
   const live = await import(LIVE_URL);
   for (let run = 1; run <= 2; run++) {
-    d = firstDiff(allowNew(await trace(live), golden.trace), golden.trace, "trace");
+    d = firstDiff(dropTransferHello(allowNew(await trace(live), golden.trace)), golden.trace, "trace");
     if (d) throw new Error("MP (c): trace(live) run " + run + " != golden at " + showDiff(d));
   }
   if (globalThis.Worker !== mockWorker) throw new Error("MP: the recording Worker was not uninstalled");
@@ -598,7 +619,7 @@ export async function mpTier() {
   const stats = { holds: 0, refs: [] };
   if (typeof globalThis.gc !== "function") throw new Error("MP (e): needs --expose-gc (fail closed)");
   for (let i = 0; i < RETENTION_CYCLES; i++) {
-    d = firstDiff(allowNew(await trace(live, tracker, stats), golden.trace), golden.trace, "trace");
+    d = firstDiff(dropTransferHello(allowNew(await trace(live, tracker, stats), golden.trace)), golden.trace, "trace");
     if (d) throw new Error("MP (e): retention cycle " + i + " != golden at " + showDiff(d));
   }
   await settleAll();
