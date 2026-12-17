@@ -25,9 +25,12 @@ export const ARMS = {
 // Node only: they block the main thread, which a page may not (PREREG P3). A page offers every arm of ARMS, so there it has none of them.
 if (typeof document === "undefined") for (const name of ["sab-sync", "sab-sync-batch"]) ARMS[name] = ARMS.sab;
 
-export async function loadArm(name) {
-  if (!Object.prototype.hasOwnProperty.call(ARMS, name)) throw new Error("unknown arm '" + name + "'");
-  const arm = (await ARMS[name]()).arms[name];
+// Scenarios 3 to 5 have two more. They are not in ARMS: scenario 1 runs whatever is in there.
+export const SCENE_ARMS = { ...ARMS, "comlink": () => import("./comlink.mjs"), "mb-auto": () => import("./mb-auto.mjs") };
+
+export async function loadArm(name, from = ARMS) {
+  if (!Object.prototype.hasOwnProperty.call(from, name)) throw new Error("unknown arm '" + name + "'");
+  const arm = (await from[name]()).arms[name];
   if (!arm || arm.name !== name) throw new Error("arms file does not export arm '" + name + "'");
   return arm;
 }
