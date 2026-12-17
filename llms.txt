@@ -357,6 +357,16 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 - DO use `mailbox` for what must not be lost, and check what push() returns: FULL means
   "not taken, push it again later".
 - DON'T keep a mailbox `view` after `onRecord` returns; copy what you need.
+- DON'T pick `mailbox` for raw speed alone. Pick it for its bound, for a producer that is
+  told (FULL / RETIRED); without need of either, batch. Measured 2026-12-17 on one Apple
+  M4 Pro (Node 26, Chromium 151, Firefox 153; not a law): batches (256 records per
+  postMessage, 16 of the full-size ones) were ahead of the shared lane in 48 of 60 cases,
+  level in 9, behind in 3; one postMessage per record was behind it in 52, level in 4,
+  ahead in 4. Batches also made less garbage than a lane with watch() (Node, small
+  records, flat out). The message fallback carried fewer records than one plain
+  postMessage per record in every flat-out case. After terminate() the lane lost up to
+  1,000 accepted records where ringbuf.js, sabcom and Comlink lost none. Tables:
+  bench/RESULTS.md.
 - DON'T mix direct `send`/`onRaw` with a live `frameChannel` on the same transport.
 
 ## Files
@@ -365,6 +375,7 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 - Worker.d.ts -- full strict TypeScript declarations.
 - demo/oscilloscope.html -- off-thread waveform synthesis; tab 1 dogfoods `frameChannel` (worker produces, main draws, latest-wins), tab 2 dogfoods `adoptCanvas` (worker draws to a transferred canvas, main idle).
 - bench/frame-soak.mjs -- fast-producer/slow-consumer soak proving bounded memory + latest-wins (not shipped in the npm tarball).
+- bench/RESULTS.md (and the full reports in bench/results/) -- the mailbox and call() measured beside postMessage, Comlink, ringbuf.js and sabcom, with the rows where lite-worker loses; bench/mailbox-ab/ and bench/compare/ are the harnesses (not shipped in the npm tarball).
 - bench/gc-gate.mjs -- release gates via @zakkster/lite-gc-profiler: 10k-frame retention soak (both directions, both modes), spawn/destroy orphan check, bundle guard. `npm run gate`.
 
 License: MIT (c) Zahary Shinikchiev

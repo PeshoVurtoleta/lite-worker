@@ -1,8 +1,8 @@
 # lite-worker roadmap
 
 Baseline: 1.4.0 (`7558bac`) is the last release. `main` holds unreleased work on
-top of it: CHANGELOG `[Unreleased]`, with the SPSC mailbox of track M (M3 done, M4 in
-progress) and the fixes of the prerelease audit.
+top of it: CHANGELOG `[Unreleased]`, with the SPSC mailbox of track M (M3 done, M4
+measured) and the fixes of the prerelease audit.
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -52,7 +52,7 @@ them is `decisions/0002-mailbox.md` (M-01 to M-12).
   returned in one ack per drain.
 - **E1** `llms.txt:198` fixed now (`[Unreleased]`); no docs-only release.
 
-## Track M -- lossless cross-thread mailbox (design settled 2026-10-18; M3 done, M4 in progress)
+## Track M -- lossless cross-thread mailbox (design settled 2026-10-18; M3 done, M4 measured)
 
 **Sequencing (maintainer, 2026-10-18):** the lite-signal 1.6.0 release has the highest
 priority. Track M does not start before it ships. It is wave 5 of the suite-wide order
@@ -61,7 +61,7 @@ priority. Track M does not start before it ships. It is wave 5 of the suite-wide
 **Note (maintainer, 2026-10-18, later):** lite-signal 1.6.0 is paused.
 Planning and doc-gap work on track M (M0-M2) may proceed; CODE (M3 and later,
 any `Worker.js` edit) still needs the maintainer's explicit approval.
-That approval was given in October 2026. M3 is done, M4 is in progress. `Worker.js`
+That approval was given in October 2026. M3 is done, M4 is measured. `Worker.js`
 is frozen for this release since 72136e0 (2026-12-16), except for one fix after that
 commit: LEDGER B27 (was F22; maintainer, 2026-12-16).
 
@@ -238,8 +238,8 @@ in a later minor.
    B0 parity vectors first, then SPSC lanes (Int32 / Float64), the
    slab, `mailbox()` roles in both directions, both wake-up paths, lifecycle
    retire, transfer fallback.
-5. **M4** (in progress): the A/B against `postMessage` on Node and in browsers, REPORTED
-   (no timing gate, Q-T1). The README, llms.txt,
+5. **M4** (measured 2026-12-17 on 24cddcc, `bench/RESULTS.md`; Safari and Chrome not run): the
+   A/B against `postMessage` on Node and in browsers, REPORTED (no timing gate, Q-T1). The README, llms.txt,
    `Worker.d.ts` and CHANGELOG text of the SPSC lane is written (2026-12-15) and
    credits Lamport; the credit to Vyukov comes with his queue, in M5.
 6. **M5:** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for

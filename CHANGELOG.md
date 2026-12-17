@@ -54,7 +54,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It fails closed, and tells the producer, when the consumer cannot allocate the
     memory for a fixed lane's fallback records. On a destroyed handle `mailbox()`
     throws, as `spawn()` does.
-  - The limits are listed in `README.md`. No speed claim is made yet.
+  - The limits are listed in `README.md`.
+  - **Measured** beside `postMessage`, Comlink 4.4.2, ringbuf.js 0.4.0 and sabcom
+    0.1.232 on Node 26, Chromium 151 and Firefox 153 (one Apple M4 Pro,
+    2026-12-17, reported, not gated): `README.md`, "Measured", and every table in
+    `bench/RESULTS.md`. Batches (256 records per `postMessage`, 16 of the
+    full-size ones) were ahead of the shared lane in 48 of 60 cases, one record
+    per `postMessage` in 4. What the lane has over batching is its bound and a
+    producer that is told; batches also made less garbage than a lane with
+    `watch()` (Node, small records, flat out).
 
 ### Changed
 

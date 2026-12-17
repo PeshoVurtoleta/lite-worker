@@ -34,7 +34,7 @@ npm i @zakkster/lite-worker
 - [API](#api)
 - [frameChannel -- bounded, latest-wins frame passing](#framechannel----bounded-latest-wins-frame-passing-v110)
 - [Shared mode -- the SharedArrayBuffer fast path](#shared-mode----the-sharedarraybuffer-fast-path-v130)
-- [mailbox -- lossless, bounded records](#mailbox----lossless-bounded-records-unreleased)
+- [mailbox -- lossless, bounded records](#mailbox----lossless-bounded-records-unreleased) ([measured](#measured) against `postMessage`, Comlink, ringbuf.js and sabcom)
 - [adoptCanvas -- OffscreenCanvas without the footguns](#adoptcanvas----offscreencanvas-without-the-footguns-v120)
 - [Constraints & gotchas](#constraints--gotchas)
 - [Roadmap](#roadmap)
@@ -390,6 +390,46 @@ Offsets and lengths are in elements of the lane's type. Each record owns one slo
 - **Slab lanes**: two ends that differ only in `capacity` are refused (`REJECTED`) only when the producer's `mode` is `"shared"`, as on a fixed lane; a `BigInt` or `Symbol` length throws a `TypeError` with the lane unchanged; `words: -0` is taken as 0 and reported as `-0`; a fixed lane reports `slotWords` 0, which is not valid as input.
 - `lw:mb:*` typed message types are reserved -- don't send those yourself. The raw plane stays free.
 
+### Measured
+
+What a lane has and batching does not: a bound, and a producer that is told when there is no room. **If you need neither, put your records into batches and `postMessage` those.** Batches (256 records per message, 16 of the full-size ones) were ahead of the lane in 48 of the 60 cases measured here, level in 9 and behind in 3. One record per message was behind it in 52, level in 4 and ahead in 4. (Records per second; in the two paced cases on Node, CPU per record. How long a record waits in a batch was not measured.)
+
+Small records (4 x Int32), main thread to worker, as fast as they go. Records per second, as a ratio to the lane over shared memory; each range is the lowest and the highest of three runs:
+
+| | Node 26 | Chromium 151 | Firefox 153 |
+|---|---|---|---|
+| **`mailbox`, shared memory** | 1 (about 30M/s) | 1 (about 55M/s) | 1 (about 37M/s) |
+| **`mailbox`, fallback over messages** | 0.018 to 0.019 | 0.0072 to 0.0074 | 0.0039 |
+| `postMessage`, one record each | 0.078 to 0.085 | 0.017 to 0.018 | 0.014 |
+| `postMessage`, 256 records each | 1.93 to 1.94 | 1.89 to 1.94 | 1.45 to 1.47 |
+| ringbuf.js 0.4.0, one record at a time | 0.73 to 0.75 | 0.47 to 0.48 | 0.60 to 0.61 |
+| ringbuf.js 0.4.0, 256 at a time | 2.03 to 2.06 | 2.90 to 2.94 | 2.20 to 2.23 |
+| sabcom 0.1.232, one record each | 0.092 to 0.093 | 0.057 to 0.059 | 0.0025 to 0.0026 |
+| sabcom 0.1.232, 256 records each | 1.53 to 1.54 | 1.45 to 1.48 | 0.47 to 0.48 |
+| sabcom, `writeSync()` on the main thread, one record each | 0.26 | a page cannot | a page cannot |
+| sabcom, `writeSync()` on the main thread, 256 records each | 1.90 to 1.92 | a page cannot | a page cannot |
+| Comlink 4.4.2 | not its job: it makes calls | | |
+
+- A lane has no batch push, so the rows of 256 have no counterpart on it. From worker to main sabcom's batches read 1.78 to 1.80 on Node, 2.27 to 2.31 in Chromium and 0.49 to 0.50 in Firefox.
+- Nothing bounds the two `postMessage` rows: what the consumer has no time for waits in memory, and their rate includes the time after the producer stopped, which favours them. With a slow consumer such a producer has stopped long before the end, while a lane's keeps trying again on `FULL`; its CPU includes that.
+- A record on a lane is valid only inside the callback. A consumer that keeps it pays for a copy that a `postMessage` consumer does not pay for.
+- ringbuf.js has no wake-up, so its consumer polls.
+- With full-size records, or a slow consumer, the bench stopped the batching producer at its cap (1 GiB or 1,048,576 records), so it sent nothing for up to the last 120 to 290 ms of 300. No lane paused for more than 50 ms.
+
+What else came out:
+
+- **Garbage.** On Node batches made less of it in every flat-out case. With records of 4 x Int32: 5 to 6 bytes of JS heap per record on both threads together, the lane 19 to 20, one `postMessage` per record 370 to 380. In the paced case the lane and batches were about level. `push()` and `drain()` allocate nothing themselves; `watch()` does each time it waits.
+- **The fallback is for compatibility, not for speed.** It carried fewer records than one plain `postMessage` per record in every flat-out case.
+- **Large records: it depends on what you read.** On Node, with records of 16 KiB, one `postMessage` per record carried 0.74 to 0.80 of the lane's records when the consumer read every word, and 1.53 to 1.92 when it read 1 word in 16 (the other 15 are written but not checked). The bench stopped its producer at 1 GiB, up to about 190 ms before the end.
+- **The consumer stalls for 6 seconds.** The lane (capacity 1,024) took 1,024 records and then returned `FULL`; ringbuf.js did the same. sabcom took 256 and rejected the next write after its 5 seconds. `postMessage` took all 1,000,000 records and told nobody; on Node the process grew by about 250 MB.
+- **The worker is terminated and replaced.** Here the lane loses the most: up to 1,000 accepted records (capacity 16,384, drained every 4 ms), and the next `push()` on the old lane says `RETIRED`. ringbuf.js, sabcom and Comlink lost none and told nobody. `postMessage` lost none in Chromium and about 800 in Firefox.
+- **The worker closes itself and tells nobody.** The lane and ringbuf.js lost a full lane, 16,384 records, and said only that there was no room. `postMessage` lost everything sent after that point, sabcom 255 with a timeout, Comlink none, but its call stays open.
+- **A page without COOP and COEP.** The lane in its default mode, `postMessage` and Comlink work. ringbuf.js, sabcom and `mode: "shared"` need `SharedArrayBuffer` and refuse.
+- **One call with a reply, one at a time.** Median in Chromium: `call()` 80 us, Comlink 110, a bare `postMessage` 75, sabcom 65. In Firefox: 100, 160 to 180, 100 and 120. Only Comlink's difference is clear by the rules of the bench.
+- **Size, minified and gzipped.** lite-worker 11.4 KB (9.1 KB with `mailbox` alone), sabcom 2.7 KB, Comlink 2.0 KB, ringbuf.js 1.5 KB.
+
+One machine (Apple M4 Pro, 2026-12-17, quiet), three full runs per host for the speeds and three of each kind for the rest; the browsers are Playwright's builds, headless. Safari and Chrome: not run. The ratios will move on your machine, so run it there. The tables of all cases: [bench/RESULTS.md](bench/RESULTS.md); the rules, fixed before the first published run: [`bench/mailbox-ab/PREREG.md`](bench/mailbox-ab/PREREG.md) and [`bench/compare/PREREG.md`](bench/compare/PREREG.md).
+
 <details>
 <summary><b>Zero-GC design notes</b></summary>
 
@@ -404,11 +444,9 @@ Offsets and lengths are in elements of the lane's type. Each record owns one slo
 - If garbage matters more than wake-up time, call `drain()` from your own loop.
 - The two positions, one written by each thread, sit 128 bytes apart, and `push()` reads the consumer's position only when its own copy of it shows no free slot.
 
-No speed numbers yet: they are measured before the release.
-
 </details>
 
-**Where it has run.** `npm test` and the torture suite on Node. In browsers: the order in which a waiting consumer wakes, with prototype builds, in Safari 27.2, Chrome 158 and Playwright's Firefox 153 build (stock Firefox not run); the hand-over when a consumer ends, in Chromium 156 only. `watch()` needs `Atomics.waitAsync`: Chrome 90, Safari 16.4, Firefox 145 or later (caniuse, read 2026-12-12).
+**Where it has run.** `npm test` and the torture suite on Node. In browsers: the order in which a waiting consumer wakes, with prototype builds, in Safari 27.2, Chrome 158 and Playwright's Firefox 153 build (stock Firefox not run); the hand-over when a consumer ends, in Chromium 156 only; the record streams of [Measured](#measured), both directions, in Playwright's Chromium 151 and Firefox 153 builds. `watch()` needs `Atomics.waitAsync`: Chrome 90, Safari 16.4, Firefox 145 or later (caniuse, read 2026-12-12).
 
 ## adoptCanvas -- OffscreenCanvas without the footguns (v1.2.0)
 
