@@ -157,6 +157,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   short stays on the transferable ring (it throws a `RangeError`, as before). The
   consumer's `dispose()` releases its buffers even if an `off()` throws.
 
+### Known defects
+
+- **`frameChannel` ring: two consumers of one channel alive at once can stop it.**
+  `dispose()` the old consumer before you build the next. Otherwise both send each buffer
+  back: from its second frame on the new one throws an uncaught error in its message
+  handler and stays on its first frame, while `produce()` still returns `true`. After the
+  old one's `dispose()` `produce()` soon returns `false` and the channel stays stopped; with
+  `count: 2` also when no frame arrived while both lived, and then with no error.
+  `dispose()` both, then build another to recover. 1.4.0 has the defect too, and there a new
+  consumer does not cure it; a new producer and a new consumer do. A consumer whose `mode`
+  reads `"shared"` is not affected. The fix is planned for the next release.
+
 ### Tests
 
 - **B0x: MP parity trace widened.** The MP tier (behavioural parity vs the

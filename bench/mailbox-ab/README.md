@@ -2,7 +2,7 @@
 
 For records that must all arrive, in order, on another thread: records/s, CPU and garbage on a `mailbox` lane and on
 `postMessage`. REPORTED tier: it gates nothing. The rules (arms, cells, statistic, what counts as no result) were fixed before
-the first timed run; this file says how to run it and how to read it. No result numbers here.
+the first timed run and stand in [PREREG.md](PREREG.md), every later change with its date and reason; this file says how to run it and how to read it. No result numbers here.
 
 ## Run it (Node)
 

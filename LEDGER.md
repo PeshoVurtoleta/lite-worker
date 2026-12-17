@@ -37,6 +37,8 @@ d698aea (replies, send(), thrown values) and 67d4065 (mailbox), folded in by lan
 A22, A23, B23 to B26, C21, D23, E14 to E17, F21, F22, the closing of F14 and V41 in F19 come from lane U's 72136e0 (frameChannel: replaced ends, lost
 buffers, `dropped`), folded in by wave 7 lane D.
 A24, B27, C22 and D24, the F22 closing and the 2026-12-16 update of E15 come from wave 7 lane F's 24cddcc (the fix of F22, Worker.js 6e2f80b2).
+D25 to D31 come from the harness of wave 7 (lanes X, Y and V: da7217f, 8342cf0, 3581c41, 83cbd48), folded in by lane T1.
+F23 comes from the main session's probe of 2026-12-16 and lane T1's runs of 2026-12-17.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -89,11 +91,11 @@ plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 3. **Publish, then look; arm, then look again.** Every lost-wake and lost-record protocol here
    read a word on the wrong side of a store. *(A3, A4, B4)*
 4. **A gate is tested by its mutants.** A control must fail for its own reason, and a control that
-   passes is reported as decorative. *(C1, C2, C3, A6, C13, C16)*
+   passes is reported as decorative. *(C1, C2, C3, A6, C13, C16, D26, D28)*
 5. **Say what the gate cannot see.** Retention is not allocation, SAME covers only code that ran,
-   a check that reads 0 proves nothing about the word. *(D1, D3, C2, C3, D17)*
+   a check that reads 0 proves nothing about the word. *(D1, D3, C2, C3, D17, D27, D30)*
 6. **Bytes are not time, and a ratio without an A/A copy and a slow control is not a result.**
-   *(A5, A10, D2, D4)*
+   *(A5, A10, D2, D4, D25, D26)*
 7. **Check the proposed fix as hard as the finding.** Several confirmed findings came with a fix
    that was wrong. *(A3, A7, A8, A9, D6, D22, D24)*
 8. **Finish your own teardown before you call foreign code, and clear the field first.**
@@ -1537,6 +1539,72 @@ hello and eviction with the old catch 1; all three rules 0 (`w7/F/PLANNER-BRIEF.
 **Source.** `w7/F/PLANNER-BRIEF.md`; `w7/F/probe/fuzz.mjs`.
 **Reopen only if:** never accept a fix because the gates written from the failing case read 0.
 
+### D25. What the consumer reads decides who wins a large-record bench
+
+**Trap.** One cell, "full-size records flat out", can be won by either side: a lane is a pipeline, and the slower thread sets the rate. How much of a record the consumer reads
+moves the limit from one thread to the other, and the same probe turned the rows around.
+**Evidence.** 2026-12-16, host PRELIMINARY, probes of 3 to 5 rounds (never results), Node, cell S64-16K-full, pm-clone against the mailbox (mb-shared), the two directions mw / wm as review 2 gives them. Payload not written (as built): 0.69 / 0.71.
+Written in full, 1 word of 16 read: 1.87 / 1.53. Written and read in full: 0.81 / 0.74. Firefox 153, S64-16K-full, pm-batch: 1.89 / 2.21 with 1 of 16 read, 0.84 / 0.91 with all read. Worker.js ca947a41 (review 1 names it; review 2 names no sha).
+**Verdict.** Publish the consumer's work beside the number, or both ends of it: the four full cells read every word, four "-light" cells read 1 of 16, a "-light" row stands under its full row, and no text quotes one without the other
+(w7/X/PREREG.md C16, ruled by the maintainer: "Publish both"). Never change the setting after a look at the ratios without saying so.
+**Source.** `w7/X/evidence/review-2.md` (table), `w7/X/evidence/rv2/` (probe logs, not re-read here); `w7/X/PREREG.md` C9, C16; `w7/X/evidence/review-1.md` point 2.
+**Reopen only if:** the same order holds at both ends in every host.
+
+### D26. A slow control that burns on the wrong thread is blind
+
+**Trap.** A burn in the consumer alone did not slow a lane whose rate is set by the producer's copy.
+**Evidence.** 2026-12-16, Firefox 153, S64-4K-full (4 KiB records), review 1's probes of 3 to 5 rounds, host PRELIMINARY: a burn of 390 in the consumer left the lane at 0.89 to 0.95 of its rate, the same burn in the producer at 0.57 to 0.58. In the calibration of C2 a burn
+of 20 iterations in F1 made mb-shared about 1.2 times FASTER (5 runs per arm, 300 ms, host PRELIMINARY): the consumer then runs dry less often.
+**Verdict.** The control burns on both threads, with its own table per host (Node, Chromium, Firefox), by calibration. The first tables are void (C12); calibrated again (C15, C17): slow / mb-shared 0.50 to 0.74 in the cells read. A burn small enough makes the lane faster, so every control is read in its own host's table (law 4: a control that
+does not slow is reported as decorative).
+**Source.** `w7/X/PREREG.md` C2, C12, C15, C17; `w7/X/evidence/review-1.md` point 5; `w7/X/evidence/b1/burn.txt`, `b3/burn.txt`, `b4/burn.txt` (not re-read here).
+**Reopen only if:** a control on one thread reads slower on every host.
+
+### D27. "Kept up" that an unbounded arm cannot fail
+
+**Trap.** "Delivered 95% of what was due" holds for every arm whose queue has no bound: all of it arrives some day.
+**Evidence.** By reading, no run: review 1 point 3 (`report.mjs:128`) and C10. The rule had no time in it. The check of the new rule is in `bench/mailbox-ab/check.mjs` ("report: FR, an arm under 95% of the records due has no CPU ratio"): 94.9% reads "did not keep up", and
+a share whose stamp bounds lie on both sides of 95% reads "may or may not have kept up" with no CPU ratio.
+**Verdict.** The share is taken at a point in time (go + T + 50 ms, that is the end of sending + 50 ms) from the consumer's stamps, with the stamps' grain as two bounds.
+**Source.** `w7/X/PREREG.md` C10, C15 (as built); `bench/mailbox-ab/check.mjs`.
+**Reopen only if:** never without a deadline in the rule.
+
+### D28. A rate that ends at the last stamp hides a lane that stopped
+
+**Trap.** records/s was taken from the first to the last stamp. A lane that took 20,000 records and then nothing read as valid with a high rate.
+**Evidence.** 2026-12-16, Worker.js ca947a41, Node v26.8.2: the control "stick" (takes nothing after the 20,000th record) read valid in 4 of 4 runs on the old harness, "stuck" in 4 of 4 on the new one (T 60 and 300 ms, both directions). Healthy lanes, probes on the unchanged harness: 1,016 runs
+(760 Node, 256 browser, as C19 states them), 0 invalid; the longest tail 1.3 ms in Node, 0.8 in Chromium, 4.3 in Firefox 153, the longest pause anywhere in a run 3.9, 6.3 and 20.1 ms. (The 256 browser runs are not re-counted: the logs show a plan of 156 runs per browser.)
+**Verdict.** A bounded arm whose last stamp lies more than 50 ms before the end (more than T / 2 where T is under 100 ms) is no result. A stall that recovers inside the warm-up is shown (pauseMs, worst round), not judged: a pause of the host looks the same (C21).
+**Source.** `w7/X/PREREG.md` C19 to C21; `w7/Y/evidence/tail/`, `w7/Y/evidence/u1/old-new-stick.txt`.
+**Reopen only if:** a rule tells a pause of the lane from a pause of the host.
+
+### D29. A timeout chosen by the harness became the competitor's cost
+
+**Trap.** sabcom's reader waits with a timeout the harness picks. 20 ms would have lost a message split across a pause (healthy runs pause up to 20.1 ms); 250 ms from the start kept the worker blocked before go and after the last record, while the harness polled inside the CPU
+window and charged it to sabcom. Both values looked harmless when they were written down (P2's "it only delays the end of a run" was false).
+**Evidence.** 2026-12-16, probes on a busy host (P3), no published run: sab-batch's CPU per record in FR read about twice what it costs with the 250 ms wait. No source shows the effect of a pause before go on the mailbox arm, so none is claimed.
+**Verdict.** 20 ms until the first message has arrived, 250 ms after it, and finish() closes so the reader wakes. A check holds every arm's start (ready to go) and end (last record to finish) under 120 ms (46 runs: longest start 32 ms, longest end 29 ms; no host in that line). A reviewer is asked by name: which setting handicaps a competitor?
+**Source.** `w7/compare/PREREG.md` P1 to P3; `w7/V/evidence/b2/check.txt` line 11; `w7/Y/evidence/u2/b1c/mutants-gap.txt`.
+**Reopen only if:** never.
+
+### D30. The harness's own garbage in a column of library costs
+
+**Trap.** Scenario 3 showed the growth of memory during a stall. mb-shared and ringbuf.js read about 1.7 MB of V8 heap, Comlink under 0.1 MB, and the table invited the comparison.
+**Evidence.** 2026-12-17, Worker.js 6e2f80b2, Node v26.8.2, one smoke run per arm (not a published run), growth of V8 heap, MB = 1,048,576 bytes: mb-shared 1.69 (1,771,864 B), rb 1.70, mb-shared with one record dropped (control "drop-500"; it refuses when full, like the other two) 1.71, one promise left open (comlink) 0.07 (75,320 B).
+The arms that refuse when full read the same, and so does an arm that refuses EVERY record after the first: 1.66 to 1.67 MB, beside 1.69 to 1.70 for mb-shared and rb and 0.09 for Comlink (2026-12-17, 3 runs of each, host QUIET, `w7/T/p9/out.txt`). So the number was the producer's retry loop. The log says "under 0.1 MB" only for Comlink; the other cells are not under it.
+**Verdict.** Before a resource column is shown, run the arm with the library's work taken out. A growth under 8 MB prints as "under 8 MB" (the raw numbers stay in the log and in --json), and the text says the producer's own loop is in every number.
+**Source.** `w7/compare/PREREG.md` P9; `w7/V/evidence/b3/rows.txt` lines 1 to 8; `w7/T/p9/run.sh`; `w7/V/BRIEF-B3fix.md` item 4.
+**Reopen only if:** the loop's share is measured per run and taken off.
+
+### D31. A fault of the harness published as the library's error
+
+**Trap.** Scenario 4 counts a library's error as a result. The consumer's count runs inside the library's callback, so a bug in the count was reported under the library's name, in a valid row. The check for library errors injected its error from the same file and passed.
+**Evidence.** 2026-12-17, by reading the reviewer's own patch (`reviewer-own.patch`, taken as written) and the check that now holds it: a fault "harness" thrown inside the count at ids 500, 30000 or 50 must read "the harness failed in the worker", for scenario 4 (rb, comlink, mb-shared) and 5 (rb, comlink),
+in each browser the check's loop covers. The check passed in Chromium 151.0.7922.34 and Firefox 153.0 (`w7/V/evidence/final/check.txt` lines 152, 162). No log of the reviewer's own mutant or of the quoted error text ("countIt is not defined") is in the folder: neither is claimed here.
+**Verdict.** The harness's own callback catches and reports its own faults on another channel; such a run is invalid. An exception in an arm file on the main thread still cannot be told apart; the README says so.
+**Source.** `w7/V/evidence/b3fix/reviewer-own.patch`; `bench/compare/checks/stream.mjs` line 261; `bench/compare/README.md` line 97.
+**Reopen only if:** never.
+
 ---
 
 ## E. Known limits
@@ -1980,3 +2048,18 @@ one is disposed. From then on every produce() of the new one threw "Cannot perfo
 **State.** FIXED, B27 (wave 7 lane F, Worker.js 6e2f80b2; RULED by the maintainer, 2026-12-16: fixed before the release). The first evidence: `w7/D/probe/overlap.mjs`, `w7/D/probe/out1/overlap-*.txt`, `w7/D/probe/rv2/`.
 **Source.** See B27.
 **Reopen only if:** see B27.
+
+### F23. Two ring consumers alive at once on one transport can stop the channel
+
+**Found.** 2026-12-16, main session, beside F22: the other end's case. Both consumers get every frame, and at the next one both send the last buffer back. The second send meets a detached buffer and throws, uncaught,
+in the message handler, before it takes the new frame: that consumer stays on the detached one and throws at every later frame, and once the old one is disposed nobody sends a buffer back and `produce()` soon returns `false`.
+With `count` 2 it also stops when no frame arrived while both lived (`w7/T/q1/b.txt`), with no error: the old one's `dispose()` loses the buffer it held, and the next one has already said hello (B24). The mechanism is by reading.
+**Evidence.** 2026-12-17, Node v26.8.2, Chromium 151.0.7922.34 and Firefox 153.0, one run each, the same counts in all three, correctness only (`w7/T/probe/oc.js`, `out/oc-node.txt`, `out/oc-browser.txt`). 24 cells: `count` 2 and 3; 0, 1 or 3 frames before; 0, 1, 3 or 8 frames while both
+live; then the old one is disposed and 20 frames follow. Stopped: 14 of 24 on 6e2f80b2, ca947a41 and 1.4.0, 2 of the 14 with no error. The old one never disposed: the new one stays on a detached frame in 24 of 24 on all three builds, while `produce()` refuses nothing and the old one reads on (`w7/T/q1/a.txt`, Node). The old one disposed BEFORE the next is built: 0 of 24 on
+6e2f80b2 and ca947a41 (8 on 1.4.0: the lost buffers of B24). Every consumer disposed and another built: works in 14 of the 14 on 6e2f80b2 and ca947a41, in 0 of 14 on 1.4.0; with a new producer as well 24 of 24 on 1.4.0. On a bare `{ send, onRaw }` 6e2f80b2
+reads like 1.4.0 (`out/oc-more.txt`, Node only). Consumers that run shared: 0 of 24 stopped in each row, with mode "shared" in all three hosts, with "auto" in Node.
+Over a real handle and worker, 6e2f80b2, both browsers, both directions, 16 cells each: the same; consumers in the worker: each error also reaches `onError` and rejects the pending `call()` (`out/oc-handle.txt`). Main's first run of 2026-12-16 (`w7/main/overlap-consumer*.txt`), run again: the same.
+The advice in the docs, tried on random schedules, Node only, 6e2f80b2: both disposed, then another built, 0 bad of 3,000; the old one disposed before each build, 0 bad of 2,000 (`w7/T/q1/a.txt`).
+**State.** OPEN, fix in the next release (Q-C1, RULED by the maintainer, 2026-12-16: "Warn now, fix next"). The warning stands in README, llms.txt, Worker.d.ts and the CHANGELOG.
+**Source.** `w7/T/probe/`; `w7/main/overlap-consumer.mjs`, `overlap-consumer-cure.mjs`.
+**Reopen only if:** fixed with the overlap row of oc.js at 0 of 24 and its other rows unchanged, and tried on random schedules it was not written from (D24).

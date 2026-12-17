@@ -1,5 +1,5 @@
 // The cells, the fixed settings, the burn table and the order of the arms. No imports, loads in a browser as it is.
-// What they mean and why: .handoff/lanes-w7/X/PREREG.md (the binding text), README.md here for users.
+// What they mean and why: PREREG.md here (the binding text), README.md for users.
 
 export const T_MS = 300;                  // how long the producer sends
 export const SMOKE_MS = 60;

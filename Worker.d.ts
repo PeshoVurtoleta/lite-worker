@@ -365,6 +365,14 @@ export type FrameChannel = ProducerFrameChannel | ConsumerFrameChannel;
  * ring producer built for a consumer you keep also takes in the old one's buffers:
  * `count` + 1 at rest, up to `count` more per replacement while it runs fast.
  *
+ * On the ring, dispose() the old consumer BEFORE you build the next. With both alive the new
+ * one throws an uncaught error in its message handler from its second frame on and stays on
+ * its first frame, detached, while `produce()` still returns `true`. After the old one's
+ * dispose() `produce()` soon returns `false` and the channel stays stopped; with `count` 2
+ * also when no frame arrived while both lived, and then with no error. To recover, dispose()
+ * both, then build another (needs `post` and `on`). A consumer whose `mode` reads "shared" is
+ * not affected. A known defect, to be fixed in the next release.
+ *
  * Two channels on one transport need different byte lengths: messages carry no channel
  * name, so two of one size take each other's frames. See "Replacing an end" in README.md
  * for the cases in which a kept consumer has to be built again.

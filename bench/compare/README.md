@@ -1,7 +1,7 @@
 # compare: lite-worker beside postMessage, Comlink, ringbuf.js and sabcom
 
 Six scenarios, each library used as its own documentation shows it. REPORTED tier: it gates nothing. The rules (arms, settings, statistic, controls,
-what counts as no result) were fixed before the first published run; this file says how to run it and how to read it. No result numbers here.
+what counts as no result) were fixed before the first published run and stand in [PREREG.md](PREREG.md), every later change with its date and reason; this file says how to run it and how to read it. No result numbers here.
 A row where lite-worker loses or ties is printed in the same table, in the same words, as one where it wins.
 
 ## Who, and what their own README says they are for
@@ -46,7 +46,7 @@ P="--playwright <abs path to playwright-core/index.mjs>"
 node bench/compare/run.mjs $E --out <dir>                                       # scenario 1, Node
 node bench/compare/browsers.mjs $P --browser chromium $E --s 1 --out <dir>      # scenario 1, a browser
 node bench/compare/browsers.mjs $P --browser chromium $E --s 2 --out <dir>      # scenario 2, browsers only
-node bench/compare/stall.mjs $E --reps 3 --out <dir>                            # scenario 3, Node
+node bench/compare/stall.mjs $E --out <dir>                                     # scenario 3, Node
 node bench/compare/browsers.mjs $P --browser chromium $E --s 3 --out <dir>      # scenario 3, a browser
 node bench/compare/browsers.mjs $P --browser chromium $E --s 4 --out <dir>      # scenario 4, browsers only
 node bench/compare/browsers.mjs $P --browser chromium $E --s 5 --out <dir>      # scenario 5, the page with the two headers: its control

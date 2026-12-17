@@ -152,6 +152,15 @@ of queueing, so a slow consumer cannot make memory grow.
     makes the producer replace exactly the lost buffers. Until then produce() returns false once none is free. On a bare
     `{ send, onRaw }` build the consumer before the producer's first frame; each replaced
     consumer costs at least one buffer there, until no frame arrives.
+  * NEVER two consumers of one channel at once on the ring (known defect, fix planned for the
+    next release): dispose() the old one BEFORE building the next. While both live, both send
+    each buffer back: from its second frame on the new one throws an uncaught error in its
+    message handler (in a worker that also rejects pending call()s) and stays on its first
+    frame, detached; produce() still returns true and the old one reads on. After the old
+    one's dispose() produce() soon returns false and the channel stays stopped. With count 2
+    also when no frame arrived while both lived, and then with no error. Cure: dispose() both,
+    then build another (needs `post` and `on`; on a bare transport a new producer too). A
+    consumer whose `mode` reads "shared" is not affected.
   * producer: dispose() the old one, before or after building the next, or terminate() +
     spawn(). A kept consumer then reads the new one. Shared mode: read() gives the old last
     frame until the new producer is attached, then null until its first frame; `received`
