@@ -1,4 +1,350 @@
-<!-- The output of bench/mailbox-ab/report.mjs on the logs of 2026-12-17, word for word: the mailbox against postMessage. Summary and provenance: ../RESULTS.md -->
+<!-- The output of bench/mailbox-ab/report.mjs on the logs of 2026-12-17 (UTC), word for word: the mailbox against postMessage. Safari and Google Chrome were run by hand (headed), the other hosts by Playwright. Summary and provenance: ../RESULTS.md -->
+
+## Google Chrome 159.0.8154.107, Apple M4 Pro, Darwin 27.2.0
+
+Engine 6e2f80b2, harness 1d711a7b, runs: 3, rounds in each: 5, 300 ms of sending, burn table chromium. Each range is the lowest and highest run median.
+
+Read with the tables:
+
+- An unbounded arm's records/s mixes the time it is being sent to with the time after its producer stopped. That favours postMessage.
+- In SC an unbounded producer has stopped long before the end, while a mailbox producer keeps trying again on FULL; its CPU includes that.
+- A record on a mailbox lane is only valid inside the callback. A consumer that keeps it pays for a copy that a postMessage consumer does not pay for.
+- The winner on full-size records can depend on how much of a record the consumer reads: every word in a "-full" cell, 1 word of 16 (one per 64 bytes) in the "-full-light" cell after it. Quote the two together, never one alone.
+- In the "-light" cells 15 of 16 words of a record are written but not checked.
+- Writing the payload, and in the "-full" cells reading it, is a large part of the cost of a full-size record, for every arm.
+- pm-clone-window's producer polls for acknowledgements; its user would wake on them. In Firefox this understates the arm.
+- Long frames of bounded arms include the harness's retry loop.
+- records/s of a flat-out shared lane depends on how often its consumer runs dry: a slightly slower consumer can make the lane faster.
+- The longest pause of the producer is the largest of a run's rounds, not their median. For an unbounded arm it includes the time after its cap.
+- FR: a part of the CPU per record is the two 4 ms loops, which the idle row shows. Nothing is subtracted, so the ratios there are pulled towards 1.
+
+| Run | Log | Started | HEAD | load1 start, end | Host |
+|---|---|---|---|---|---|
+| 1 | run-2026-12-17T22-51-31-609Z-GoogleChrome.jsonl | 2026-12-17T22:51:31.609Z | c812a5f | 1.79, 2.40 | quiet |
+| 2 | run-2026-12-17T22-57-01-870Z-GoogleChrome.jsonl | 2026-12-17T22:57:01.870Z | c812a5f | 2.21, 1.61 | quiet |
+| 3 | run-2026-12-17T23-02-38-303Z-GoogleChrome.jsonl | 2026-12-17T23:02:38.303Z | c812a5f | 1.51, 1.83 | quiet |
+
+### F1, main -> worker
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.01, slow control 0.59 .. 0.59
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 53.0M .. 53.2M |  |  |
+| mb-transfer | 361K .. 364K | 0.0068 .. 0.0069 | mb-shared ahead |
+| pm-clone | 880K .. 906K | 0.017 .. 0.017 | mailbox ahead |
+| pm-transfer | 716K .. 721K | 0.013 .. 0.014 | mailbox ahead |
+| pm-batch | 102M .. 104M | 1.94 .. 1.96 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.4 ms .. 9.4 ms | 9.4 ms .. 9.4 ms | 10.4 ms .. 10.5 ms | 9.4 ms .. 9.5 ms | 27.9 ms .. 35.8 ms | 9.3 ms .. 9.4 ms |
+| longest pause of the producer, worst round | 0.1 ms .. 0.1 ms | 0.1 ms .. 0.2 ms | 6.2 ms .. 10.5 ms | 1.0 ms .. 4.7 ms | 32.4 ms .. 34.0 ms | 3.3 ms .. 30.4 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.2 ms .. 0.2 ms
+
+### F1, worker -> main
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.02, slow control 0.56 .. 0.58
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 54.8M .. 56.2M |  |  |
+| mb-transfer | 338K .. 339K | 0.0060 .. 0.0062 | mb-shared ahead |
+| pm-clone | 582K .. 625K | 0.010 .. 0.011 | mailbox ahead |
+| pm-transfer | 581K .. 591K | 0.010 .. 0.011 | mailbox ahead |
+| pm-batch | 94.2M .. 97.4M | 1.70 .. 1.78 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 9 .. 10 | 3 .. 3 | 0 .. 0 |
+| longest frame gap | 9.3 ms .. 9.4 ms | 9.3 ms .. 9.4 ms | 12.1 ms .. 13.7 ms | 106.7 ms .. 109.5 ms | 100.1 ms .. 100.1 ms | 11.6 ms .. 20.7 ms |
+| longest pause of the producer, worst round | 5.2 ms .. 5.3 ms | 0.3 ms .. 0.4 ms | 9.1 ms .. 14.4 ms | 3.5 ms .. 4.6 ms | 6.7 ms .. 7.0 ms | 3.6 ms .. 3.8 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 1.8 ms .. 2.5 ms
+
+### F2, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.01, slow control 0.57 .. 0.58
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 54.1M .. 54.5M |  |  |
+| mb-transfer | 359K .. 365K | 0.0066 .. 0.0068 | mb-shared ahead |
+| pm-clone | 889K .. 895K | 0.016 .. 0.017 | mailbox ahead |
+| pm-transfer | 710K .. 713K | 0.013 .. 0.013 | mailbox ahead |
+| pm-batch | 95.6M .. 96.6M | 1.75 .. 1.76 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.4 ms .. 9.4 ms | 9.3 ms .. 9.4 ms | 10.2 ms .. 11.9 ms | 9.4 ms .. 9.6 ms | 29.3 ms .. 33.8 ms | 9.3 ms .. 9.4 ms |
+| longest pause of the producer, worst round | 0.1 ms .. 0.6 ms | 0.1 ms .. 0.1 ms | 6.2 ms .. 10.9 ms | 0.3 ms .. 5.3 ms | 30.6 ms .. 32.2 ms | 3.5 ms .. 4.1 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.2 ms .. 0.3 ms
+
+### F2, worker -> main
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.00, slow control 0.56 .. 0.57
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 55.6M .. 56.5M |  |  |
+| mb-transfer | 335K .. 338K | 0.0060 .. 0.0062 | mb-shared ahead |
+| pm-clone | 600K .. 614K | 0.011 .. 0.011 | mailbox ahead |
+| pm-transfer | 592K .. 621K | 0.011 .. 0.011 | mailbox ahead |
+| pm-batch | 81.0M .. 81.6M | 1.42 .. 1.57 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 9 .. 10 | 3 .. 3 | 0 .. 0 |
+| longest frame gap | 9.4 ms .. 9.4 ms | 9.3 ms .. 9.4 ms | 11.5 ms .. 12.8 ms | 110.6 ms .. 111.2 ms | 89.7 ms .. 100.1 ms | 17.2 ms .. 41.5 ms |
+| longest pause of the producer, worst round | 15.5 ms .. 16.6 ms | 0.4 ms .. 0.4 ms | 13.4 ms .. 17.1 ms | 4.6 ms .. 4.7 ms | 6.2 ms .. 6.8 ms | 3.6 ms .. 3.8 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 1.6 ms .. 3.2 ms
+
+### S64-4K-full, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.57 .. 0.58
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 1.42M .. 1.42M |  |  |
+| mb-transfer | 224K .. 228K | 0.16 .. 0.16 | mb-shared ahead |
+| pm-clone | 434K .. 446K | 0.30 .. 0.31 | mailbox ahead |
+| pm-clone-window | 483K .. 496K | 0.34 .. 0.35 | mailbox ahead |
+| pm-transfer | 498K .. 519K | 0.35 .. 0.37 | mailbox ahead |
+| pm-batch | 1.85M .. 1.88M | 1.30 .. 1.32 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.4 ms .. 9.6 ms | 9.4 ms .. 9.5 ms | 9.4 ms .. 9.5 ms | 9.4 ms .. 9.7 ms | 10.0 ms .. 10.5 ms | 9.5 ms .. 9.7 ms | 9.3 ms .. 9.4 ms |
+| longest pause of the producer, worst round | 0.2 ms .. 0.3 ms | 0.2 ms .. 0.3 ms | 4.3 ms .. 4.5 ms | 9.2 ms .. 12.0 ms | 3.6 ms .. 3.8 ms | 0.2 ms .. 1.1 ms | 158.1 ms .. 159.7 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.3 ms .. 0.4 ms
+
+### S64-4K-full-light, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.69 .. 0.70
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 1.13M .. 1.15M |  |  |
+| mb-transfer | 225K .. 225K | 0.20 .. 0.20 | mb-shared ahead |
+| pm-clone | 507K .. 512K | 0.45 .. 0.46 | mailbox ahead |
+| pm-clone-window | 565K .. 581K | 0.50 .. 0.51 | mailbox ahead |
+| pm-transfer | 616K .. 664K | 0.55 .. 0.59 | mailbox ahead |
+| pm-batch | 1.58M .. 1.63M | 1.40 .. 1.45 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.9 ms .. 9.9 ms | 9.3 ms .. 10.0 ms | 9.4 ms .. 10.0 ms | 9.4 ms .. 9.9 ms | 9.3 ms .. 10.0 ms | 10.0 ms .. 10.4 ms | 9.5 ms .. 9.6 ms |
+| longest pause of the producer, worst round | 0.2 ms .. 0.2 ms | 0.2 ms .. 0.8 ms | 3.3 ms .. 4.8 ms | 5.3 ms .. 10.6 ms | 3.4 ms .. 3.8 ms | 0.5 ms .. 1.9 ms | 138.4 ms .. 170.4 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.3 ms .. 0.3 ms
+
+### S64-4K-full, worker -> main
+
+**records/s** (primary) -- A/A copy 0.98 .. 0.99, slow control 0.57 .. 0.59
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 1.42M .. 1.42M |  |  |
+| mb-transfer | 219K .. 225K | 0.15 .. 0.16 | mb-shared ahead |
+| pm-clone | 355K .. 366K | 0.25 .. 0.26 | mailbox ahead |
+| pm-clone-window | 348K .. 355K | 0.25 .. 0.25 | mailbox ahead |
+| pm-transfer | 431K .. 449K | 0.31 .. 0.32 | mailbox ahead |
+| pm-batch | 1.11M .. 1.62M | 0.78 .. 1.16 | no clear difference |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 6 .. 6 | 0 .. 0 | 1 .. 1 | 0 .. 1 |
+| longest frame gap | 9.3 ms .. 9.4 ms | 9.3 ms .. 9.4 ms | 11.0 ms .. 12.3 ms | 100.2 ms .. 100.5 ms | 11.3 ms .. 11.7 ms | 54.6 ms .. 58.3 ms | 10.8 ms .. 53.4 ms |
+| longest pause of the producer, worst round | 0.3 ms .. 5.0 ms | 5.0 ms .. 5.0 ms | 5.3 ms .. 12.1 ms | 1.4 ms .. 1.5 ms | 10.9 ms .. 13.3 ms | 3.9 ms .. 4.2 ms | 139.2 ms .. 148.7 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 1.1 ms .. 5.6 ms
+
+### S64-4K-full-light, worker -> main
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.00, slow control 0.71 .. 0.73
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 1.11M .. 1.12M |  |  |
+| mb-transfer | 217K .. 220K | 0.19 .. 0.20 | mb-shared ahead |
+| pm-clone | 408K .. 418K | 0.37 .. 0.38 | mailbox ahead |
+| pm-clone-window | 393K .. 413K | 0.35 .. 0.37 | mailbox ahead |
+| pm-transfer | 498K .. 509K | 0.45 .. 0.46 | mailbox ahead |
+| pm-batch | 1.48M .. 1.53M | 1.33 .. 1.37 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 5 .. 6 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.3 ms .. 9.4 ms | 9.3 ms .. 9.4 ms | 10.9 ms .. 11.9 ms | 100.1 ms .. 100.3 ms | 11.4 ms .. 12.3 ms | 17.5 ms .. 19.6 ms | 9.4 ms .. 22.6 ms |
+| longest pause of the producer, worst round | 0.4 ms .. 0.4 ms | 3.6 ms .. 5.0 ms | 6.2 ms .. 8.0 ms | 1.0 ms .. 1.5 ms | 11.8 ms .. 19.2 ms | 4.0 ms .. 4.9 ms | 122.6 ms .. 134.5 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 1.1 ms .. 3.8 ms
+
+### S64-16K-full, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.65 .. 0.67
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 336K .. 338K |  |  |
+| mb-transfer | 117K .. 120K | 0.35 .. 0.36 | mb-shared ahead |
+| pm-clone | 208K .. 229K | 0.62 .. 0.68 | mailbox ahead |
+| pm-clone-window | 238K .. 247K | 0.71 .. 0.73 | mailbox ahead |
+| pm-transfer | 312K .. 320K | 0.93 .. 0.95 | no clear difference |
+| pm-batch | 567K .. 581K | 1.68 .. 1.73 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 10.6 ms .. 11.8 ms | 10.9 ms .. 11.8 ms | 9.5 ms .. 9.7 ms | 10.1 ms .. 10.8 ms | 9.4 ms .. 9.4 ms | 10.5 ms .. 10.9 ms | 9.5 ms .. 9.8 ms |
+| longest pause of the producer, worst round | 0.4 ms .. 0.4 ms | 0.4 ms .. 0.4 ms | 5.2 ms .. 5.7 ms | 126.5 ms .. 132.5 ms | 2.3 ms .. 4.8 ms | 95.4 ms .. 107.0 ms | 185.5 ms .. 191.7 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.7 ms .. 0.8 ms
+
+### S64-16K-full-light, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.68 .. 0.70
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 278K .. 281K |  |  |
+| mb-transfer | 116K .. 118K | 0.41 .. 0.42 | mb-shared ahead |
+| pm-clone | 311K .. 318K | 1.12 .. 1.13 | postMessage ahead |
+| pm-clone-window | 268K .. 275K | 0.96 .. 0.99 | no clear difference |
+| pm-transfer | 324K .. 374K | 1.15 .. 1.35 | postMessage ahead |
+| pm-batch | 528K .. 567K | 1.88 .. 2.04 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 11.8 ms .. 11.9 ms | 11.7 ms .. 11.9 ms | 9.5 ms .. 10.2 ms | 9.9 ms .. 10.0 ms | 9.4 ms .. 9.4 ms | 10.5 ms .. 10.9 ms | 9.8 ms .. 10.1 ms |
+| longest pause of the producer, worst round | 0.4 ms .. 0.4 ms | 0.4 ms .. 0.5 ms | 4.3 ms .. 5.3 ms | 135.2 ms .. 138.3 ms | 2.0 ms .. 3.9 ms | 124.5 ms .. 126.8 ms | 200.9 ms .. 204.3 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.7 ms .. 0.8 ms
+
+### S64-16K-full, worker -> main
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.01, slow control 0.63 .. 0.66
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 341K .. 344K |  |  |
+| mb-transfer | 111K .. 116K | 0.33 .. 0.34 | mb-shared ahead |
+| pm-clone | 195K .. 197K | 0.57 .. 0.58 | mailbox ahead |
+| pm-clone-window | 202K .. 205K | 0.59 .. 0.61 | mailbox ahead |
+| pm-transfer | 274K .. 283K | 0.80 .. 0.82 | mailbox ahead |
+| pm-batch | 403K .. 545K | 1.16 .. 1.64 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 2 .. 3 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.4 ms .. 9.4 ms | 9.4 ms .. 9.4 ms | 10.0 ms .. 10.3 ms | 100.1 ms .. 100.1 ms | 12.4 ms .. 13.7 ms | 12.8 ms .. 13.5 ms | 12.4 ms .. 37.3 ms |
+| longest pause of the producer, worst round | 3.4 ms .. 5.3 ms | 0.6 ms .. 4.9 ms | 5.8 ms .. 8.5 ms | 119.0 ms .. 128.6 ms | 6.5 ms .. 13.7 ms | 70.0 ms .. 78.8 ms | 178.2 ms .. 183.7 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 3.0 ms .. 6.3 ms
+
+### S64-16K-full-light, worker -> main
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.70 .. 0.71
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 284K .. 288K |  |  |
+| mb-transfer | 114K .. 115K | 0.40 .. 0.40 | mb-shared ahead |
+| pm-clone | 254K .. 261K | 0.88 .. 0.91 | no clear difference |
+| pm-clone-window | 262K .. 282K | 0.92 .. 0.98 | no clear difference |
+| pm-transfer | 247K .. 266K | 0.88 .. 0.92 | no clear difference |
+| pm-batch | 482K .. 487K | 1.67 .. 1.71 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 2 .. 2 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.3 ms .. 9.4 ms | 9.3 ms .. 9.4 ms | 10.0 ms .. 11.2 ms | 64.1 ms .. 72.9 ms | 10.3 ms .. 14.1 ms | 10.3 ms .. 10.5 ms | 9.3 ms .. 9.6 ms |
+| longest pause of the producer, worst round | 0.6 ms .. 6.1 ms | 0.7 ms .. 5.2 ms | 3.6 ms .. 6.3 ms | 123.2 ms .. 125.3 ms | 8.1 ms .. 11.4 ms | 42.3 ms .. 54.0 ms | 164.5 ms .. 171.2 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.9 ms .. 2.3 ms
+
+### SC, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.65 .. 0.66
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 456K .. 456K |  |  |
+| mb-transfer | 195K .. 196K | 0.43 .. 0.43 | mb-shared ahead |
+| pm-clone | 318K .. 330K | 0.70 .. 0.72 | mailbox ahead |
+| pm-transfer | 308K .. 316K | 0.68 .. 0.69 | mailbox ahead |
+| pm-batch | 507K .. 509K | 1.11 .. 1.12 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 10.8 ms .. 11.9 ms | 10.7 ms .. 11.1 ms | 11.6 ms .. 12.7 ms | 9.4 ms .. 9.8 ms | 35.7 ms .. 39.5 ms | 9.4 ms .. 9.4 ms |
+| longest pause of the producer, worst round | 2.8 ms .. 5.4 ms | 2.6 ms .. 5.5 ms | 6.6 ms .. 7.3 ms | 0.3 ms .. 0.4 ms | 8.3 ms .. 12.0 ms | 288.7 ms .. 288.9 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 2.5 ms .. 3.8 ms
+
+### SC, worker -> main
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.66 .. 0.67
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 446K .. 448K |  |  |
+| mb-transfer | 184K .. 186K | 0.41 .. 0.42 | mb-shared ahead |
+| pm-clone | 269K .. 276K | 0.60 .. 0.61 | mailbox ahead |
+| pm-transfer | 264K .. 271K | 0.59 .. 0.61 | mailbox ahead |
+| pm-batch | 506K .. 509K | 1.13 .. 1.14 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 25 .. 26 | 10 .. 10 | 21 .. 21 |
+| longest frame gap | 10.2 ms .. 11.3 ms | 9.7 ms .. 10.6 ms | 13.3 ms .. 14.1 ms | 100.2 ms .. 120.4 ms | 100.1 ms .. 101.4 ms | 100.5 ms .. 100.5 ms |
+| longest pause of the producer, worst round | 5.5 ms .. 6.0 ms | 5.7 ms .. 7.2 ms | 12.5 ms .. 25.8 ms | 0.4 ms .. 0.9 ms | 6.5 ms .. 7.1 ms | 288.4 ms .. 288.5 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 5.8 ms .. 6.3 ms
+
+### FR, main -> worker
+
+**records/s** -- A/A copy kept up, slow control kept up
+
+| Arm | records/s | At the offered rate |
+|---|---|---|
+| mb-shared | 252K .. 255K | kept up |
+| mb-transfer | 249K .. 253K | kept up |
+| pm-clone | 251K .. 252K | kept up |
+| pm-transfer | 250K .. 252K | kept up |
+| pm-batch | 251K .. 252K | kept up |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch | idle |
+|---|---|---|---|---|---|---|---|
+| long frames per run (primary) | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.4 ms .. 9.4 ms | 9.4 ms .. 9.4 ms | 10.4 ms .. 11.3 ms | 9.4 ms .. 10.0 ms | 10.8 ms .. 11.0 ms | 9.3 ms .. 9.4 ms | 9.4 ms .. 9.4 ms |
+
+### FR, worker -> main
+
+**records/s** -- A/A copy kept up, slow control kept up
+
+| Arm | records/s | At the offered rate |
+|---|---|---|
+| mb-shared | 247K .. 256K | kept up |
+| mb-transfer | 250K .. 255K | kept up |
+| pm-clone | 250K .. 251K | kept up |
+| pm-transfer | 250K .. 253K | kept up |
+| pm-batch | 250K .. 254K | kept up |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch | idle |
+|---|---|---|---|---|---|---|---|
+| long frames per run (primary) | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 9.3 ms .. 9.4 ms | 9.3 ms .. 9.4 ms | 11.1 ms .. 11.3 ms | 11.2 ms .. 11.8 ms | 10.2 ms .. 11.1 ms | 9.4 ms .. 9.4 ms | 9.4 ms .. 9.4 ms |
 
 ## Chromium (Playwright) 151.0.7922.34, Apple M4 Pro, Darwin 27.2.0
 
@@ -2142,4 +2488,350 @@ longest pause of the producer, worst round, arms without a column: mb-shared-slo
 | S1024-16K-full | worker -> main | 1.00 .. 1.00 | does not matter |
 
 The "-light" cells have no row here: mb-shared-pad does not run in them.
+
+## Safari 27.2, Apple M4 Pro, Darwin 27.2.0
+
+Engine 6e2f80b2, harness 1d711a7b, runs: 3, rounds in each: 5, 300 ms of sending, burn table chromium. Each range is the lowest and highest run median.
+
+Read with the tables:
+
+- An unbounded arm's records/s mixes the time it is being sent to with the time after its producer stopped. That favours postMessage.
+- In SC an unbounded producer has stopped long before the end, while a mailbox producer keeps trying again on FULL; its CPU includes that.
+- A record on a mailbox lane is only valid inside the callback. A consumer that keeps it pays for a copy that a postMessage consumer does not pay for.
+- The winner on full-size records can depend on how much of a record the consumer reads: every word in a "-full" cell, 1 word of 16 (one per 64 bytes) in the "-full-light" cell after it. Quote the two together, never one alone.
+- In the "-light" cells 15 of 16 words of a record are written but not checked.
+- Writing the payload, and in the "-full" cells reading it, is a large part of the cost of a full-size record, for every arm.
+- pm-clone-window's producer polls for acknowledgements; its user would wake on them. In Firefox this understates the arm.
+- Long frames of bounded arms include the harness's retry loop.
+- records/s of a flat-out shared lane depends on how often its consumer runs dry: a slightly slower consumer can make the lane faster.
+- The longest pause of the producer is the largest of a run's rounds, not their median. For an unbounded arm it includes the time after its cap.
+- FR: a part of the CPU per record is the two 4 ms loops, which the idle row shows. Nothing is subtracted, so the ratios there are pulled towards 1.
+
+| Run | Log | Started | HEAD | load1 start, end | Host |
+|---|---|---|---|---|---|
+| 1 | run-2026-12-17T22-32-49-193Z-Safari.jsonl | 2026-12-17T22:32:49.193Z | c812a5f | 4.11, 2.04 | quiet |
+| 2 | run-2026-12-17T22-39-21-212Z-Safari.jsonl | 2026-12-17T22:39:21.212Z | c812a5f | 2.23, 2.53 | quiet |
+| 3 | run-2026-12-17T22-44-56-514Z-Safari.jsonl | 2026-12-17T22:44:56.514Z | c812a5f | 2.59, 1.95 | quiet |
+
+### F1, main -> worker
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.04, slow control 0.80 .. 0.86
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 26.6M .. 27.8M |  |  |
+| mb-transfer | 396K .. 406K | 0.014 .. 0.015 | mb-shared ahead |
+| pm-clone | 1.29M .. 1.33M | 0.048 .. 0.049 | mailbox ahead |
+| pm-transfer | 1.16M .. 1.22M | 0.043 .. 0.045 | mailbox ahead |
+| pm-batch | 36.5M .. 37.0M | 1.30 .. 1.39 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.3 ms .. 17.6 ms | 17.1 ms .. 17.4 ms | 16.9 ms .. 17.1 ms | 17.3 ms .. 17.6 ms | 17.3 ms .. 17.5 ms | 17.4 ms .. 17.5 ms |
+| longest pause of the producer, worst round | 2.1 ms .. 6.1 ms | 0.4 ms .. 3.7 ms | 4.3 ms .. 9.8 ms | 0.6 ms .. 6.7 ms | 0.4 ms .. 13.1 ms | 1.8 ms .. 3.4 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.4 ms .. 4.2 ms
+
+### F1, worker -> main
+
+**records/s** (primary) -- A/A copy 0.98 .. 1.03, slow control 0.40 .. 0.43
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 52.8M .. 57.4M |  |  |
+| mb-transfer | 549K .. 558K | 0.0095 .. 0.010 | mb-shared ahead |
+| pm-clone | 1.33M .. 1.36M | 0.023 .. 0.026 | mailbox ahead |
+| pm-transfer | 1.51M .. 1.53M | 0.026 .. 0.030 | mailbox ahead |
+| pm-batch | 96.5M .. 98.7M | 1.72 .. 1.84 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 1 .. 1 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 16.8 ms .. 17.3 ms | 16.9 ms .. 17.5 ms | 18.2 ms .. 18.8 ms | 65.8 ms .. 73.2 ms | 36.5 ms .. 36.6 ms | 32.8 ms .. 33.0 ms |
+| longest pause of the producer, worst round | 0.5 ms .. 1.5 ms | 1.4 ms .. 1.6 ms | 4.1 ms .. 4.3 ms | 0.3 ms .. 3.2 ms | 4.5 ms .. 4.6 ms | 0.7 ms .. 0.8 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.5 ms .. 1.1 ms
+
+### F2, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.01, slow control 0.84 .. 0.86
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 26.5M .. 26.6M |  |  |
+| mb-transfer | 401K .. 416K | 0.015 .. 0.016 | mb-shared ahead |
+| pm-clone | 1.29M .. 1.32M | 0.049 .. 0.050 | mailbox ahead |
+| pm-transfer | 1.17M .. 1.20M | 0.044 .. 0.046 | mailbox ahead |
+| pm-batch | 34.0M .. 34.5M | 1.28 .. 1.30 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 16.7 ms .. 17.4 ms | 17.1 ms .. 17.2 ms | 16.7 ms .. 17.2 ms | 17.3 ms .. 17.5 ms | 17.1 ms .. 17.2 ms | 17.2 ms .. 17.5 ms |
+| longest pause of the producer, worst round | 0.5 ms .. 8.1 ms | 0.6 ms .. 1.6 ms | 4.4 ms .. 5.0 ms | 0.3 ms .. 0.4 ms | 0.4 ms .. 0.6 ms | 1.2 ms .. 1.3 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.5 ms .. 5.5 ms
+
+### F2, worker -> main
+
+**records/s** (primary) -- A/A copy 0.97 .. 1.01, slow control 0.78 .. 0.86
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 26.9M .. 30.3M |  |  |
+| mb-transfer | 532K .. 555K | 0.018 .. 0.021 | mb-shared ahead |
+| pm-clone | 1.31M .. 1.33M | 0.043 .. 0.051 | mailbox ahead |
+| pm-transfer | 1.48M .. 1.49M | 0.049 .. 0.057 | mailbox ahead |
+| pm-batch | 56.4M .. 60.5M | 1.95 .. 2.07 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 1 .. 1 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.2 ms .. 17.4 ms | 16.9 ms .. 17.3 ms | 18.5 ms .. 19.0 ms | 66.4 ms .. 70.5 ms | 36.3 ms .. 36.5 ms | 39.9 ms .. 40.3 ms |
+| longest pause of the producer, worst round | 1.4 ms .. 1.6 ms | 0.6 ms .. 1.3 ms | 4.2 ms .. 12.8 ms | 0.3 ms .. 1.0 ms | 4.1 ms .. 4.2 ms | 0.7 ms .. 0.8 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.6 ms .. 1.4 ms
+
+### S64-4K-full, main -> worker
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.03, slow control 0.50 .. 0.53
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 1.56M .. 1.62M |  |  |
+| mb-transfer | 288K .. 294K | 0.18 .. 0.18 | mb-shared ahead |
+| pm-clone | 650K .. 659K | 0.41 .. 0.42 | mailbox ahead |
+| pm-clone-window | 543K .. 547K | 0.34 .. 0.35 | mailbox ahead |
+| pm-transfer | 759K .. 784K | 0.47 .. 0.50 | mailbox ahead |
+| pm-batch | 1.76M .. 2.03M | 1.13 .. 1.27 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 16.8 ms .. 17.2 ms | 17.0 ms .. 17.3 ms | 17.4 ms .. 18.4 ms | 17.3 ms .. 17.6 ms | 16.7 ms .. 17.4 ms | 17.6 ms .. 18.4 ms | 17.3 ms .. 17.4 ms |
+| longest pause of the producer, worst round | 0.6 ms .. 5.5 ms | 0.5 ms .. 4.4 ms | 2.9 ms .. 3.0 ms | 124.9 ms .. 130.8 ms | 1.4 ms .. 1.9 ms | 45.3 ms .. 53.9 ms | 212.4 ms .. 214.6 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.6 ms .. 0.7 ms
+
+### S64-4K-full-light, main -> worker
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.00, slow control 0.41 .. 0.42
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 1.99M .. 2.05M |  |  |
+| mb-transfer | 305K .. 305K | 0.15 .. 0.15 | mb-shared ahead |
+| pm-clone | 961K .. 981K | 0.47 .. 0.49 | mailbox ahead |
+| pm-clone-window | 745K .. 759K | 0.37 .. 0.37 | mailbox ahead |
+| pm-transfer | 991K .. 1.03M | 0.48 .. 0.51 | mailbox ahead |
+| pm-batch | 3.95M .. 4.07M | 1.93 .. 1.99 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.1 ms .. 17.2 ms | 17.5 ms .. 17.6 ms | 17.3 ms .. 17.4 ms | 17.2 ms .. 17.5 ms | 17.2 ms .. 17.4 ms | 17.4 ms .. 18.5 ms | 16.8 ms .. 17.3 ms |
+| longest pause of the producer, worst round | 0.5 ms .. 2.5 ms | 0.4 ms .. 0.7 ms | 3.2 ms .. 3.7 ms | 133.5 ms .. 137.4 ms | 1.3 ms .. 1.3 ms | 51.2 ms .. 64.1 ms | 240.2 ms .. 241.9 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.4 ms .. 2.5 ms
+
+### S64-4K-full, worker -> main
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.00, slow control 0.69 .. 0.71
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 784K .. 813K |  |  |
+| mb-transfer | 268K .. 277K | 0.33 .. 0.35 | mb-shared ahead |
+| pm-clone | 491K .. 500K | 0.61 .. 0.64 | mailbox ahead |
+| pm-clone-window | 421K .. 433K | 0.53 .. 0.54 | mailbox ahead |
+| pm-transfer | 487K .. 526K | 0.60 .. 0.66 | mailbox ahead |
+| pm-batch | 843K .. 871K | 1.06 .. 1.11 | no clear difference |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 16.8 ms .. 16.9 ms | 16.8 ms .. 17.1 ms | 16.9 ms .. 17.4 ms | 39.5 ms .. 47.0 ms | 16.9 ms .. 17.4 ms | 40.6 ms .. 41.3 ms | 45.2 ms .. 47.2 ms |
+| longest pause of the producer, worst round | 0.7 ms .. 2.2 ms | 1.8 ms .. 2.4 ms | 4.6 ms .. 4.9 ms | 138.2 ms .. 145.6 ms | 4.6 ms .. 8.7 ms | 54.9 ms .. 73.2 ms | 202.2 ms .. 215.2 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.6 ms .. 1.5 ms
+
+### S64-4K-full-light, worker -> main
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.01, slow control 0.42 .. 0.45
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 2.02M .. 2.18M |  |  |
+| mb-transfer | 271K .. 283K | 0.13 .. 0.13 | mb-shared ahead |
+| pm-clone | 983K .. 1.01M | 0.45 .. 0.49 | mailbox ahead |
+| pm-clone-window | 687K .. 743K | 0.34 .. 0.34 | mailbox ahead |
+| pm-transfer | 1.06M .. 1.08M | 0.49 .. 0.52 | mailbox ahead |
+| pm-batch | 3.44M .. 3.54M | 1.61 .. 1.65 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.3 ms .. 17.4 ms | 17.0 ms .. 17.3 ms | 17.4 ms .. 19.8 ms | 36.0 ms .. 37.6 ms | 17.3 ms .. 19.9 ms | 34.3 ms .. 34.7 ms | 17.4 ms .. 17.4 ms |
+| longest pause of the producer, worst round | 0.5 ms .. 2.9 ms | 0.5 ms .. 0.6 ms | 5.0 ms .. 5.6 ms | 148.1 ms .. 150.7 ms | 4.5 ms .. 8.6 ms | 82.4 ms .. 85.8 ms | 206.7 ms .. 208.5 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.6 ms .. 0.8 ms
+
+### S64-16K-full, main -> worker
+
+**records/s** (primary) -- A/A copy 0.98 .. 1.02, slow control 0.43 .. 0.46
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 568K .. 596K |  |  |
+| mb-transfer | 183K .. 185K | 0.31 .. 0.33 | mb-shared ahead |
+| pm-clone | 282K .. 290K | 0.47 .. 0.50 | mailbox ahead |
+| pm-clone-window | 278K .. 279K | 0.47 .. 0.48 | mailbox ahead |
+| pm-transfer | 352K .. 357K | 0.59 .. 0.63 | mailbox ahead |
+| pm-batch | 559K .. 576K | 0.95 .. 1.01 | no clear difference |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.9 ms .. 18.2 ms | 17.2 ms .. 17.6 ms | 17.2 ms .. 17.9 ms | 17.4 ms .. 17.5 ms | 17.2 ms .. 17.4 ms | 17.8 ms .. 19.0 ms | 17.3 ms .. 17.5 ms |
+| longest pause of the producer, worst round | 0.7 ms .. 1.1 ms | 0.6 ms .. 0.6 ms | 1.8 ms .. 5.7 ms | 209.4 ms .. 211.7 ms | 1.1 ms .. 1.2 ms | 178.8 ms .. 181.6 ms | 237.4 ms .. 238.3 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.7 ms .. 0.8 ms
+
+### S64-16K-full-light, main -> worker
+
+**records/s** (primary) -- A/A copy 0.99 .. 1.01, slow control 0.50 .. 0.52
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 458K .. 476K |  |  |
+| mb-transfer | 164K .. 170K | 0.35 .. 0.36 | mb-shared ahead |
+| pm-clone | 582K .. 594K | 1.25 .. 1.29 | postMessage ahead |
+| pm-clone-window | 497K .. 506K | 1.06 .. 1.08 | no clear difference |
+| pm-transfer | 619K .. 623K | 1.30 .. 1.36 | postMessage ahead |
+| pm-batch | 1.72M .. 1.79M | 3.67 .. 3.97 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 18.0 ms .. 18.4 ms | 18.0 ms .. 18.8 ms | 17.2 ms .. 18.0 ms | 17.4 ms .. 17.5 ms | 17.4 ms .. 17.5 ms | 17.3 ms .. 18.0 ms | 16.7 ms .. 17.0 ms |
+| longest pause of the producer, worst round | 5.3 ms .. 6.0 ms | 5.9 ms .. 6.1 ms | 1.8 ms .. 5.8 ms | 224.2 ms .. 225.2 ms | 1.0 ms .. 1.0 ms | 193.2 ms .. 204.4 ms | 260.2 ms .. 261.5 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.6 ms .. 4.8 ms
+
+### S64-16K-full, worker -> main
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.71 .. 0.75
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 212K .. 221K |  |  |
+| mb-transfer | 135K .. 160K | 0.61 .. 0.63 | mb-shared ahead |
+| pm-clone | 183K .. 188K | 0.83 .. 0.86 | mailbox ahead |
+| pm-clone-window | 166K .. 168K | 0.75 .. 0.78 | mailbox ahead |
+| pm-transfer | 185K .. 190K | 0.84 .. 0.88 | mailbox ahead |
+| pm-batch | 229K .. 235K | 1.03 .. 1.10 | no clear difference |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 16.9 ms .. 17.4 ms | 16.9 ms .. 17.4 ms | 17.2 ms .. 17.7 ms | 35.4 ms .. 43.3 ms | 17.1 ms .. 17.2 ms | 33.9 ms .. 45.4 ms | 34.1 ms .. 36.9 ms |
+| longest pause of the producer, worst round | 0.6 ms .. 0.7 ms | 0.7 ms .. 1.8 ms | 2.6 ms .. 6.1 ms | 218.1 ms .. 222.2 ms | 2.2 ms .. 6.9 ms | 186.4 ms .. 186.9 ms | 225.6 ms .. 228.2 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 1.1 ms .. 4.0 ms
+
+### S64-16K-full-light, worker -> main
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.01, slow control 0.54 .. 0.55
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 488K .. 504K |  |  |
+| mb-transfer | 144K .. 145K | 0.28 .. 0.30 | mb-shared ahead |
+| pm-clone | 571K .. 591K | 1.17 .. 1.21 | postMessage ahead |
+| pm-clone-window | 522K .. 546K | 1.06 .. 1.12 | no clear difference |
+| pm-transfer | 385K .. 429K | 0.79 .. 0.80 | mailbox ahead |
+| pm-batch | 1.08M .. 1.12M | 2.20 .. 2.22 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-clone-window | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.2 ms .. 17.4 ms | 17.2 ms .. 17.6 ms | 17.8 ms .. 18.1 ms | 33.2 ms .. 33.6 ms | 17.3 ms .. 18.0 ms | 17.3 ms .. 17.4 ms | 17.3 ms .. 17.4 ms |
+| longest pause of the producer, worst round | 0.9 ms .. 2.4 ms | 0.7 ms .. 0.9 ms | 2.5 ms .. 9.6 ms | 227.0 ms .. 230.2 ms | 2.2 ms .. 5.9 ms | 135.7 ms .. 146.7 ms | 231.2 ms .. 233.9 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 0.9 ms .. 1.2 ms
+
+### SC, main -> worker
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.68 .. 0.70
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 365K .. 367K |  |  |
+| mb-transfer | 151K .. 152K | 0.41 .. 0.41 | mb-shared ahead |
+| pm-clone | 366K .. 370K | 1.00 .. 1.01 | no clear difference |
+| pm-transfer | 366K .. 370K | 1.00 .. 1.01 | no clear difference |
+| pm-batch | 507K .. 508K | 1.38 .. 1.39 | postMessage ahead |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 16.7 ms .. 17.0 ms | 16.8 ms .. 17.0 ms | 17.1 ms .. 17.3 ms | 17.6 ms .. 18.6 ms | 17.5 ms .. 33.1 ms | 17.6 ms .. 18.2 ms |
+| longest pause of the producer, worst round | 2.0 ms .. 2.1 ms | 1.8 ms .. 2.0 ms | 5.6 ms .. 5.9 ms | 3.3 ms .. 12.1 ms | 0.8 ms .. 34.5 ms | 269.4 ms .. 271.4 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 1.4 ms .. 1.4 ms
+
+### SC, worker -> main
+
+**records/s** (primary) -- A/A copy 1.00 .. 1.00, slow control 0.67 .. 0.68
+
+| Arm | records/s | Ratio to mb-shared | Reading |
+|---|---|---|---|
+| mb-shared | 452K .. 467K |  |  |
+| mb-transfer | 248K .. 252K | 0.55 .. 0.55 | mb-shared ahead |
+| pm-clone | 333K .. 339K | 0.73 .. 0.74 | mailbox ahead |
+| pm-transfer | 352K .. 365K | 0.78 .. 0.78 | mailbox ahead |
+| pm-batch | 506K .. 507K | 1.08 .. 1.12 | no clear difference |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch |
+|---|---|---|---|---|---|---|
+| long frames per run | 0 .. 0 | 0 .. 0 | 0 .. 0 | 2 .. 4 | 0 .. 1 | 0 .. 0 |
+| longest frame gap | 19.7 ms .. 20.5 ms | 20.1 ms .. 20.4 ms | 20.4 ms .. 20.6 ms | 66.1 ms .. 67.6 ms | 44.0 ms .. 59.1 ms | 34.7 ms .. 35.6 ms |
+| longest pause of the producer, worst round | 1.3 ms .. 1.4 ms | 1.1 ms .. 1.3 ms | 5.8 ms .. 5.9 ms | 44.3 ms .. 54.1 ms | 4.0 ms .. 4.5 ms | 288.3 ms .. 289.3 ms |
+
+longest pause of the producer, worst round, arms without a column: mb-shared-slow 1.6 ms .. 7.7 ms
+
+### FR, main -> worker
+
+**records/s** -- A/A copy kept up, slow control kept up
+
+| Arm | records/s | At the offered rate |
+|---|---|---|
+| mb-shared | 256K .. 259K | kept up |
+| mb-transfer | 252K .. 257K | kept up |
+| pm-clone | 249K .. 251K | kept up |
+| pm-transfer | 249K .. 251K | kept up |
+| pm-batch | 249K .. 249K | kept up |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch | idle |
+|---|---|---|---|---|---|---|---|
+| long frames per run (primary) | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.4 ms .. 17.6 ms | 17.3 ms .. 17.4 ms | 18.9 ms .. 19.0 ms | 17.6 ms .. 18.2 ms | 18.7 ms .. 19.2 ms | 17.4 ms .. 17.5 ms | 17.5 ms .. 17.5 ms |
+
+### FR, worker -> main
+
+**records/s** -- A/A copy kept up, slow control kept up
+
+| Arm | records/s | At the offered rate |
+|---|---|---|
+| mb-shared | 255K .. 256K | kept up |
+| mb-transfer | 256K .. 256K | kept up |
+| pm-clone | 249K .. 252K | kept up |
+| pm-transfer | 250K .. 253K | kept up |
+| pm-batch | 250K .. 252K | kept up |
+
+| Metric, no ratio | mb-shared | mb-shared-aa (A/A copy) | mb-transfer | pm-clone | pm-transfer | pm-batch | idle |
+|---|---|---|---|---|---|---|---|
+| long frames per run (primary) | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 | 0 .. 0 |
+| longest frame gap | 17.2 ms .. 17.4 ms | 17.5 ms .. 17.6 ms | 17.2 ms .. 17.8 ms | 18.1 ms .. 18.5 ms | 17.3 ms .. 17.6 ms | 17.4 ms .. 17.5 ms | 17.2 ms .. 17.6 ms |
 

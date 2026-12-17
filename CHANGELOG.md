@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-18
+
 ### Added
 
 - **`mailbox()`: a lossless, bounded record lane** with one producer and one
@@ -57,12 +59,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The limits are listed in `README.md`.
   - **Measured** beside `postMessage`, Comlink 4.4.2, ringbuf.js 0.4.0 and sabcom
     0.1.232 on Node 26, Chromium 151 and Firefox 153 (one Apple M4 Pro,
-    2026-12-17, reported, not gated): `README.md`, "Measured", and every table in
+    2026-12-17, reported, not gated), and beside `postMessage` alone in Safari
+    27.2 and Chrome 159, run by hand: `README.md`, "Measured", and every table in
     `bench/RESULTS.md`. Batches (256 records per `postMessage`, 16 of the
-    full-size ones) were ahead of the shared lane in 48 of 60 cases, one record
-    per `postMessage` in 4. What the lane has over batching is its bound and a
-    producer that is told; batches also made less garbage than a lane with
-    `watch()` (Node, small records, flat out).
+    full-size ones) were ahead of the shared lane in 48 of 60 cases on Node,
+    Chromium and Firefox, one record per `postMessage` in 4. What the lane has
+    over batching is its bound and a producer that is told; batches also made
+    less garbage than a lane with `watch()` (Node, small records, flat out).
 
 ### Changed
 
@@ -74,7 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A handler that replies later must declare `reply`**: `(data, reply) => ...`. One that
   reads it through `(...args)` or `arguments[1]`, or that has a default value on either
   parameter, used to work; now its `call()` resolves with `undefined` when the
-  handlers have finished, and the later `reply()` does nothing.
+  handlers have finished, and the later `reply()` does nothing. The rule is the
+  handler's declared parameter count (`fn.length > 1`); the tests hold it for handlers
+  with zero, one and two parameters, not for each of these forms.
 
 ### Fixed
 
@@ -91,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rules and V8's code, not by the JS spec. x86 should not be affected, by its
   load order: on hosted x64 runners the old text gave 0 torn frames in 2,000,000
   good reads in each of 4 runs.
-  - Cost, time per call against the old build (median of 9 paired rounds):
+  - Cost, time per call against the old build (median of 9 paired rounds, with no
+    A/A copy and no slow control, so a rough cost, not a result):
 
     | floats | producer never pauses | short pause | idle |
     |---|---|---|---|
@@ -102,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   - `false` gets more common with short frames and a producer that never pauses:
     13.8% -> 29.2% of calls at 16 floats, 5.0% -> 30.5% at 64, 0.2% -> 0.3% at 512
-    (medians). Good reads per second there fall to x0.52 and x0.66 at 16 and 64.
+    (medians). Good reads per second there fall to about half and two thirds at 16
+    and 64 (same runs, rough).
   - All of these numbers but the hosted x64 ones: Apple M4 Pro, arm64, Node 26.8.2, 2026-12-13, load 2.8
     to 4.3, a PRELIMINARY host (not quiet).
   - If that word cannot be allocated, the error is thrown in the consumer's
@@ -127,7 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   native promise that rejects now sends one `"error"` message `{ message }` to main, as
   one that throws already did; `onError` is not called. The rejection is also
   thrown again in the worker as an `unhandledrejection`, even if the handler had
-  already caught that promise. A Node worker thread with default flags ends on it.
+  already caught that promise. Under Node's default flags a worker thread ends on
+  it (Node's own rule; not tested here).
 - After a failed start that the browser reports as a plain `error` event, later
   `call()`s reject at once instead of waiting for their timeout, until
   `terminate()` and `spawn()`. A message from the worker also ends that state.
@@ -222,9 +230,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run: GitHub keeps one waiting run per group.
   `nightly.yml` runs the long lanes; it is never a required check.
 - `npm run gate`: the size guard allows `Worker.js` 128 KiB (was 40). It measures the
-  file as shipped: 110.3 KiB at ac52340, about two thirds of it comments and
-  whitespace. Minified, that build is 29.0 KiB, 10.3 KiB gzipped (esbuild,
-  2026-12-15).
+  file as shipped: 110.3 KiB at ac52340. Minified, that build is 29.0 KiB (esbuild,
+  2026-12-15, one run; LEDGER C3).
 - Repo-only tooling on the exact-pinned devDependency
   `@zakkster/lite-utils` 1.5.2: `npm run import-audit` (importing `Worker.js`
   must have no side effects; must-fail control on every run) and
@@ -239,9 +246,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `frameChannel`, the default export and, new here, `mailbox`. No code change.
 - **`read()`: what the live view promises.** The docs promised it for `count - 1`
   more `produce()` calls in both modes. Over a real worker a transfer view
-  detaches when the next frame arrives, and a shared view has no protection the
-  consumer can check. `README.md`, `llms.txt` and `Worker.d.ts` now say so. No
-  code change in `read()`.
+  detaches when the next frame arrives (by reading: no test holds a view over a
+  real worker), and a shared view has no protection the consumer can check.
+  `README.md`, `llms.txt` and `Worker.d.ts` now say so. The view `read()` returns
+  is unchanged; only its `dropped` count changed (see Fixed).
 - **`readInto()`**: after `false`, `dst` may hold part of a lost try. To keep the
   last frame, read into a second buffer and swap on `true`.
 - **Blob URL**: "already fetched" removed. The URL is revoked when the
@@ -637,6 +645,7 @@ Initial release -- the inline worker core.
 - Phosphor oscilloscope demo: off-thread waveform synthesis with double-buffered
   transferable ping-pong and a zero-allocation render loop.
 
+[1.5.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.5.0
 [1.4.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.4.0
 [1.3.4]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.3.4
 [1.3.3]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.3.3

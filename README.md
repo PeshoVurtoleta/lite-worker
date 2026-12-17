@@ -34,7 +34,7 @@ npm i @zakkster/lite-worker
 - [API](#api)
 - [frameChannel -- bounded, latest-wins frame passing](#framechannel----bounded-latest-wins-frame-passing-v110)
 - [Shared mode -- the SharedArrayBuffer fast path](#shared-mode----the-sharedarraybuffer-fast-path-v130)
-- [mailbox -- lossless, bounded records](#mailbox----lossless-bounded-records-unreleased) ([measured](#measured) against `postMessage`, Comlink, ringbuf.js and sabcom)
+- [mailbox -- lossless, bounded records](#mailbox----lossless-bounded-records-v150) ([measured](#measured) against `postMessage`, Comlink, ringbuf.js and sabcom)
 - [adoptCanvas -- OffscreenCanvas without the footguns](#adoptcanvas----offscreencanvas-without-the-footguns-v120)
 - [Constraints & gotchas](#constraints--gotchas)
 - [Roadmap](#roadmap)
@@ -121,7 +121,7 @@ Serializes `moduleFn` into a Blob URL. The worker is created lazily on `spawn()`
 - `post(type, data?, transfer?)` -- fire-and-forget typed message.
 - `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response. Rejects on handler throw, missing handler, timeout, terminate, a payload or a reply that cannot be cloned, a worker error, or a worker that failed to start. Allocates -- don't use per frame.
 - `on(type, fn) -> off` / `off(type, fn)` -- typed pushes from the worker.
-- `terminate(): this` -- stop the worker, reject pending calls, retire the [mailbox](#mailbox----lossless-bounded-records-unreleased) lanes built on the handle; handle stays re-spawnable. A `frameChannel` consumer you keep on the handle then reads the next worker's producer.
+- `terminate(): this` -- stop the worker, reject pending calls, retire the [mailbox](#mailbox----lossless-bounded-records-v150) lanes built on the handle; handle stays re-spawnable. A `frameChannel` consumer you keep on the handle then reads the next worker's producer.
 - `destroy()` -- idempotent full teardown. After it `spawn()` and `mailbox()` throw, and `call()` rejects.
 - `spawned` / `destroyed` -- booleans.
 
@@ -220,7 +220,7 @@ Retention is the claim the gate enforces: both modes stay well under its 8 B/fra
 
 Note what the retention numbers *don't* say. Both modes sit at the heap-sampling noise floor, because the ring's per-hop view header is **transient garbage, not retention** -- a surviving-allocation gate can't see it, and neither mode retains anything per frame. The honest wins for shared mode are throughput and the disappearance of message traffic, not a lower retained-bytes number. If you were expecting "SAB finally makes it zero-alloc": the ring was already there on retention.
 
-## mailbox -- lossless, bounded records (unreleased)
+## mailbox -- lossless, bounded records (v1.5.0)
 
 `frameChannel` drops what the consumer had no time for. That is right for frames and wrong for input events, commands, jobs and log records. `mailbox` is the other half: a lane of fixed capacity with one producer and one consumer, where every accepted record is delivered **once and in order**, and a full lane says so instead of dropping or growing.
 
@@ -392,23 +392,23 @@ Offsets and lengths are in elements of the lane's type. Each record owns one slo
 
 ### Measured
 
-What a lane has and batching does not: a bound, and a producer that is told when there is no room. **If you need neither, put your records into batches and `postMessage` those.** Batches (256 records per message, 16 of the full-size ones) were ahead of the lane in 48 of the 60 cases measured here, level in 9 and behind in 3. One record per message was behind it in 52, level in 4 and ahead in 4. (Records per second; in the two paced cases on Node, CPU per record. How long a record waits in a batch was not measured.)
+What a lane has and batching does not: a bound, and a producer that is told when there is no room. **If you need neither, put your records into batches and `postMessage` those.** Batches (256 records per message, 16 of the full-size ones) were ahead of the lane in 48 of the 60 cases measured on Node, Chromium and Firefox, level in 9 and behind in 3. One record per message was behind it in 52, level in 4 and ahead in 4. In Safari and Chrome, run by hand, 14 cases each: batches ahead in 10 and 13, level in 4 and 1, behind in none; one record per message behind in 11 and 12, level in 1 and 1, ahead in 2 and 1. (Records per second; in the two paced cases on Node, CPU per record. How long a record waits in a batch was not measured.)
 
-Small records (4 x Int32), main thread to worker, as fast as they go. Records per second, as a ratio to the lane over shared memory; each range is the lowest and the highest of three runs:
+Small records (4 x Int32), main thread to worker, as fast as they go. Records per second, as a ratio to the lane over shared memory; each range is the lowest and the highest of three runs. The Safari and Chrome columns come from the bench against `postMessage` alone (cell F1, run by hand); the other columns from the comparison:
 
-| | Node 26 | Chromium 151 | Firefox 153 |
-|---|---|---|---|
-| **`mailbox`, shared memory** | 1 (about 30M/s) | 1 (about 55M/s) | 1 (about 37M/s) |
-| **`mailbox`, fallback over messages** | 0.018 to 0.019 | 0.0072 to 0.0074 | 0.0039 |
-| `postMessage`, one record each | 0.078 to 0.085 | 0.017 to 0.018 | 0.014 |
-| `postMessage`, 256 records each | 1.93 to 1.94 | 1.89 to 1.94 | 1.45 to 1.47 |
-| ringbuf.js 0.4.0, one record at a time | 0.73 to 0.75 | 0.47 to 0.48 | 0.60 to 0.61 |
-| ringbuf.js 0.4.0, 256 at a time | 2.03 to 2.06 | 2.90 to 2.94 | 2.20 to 2.23 |
-| sabcom 0.1.232, one record each | 0.092 to 0.093 | 0.057 to 0.059 | 0.0025 to 0.0026 |
-| sabcom 0.1.232, 256 records each | 1.53 to 1.54 | 1.45 to 1.48 | 0.47 to 0.48 |
-| sabcom, `writeSync()` on the main thread, one record each | 0.26 | a page cannot | a page cannot |
-| sabcom, `writeSync()` on the main thread, 256 records each | 1.90 to 1.92 | a page cannot | a page cannot |
-| Comlink 4.4.2 | not its job: it makes calls | | |
+| | Node 26 | Chromium 151 | Firefox 153 | Safari 27.2 | Chrome 159 |
+|---|---|---|---|---|---|
+| **`mailbox`, shared memory** | 1 (about 30M/s) | 1 (about 55M/s) | 1 (about 37M/s) | 1 (about 27M/s) | 1 (about 53M/s) |
+| **`mailbox`, fallback over messages** | 0.018 to 0.019 | 0.0072 to 0.0074 | 0.0039 | 0.014 to 0.015 | 0.0068 to 0.0069 |
+| `postMessage`, one record each | 0.078 to 0.085 | 0.017 to 0.018 | 0.014 | 0.048 to 0.049 | 0.017 |
+| `postMessage`, 256 records each | 1.93 to 1.94 | 1.89 to 1.94 | 1.45 to 1.47 | 1.30 to 1.39 | 1.94 to 1.96 |
+| ringbuf.js 0.4.0, one record at a time | 0.73 to 0.75 | 0.47 to 0.48 | 0.60 to 0.61 | not run | not run |
+| ringbuf.js 0.4.0, 256 at a time | 2.03 to 2.06 | 2.90 to 2.94 | 2.20 to 2.23 | not run | not run |
+| sabcom 0.1.232, one record each | 0.092 to 0.093 | 0.057 to 0.059 | 0.0025 to 0.0026 | not run | not run |
+| sabcom 0.1.232, 256 records each | 1.53 to 1.54 | 1.45 to 1.48 | 0.47 to 0.48 | not run | not run |
+| sabcom, `writeSync()` on the main thread, one record each | 0.26 | a page cannot | a page cannot | a page cannot | a page cannot |
+| sabcom, `writeSync()` on the main thread, 256 records each | 1.90 to 1.92 | a page cannot | a page cannot | a page cannot | a page cannot |
+| Comlink 4.4.2 | not its job: it makes calls | | | | |
 
 - A lane has no batch push, so the rows of 256 have no counterpart on it. From worker to main sabcom's batches read 1.78 to 1.80 on Node, 2.27 to 2.31 in Chromium and 0.49 to 0.50 in Firefox.
 - Nothing bounds the two `postMessage` rows: what the consumer has no time for waits in memory, and their rate includes the time after the producer stopped, which favours them. With a slow consumer such a producer has stopped long before the end, while a lane's keeps trying again on `FULL`; its CPU includes that.
@@ -428,7 +428,7 @@ What else came out:
 - **One call with a reply, one at a time.** Median in Chromium: `call()` 80 us, Comlink 110, a bare `postMessage` 75, sabcom 65. In Firefox: 100, 160 to 180, 100 and 120. Only Comlink's difference is clear by the rules of the bench.
 - **Size, minified and gzipped.** lite-worker 11.4 KB (9.1 KB with `mailbox` alone), sabcom 2.7 KB, Comlink 2.0 KB, ringbuf.js 1.5 KB.
 
-One machine (Apple M4 Pro, 2026-12-17, quiet), three full runs per host for the speeds and three of each kind for the rest; the browsers are Playwright's builds, headless. Safari and Chrome: not run. The ratios will move on your machine, so run it there. The tables of all cases: [bench/RESULTS.md](bench/RESULTS.md); the rules, fixed before the first published run: [`bench/mailbox-ab/PREREG.md`](bench/mailbox-ab/PREREG.md) and [`bench/compare/PREREG.md`](bench/compare/PREREG.md).
+One machine (Apple M4 Pro, 2026-12-17, quiet), three full runs per host for the speeds and three of each kind for the rest; Chromium and Firefox are Playwright's builds, headless. Safari 27.2 and Chrome 159 ran by hand, headed, the bench against `postMessage` only ([`bench/mailbox-ab`](bench/mailbox-ab/README.md)), not the comparison with ringbuf.js, sabcom and Comlink. The ratios will move on your machine, so run it there. The tables of all cases: [bench/RESULTS.md](bench/RESULTS.md); the rules, fixed before the first published run: [`bench/mailbox-ab/PREREG.md`](bench/mailbox-ab/PREREG.md) and [`bench/compare/PREREG.md`](bench/compare/PREREG.md).
 
 <details>
 <summary><b>Zero-GC design notes</b></summary>
@@ -446,7 +446,7 @@ One machine (Apple M4 Pro, 2026-12-17, quiet), three full runs per host for the 
 
 </details>
 
-**Where it has run.** `npm test` and the torture suite on Node. In browsers: the order in which a waiting consumer wakes, with prototype builds, in Safari 27.2, Chrome 158 and Playwright's Firefox 153 build (stock Firefox not run); the hand-over when a consumer ends, in Chromium 156 only; the record streams of [Measured](#measured), both directions, in Playwright's Chromium 151 and Firefox 153 builds. `watch()` needs `Atomics.waitAsync`: Chrome 90, Safari 16.4, Firefox 145 or later (caniuse, read 2026-12-12).
+**Where it has run.** `npm test` and the torture suite on Node. In browsers: the order in which a waiting consumer wakes, with prototype builds, in Safari 27.2, Chrome 158 and Playwright's Firefox 153 build (stock Firefox not run); the hand-over when a consumer ends, in Chromium 156 only; the record streams of [Measured](#measured), both directions, in Playwright's Chromium 151 and Firefox 153 builds, and by hand in Safari 27.2 and Chrome 159 (the bench against `postMessage` only). `watch()` needs `Atomics.waitAsync`: Chrome 90, Safari 16.4, Firefox 145 or later (caniuse, read 2026-12-12).
 
 ## adoptCanvas -- OffscreenCanvas without the footguns (v1.2.0)
 
@@ -489,8 +489,8 @@ When the worker both produces *and* draws (as here), the frames never cross back
 - **v1.1.0** -- `frameChannel`: bounded, latest-wins frame passing over a fixed transfer pool, with lite-gl `LAYOUT`-compatible strides.
 - **v1.2.0** -- `adoptCanvas`: `transferControlToOffscreen()` plus resize forwarding (ResizeObserver) and visibility forwarding (auto-pause), with a worker-side `ctx.onCanvas` render loop.
 - **v1.3.0** -- shared mode: a `SharedArrayBuffer` double-buffer with an `Atomics` seqlock (the sim writes one slot while the consumer reads another, flipping on the frame boundary) -- zero `postMessage` traffic in steady state. Feature-detected behind cross-origin isolation (COOP/COEP) and negotiated automatically; falls back transparently to the transferable ring, which stays the default.
-- **v1.4.0** (current release) -- consumer telemetry: `received` and `lastFrame`.
-- **Next minor** (unreleased) -- `mailbox`: lossless, bounded, single-producer / single-consumer record lanes, with a slab for records of different sizes and a consumer that can wake by itself.
+- **v1.4.0** -- consumer telemetry: `received` and `lastFrame`.
+- **v1.5.0** (current release) -- `mailbox`: lossless, bounded, single-producer / single-consumer record lanes, with a slab for records of different sizes and a consumer that can wake by itself.
 - **v2.0.0** -- `lite-worker-pool` (separate package): an N-worker pool with a `map(items, workerFn)` surface and per-worker transferable scratch buffers, for embarrassingly parallel batch work. Depends on core; core never depends on it.
 
 See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt`](./llms.txt) for a machine-readable API digest.

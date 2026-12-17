@@ -7,11 +7,11 @@ Every ratio is printed here, also where lite-worker loses. The two reports these
 
 | | |
 |---|---|
-| Engine | `Worker.js` sha256 `6e2f80b2` (commit 24cddcc, before the release), logs at commit 8eae805 |
-| Machine | Apple M4 Pro, 12 cores, Darwin 27.2.0, on mains power; load average 1.0 to 2.6 at the start and end of the runs; no other busy Node process |
-| Hosts | Node 26.8.2, Chromium 151.0.7922.34 and Firefox 153.0 (the builds of Playwright, headless) |
-| Not run | Safari, Chrome, stock Firefox, any other machine |
-| Runs | timed cells: 3 full runs per host, 7 rounds each on Node and 5 in a browser, arms interleaved. Scenarios 3 to 5: 3 runs of each arm |
+| Engine | `Worker.js` sha256 `6e2f80b2` (commit 24cddcc, before the release), logs at commit 8eae805; the Safari and Chrome logs say c812a5f, with the same engine and harness sha, so they group with the others. The released 1.5.0 (`Worker.js` sha256 `9ee37b9a`) differs from it in one line only, the `VERSION` string (`Worker.js` line 16) |
+| Machine | Apple M4 Pro, 12 cores, Darwin 27.2.0, on mains power; load average 1.0 to 4.1 at the start and end of the runs; no other busy Node process |
+| Hosts | Node 26.8.2, Chromium 151.0.7922.34 and Firefox 153.0 (the builds of Playwright, headless); Safari 27.2 and Google Chrome 159.0.8154.107 (by hand, not headless, the mailbox against `postMessage` only) |
+| Not run | stock Firefox, any other machine, and the comparison with Comlink, ringbuf.js and sabcom in Safari and Chrome |
+| Runs | timed cells: 3 full runs per host, 7 rounds each on Node and 5 in a browser, arms interleaved. Scenarios 3 to 5: 3 runs of each arm. Safari and Chrome: by hand, one browser after the other, 2026-12-17 22:32 to 23:08 UTC |
 | Packages | comlink 4.4.2, ringbuf.js 0.4.0, sabcom 0.1.232: the latest on npm on that day |
 | Harness | [`mailbox-ab/`](mailbox-ab/README.md) (sha `1d711a7b`) and [`compare/`](compare/README.md) (sha `6208a455`): how to run it, and the arms |
 | sabcom | an [open issue](https://github.com/3axap4eHko/sabcom/issues/2) (2026-12-17) reports a wake-up that 0.1.232 can lose, seen as a write that times out. No write timed out in scenarios 1 and 2 here |
@@ -44,7 +44,7 @@ How to read the tables of ratios:
 ## The mailbox against `postMessage`
 
 Of the 60 pairs of a cell and a direction, by their primary metric: one record per message (`pm-clone`) is behind the shared lane in 52, level in 4 and ahead in 4.
-Batches (`pm-batch`: 256 records per message, 16 of the full-size ones) are ahead of the lane in 48, level in 9 and behind in 3.
+Batches (`pm-batch`: 256 records per message, 16 of the full-size ones) are ahead of the lane in 48, level in 9 and behind in 3. Safari and Chrome, run by hand, are not in these counts. Safari 27.2, 14 pairs: `pm-clone` behind the lane in 11, level in 1, ahead in 2; `pm-batch` ahead in 10, level in 4, behind in 0; Google Chrome 159.0.8154.107, 14 pairs: `pm-clone` behind the lane in 12, level in 1, ahead in 1; `pm-batch` ahead in 13, level in 1, behind in 0.
 
 ### Node: records/s, as a ratio to mb-shared (above 1 = more records than the lane)
 
@@ -119,7 +119,45 @@ Batches (`pm-batch`: 256 records per message, 16 of the full-size ones) are ahea
 | SC, main -> worker | 451K .. 451K | 0.54 .. 0.54 + | - | 0.54 .. 0.54 + | 1.01 .. 1.02 = | 0.25 .. 0.25 + |
 | SC, worker -> main | 451K .. 452K | 0.53 .. 0.53 + | - | 0.53 .. 0.53 + | 1.01 .. 1.01 = | 0.24 .. 0.24 + |
 
-FR is paced and has no ratio in records/s: every arm of this part kept up with the offered 250,000 records/s on every host, and in both browsers no arm had a long frame there.
+### Safari: records/s, as a ratio to mb-shared (above 1 = more records than the lane)
+
+| Cell | mb-shared, records/s | pm-clone | pm-clone-window | pm-transfer | pm-batch | mb-transfer |
+|---|---|---|---|---|---|---|
+| F1, main -> worker | 26.6M .. 27.8M | 0.048 .. 0.049 + | - | 0.043 .. 0.045 + | 1.30 .. 1.39 - | 0.014 .. 0.015 + |
+| F1, worker -> main | 52.8M .. 57.4M | 0.023 .. 0.026 + | - | 0.026 .. 0.030 + | 1.72 .. 1.84 - | 0.0095 .. 0.010 + |
+| F2, main -> worker | 26.5M .. 26.6M | 0.049 .. 0.050 + | - | 0.044 .. 0.046 + | 1.28 .. 1.30 - | 0.015 .. 0.016 + |
+| F2, worker -> main | 26.9M .. 30.3M | 0.043 .. 0.051 + | - | 0.049 .. 0.057 + | 1.95 .. 2.07 - | 0.018 .. 0.021 + |
+| S64-4K-full, main -> worker | 1.56M .. 1.62M | 0.41 .. 0.42 + | 0.34 .. 0.35 + | 0.47 .. 0.50 + | 1.13 .. 1.27 - | 0.18 .. 0.18 + |
+| S64-4K-full-light, main -> worker | 1.99M .. 2.05M | 0.47 .. 0.49 + | 0.37 .. 0.37 + | 0.48 .. 0.51 + | 1.93 .. 1.99 - | 0.15 .. 0.15 + |
+| S64-4K-full, worker -> main | 784K .. 813K | 0.61 .. 0.64 + | 0.53 .. 0.54 + | 0.60 .. 0.66 + | 1.06 .. 1.11 = | 0.33 .. 0.35 + |
+| S64-4K-full-light, worker -> main | 2.02M .. 2.18M | 0.45 .. 0.49 + | 0.34 .. 0.34 + | 0.49 .. 0.52 + | 1.61 .. 1.65 - | 0.13 .. 0.13 + |
+| S64-16K-full, main -> worker | 568K .. 596K | 0.47 .. 0.50 + | 0.47 .. 0.48 + | 0.59 .. 0.63 + | 0.95 .. 1.01 = | 0.31 .. 0.33 + |
+| S64-16K-full-light, main -> worker | 458K .. 476K | 1.25 .. 1.29 - | 1.06 .. 1.08 = | 1.30 .. 1.36 - | 3.67 .. 3.97 - | 0.35 .. 0.36 + |
+| S64-16K-full, worker -> main | 212K .. 221K | 0.83 .. 0.86 + | 0.75 .. 0.78 + | 0.84 .. 0.88 + | 1.03 .. 1.10 = | 0.61 .. 0.63 + |
+| S64-16K-full-light, worker -> main | 488K .. 504K | 1.17 .. 1.21 - | 1.06 .. 1.12 = | 0.79 .. 0.80 + | 2.20 .. 2.22 - | 0.28 .. 0.30 + |
+| SC, main -> worker | 365K .. 367K | 1.00 .. 1.01 = | - | 1.00 .. 1.01 = | 1.38 .. 1.39 - | 0.41 .. 0.41 + |
+| SC, worker -> main | 452K .. 467K | 0.73 .. 0.74 + | - | 0.78 .. 0.78 + | 1.08 .. 1.12 = | 0.55 .. 0.55 + |
+
+### Chrome: records/s, as a ratio to mb-shared (above 1 = more records than the lane)
+
+| Cell | mb-shared, records/s | pm-clone | pm-clone-window | pm-transfer | pm-batch | mb-transfer |
+|---|---|---|---|---|---|---|
+| F1, main -> worker | 53.0M .. 53.2M | 0.017 .. 0.017 + | - | 0.013 .. 0.014 + | 1.94 .. 1.96 - | 0.0068 .. 0.0069 + |
+| F1, worker -> main | 54.8M .. 56.2M | 0.010 .. 0.011 + | - | 0.010 .. 0.011 + | 1.70 .. 1.78 - | 0.0060 .. 0.0062 + |
+| F2, main -> worker | 54.1M .. 54.5M | 0.016 .. 0.017 + | - | 0.013 .. 0.013 + | 1.75 .. 1.76 - | 0.0066 .. 0.0068 + |
+| F2, worker -> main | 55.6M .. 56.5M | 0.011 .. 0.011 + | - | 0.011 .. 0.011 + | 1.42 .. 1.57 - | 0.0060 .. 0.0062 + |
+| S64-4K-full, main -> worker | 1.42M .. 1.42M | 0.30 .. 0.31 + | 0.34 .. 0.35 + | 0.35 .. 0.37 + | 1.30 .. 1.32 - | 0.16 .. 0.16 + |
+| S64-4K-full-light, main -> worker | 1.13M .. 1.15M | 0.45 .. 0.46 + | 0.50 .. 0.51 + | 0.55 .. 0.59 + | 1.40 .. 1.45 - | 0.20 .. 0.20 + |
+| S64-4K-full, worker -> main | 1.42M .. 1.42M | 0.25 .. 0.26 + | 0.25 .. 0.25 + | 0.31 .. 0.32 + | 0.78 .. 1.16 = | 0.15 .. 0.16 + |
+| S64-4K-full-light, worker -> main | 1.11M .. 1.12M | 0.37 .. 0.38 + | 0.35 .. 0.37 + | 0.45 .. 0.46 + | 1.33 .. 1.37 - | 0.19 .. 0.20 + |
+| S64-16K-full, main -> worker | 336K .. 338K | 0.62 .. 0.68 + | 0.71 .. 0.73 + | 0.93 .. 0.95 = | 1.68 .. 1.73 - | 0.35 .. 0.36 + |
+| S64-16K-full-light, main -> worker | 278K .. 281K | 1.12 .. 1.13 - | 0.96 .. 0.99 = | 1.15 .. 1.35 - | 1.88 .. 2.04 - | 0.41 .. 0.42 + |
+| S64-16K-full, worker -> main | 341K .. 344K | 0.57 .. 0.58 + | 0.59 .. 0.61 + | 0.80 .. 0.82 + | 1.16 .. 1.64 - | 0.33 .. 0.34 + |
+| S64-16K-full-light, worker -> main | 284K .. 288K | 0.88 .. 0.91 = | 0.92 .. 0.98 = | 0.88 .. 0.92 = | 1.67 .. 1.71 - | 0.40 .. 0.40 + |
+| SC, main -> worker | 456K .. 456K | 0.70 .. 0.72 + | - | 0.68 .. 0.69 + | 1.11 .. 1.12 - | 0.43 .. 0.43 + |
+| SC, worker -> main | 446K .. 448K | 0.60 .. 0.61 + | - | 0.59 .. 0.61 + | 1.13 .. 1.14 - | 0.41 .. 0.42 + |
+
+FR is paced and has no ratio in records/s: every arm of this part kept up with the offered 250,000 records/s on every host, and in all four browsers no arm had a long frame there.
 
 ### Node: CPU per record of the whole process, as a ratio to mb-shared (below 1 = less CPU than the lane)
 
@@ -160,7 +198,7 @@ FR is paced and has no ratio in records/s: every arm of this part kept up with t
 
 ### Pauses of a producer above 50 ms
 
-The longest time a producer made no progress, for every arm and cell of this part in which it passed 50 ms. For an arm without a bound it includes the time after its cap (1 GiB or 1,048,576 records). In 1,410 of the 1,419 single runs above 50 ms it is only that; the other 9 are `pm-batch` in Firefox.
+The longest time a producer made no progress, for every arm and cell of this part in which it passed 50 ms. For an arm without a bound it includes the time after its cap (1 GiB or 1,048,576 records). In 2,027 of the 2,037 single runs above 50 ms it is only that; the other 10 are 9 `pm-batch` in Firefox, 1 `pm-transfer` in Safari.
 
 | Host | Cell | Arm | Longest pause, worst round |
 |---|---|---|---|
@@ -242,6 +280,51 @@ The longest time a producer made no progress, for every arm and cell of this par
 | Node | SC, main -> worker | pm-batch | 280.0 ms .. 280.0 ms |
 | Node | SC, worker -> main | pm-clone | 94.5 ms .. 97.2 ms |
 | Node | SC, worker -> main | pm-batch | 279.7 ms .. 280.0 ms |
+| Safari | S64-4K-full, main -> worker | pm-clone | 124.9 ms .. 130.8 ms |
+| Safari | S64-4K-full, main -> worker | pm-transfer | 45.3 ms .. 53.9 ms |
+| Safari | S64-4K-full, main -> worker | pm-batch | 212.4 ms .. 214.6 ms |
+| Safari | S64-4K-full-light, main -> worker | pm-clone | 133.5 ms .. 137.4 ms |
+| Safari | S64-4K-full-light, main -> worker | pm-transfer | 51.2 ms .. 64.1 ms |
+| Safari | S64-4K-full-light, main -> worker | pm-batch | 240.2 ms .. 241.9 ms |
+| Safari | S64-4K-full, worker -> main | pm-clone | 138.2 ms .. 145.6 ms |
+| Safari | S64-4K-full, worker -> main | pm-transfer | 54.9 ms .. 73.2 ms |
+| Safari | S64-4K-full, worker -> main | pm-batch | 202.2 ms .. 215.2 ms |
+| Safari | S64-4K-full-light, worker -> main | pm-clone | 148.1 ms .. 150.7 ms |
+| Safari | S64-4K-full-light, worker -> main | pm-transfer | 82.4 ms .. 85.8 ms |
+| Safari | S64-4K-full-light, worker -> main | pm-batch | 206.7 ms .. 208.5 ms |
+| Safari | S64-16K-full, main -> worker | pm-clone | 209.4 ms .. 211.7 ms |
+| Safari | S64-16K-full, main -> worker | pm-transfer | 178.8 ms .. 181.6 ms |
+| Safari | S64-16K-full, main -> worker | pm-batch | 237.4 ms .. 238.3 ms |
+| Safari | S64-16K-full-light, main -> worker | pm-clone | 224.2 ms .. 225.2 ms |
+| Safari | S64-16K-full-light, main -> worker | pm-transfer | 193.2 ms .. 204.4 ms |
+| Safari | S64-16K-full-light, main -> worker | pm-batch | 260.2 ms .. 261.5 ms |
+| Safari | S64-16K-full, worker -> main | pm-clone | 218.1 ms .. 222.2 ms |
+| Safari | S64-16K-full, worker -> main | pm-transfer | 186.4 ms .. 186.9 ms |
+| Safari | S64-16K-full, worker -> main | pm-batch | 225.6 ms .. 228.2 ms |
+| Safari | S64-16K-full-light, worker -> main | pm-clone | 227.0 ms .. 230.2 ms |
+| Safari | S64-16K-full-light, worker -> main | pm-transfer | 135.7 ms .. 146.7 ms |
+| Safari | S64-16K-full-light, worker -> main | pm-batch | 231.2 ms .. 233.9 ms |
+| Safari | SC, main -> worker | pm-batch | 269.4 ms .. 271.4 ms |
+| Safari | SC, worker -> main | pm-clone | 44.3 ms .. 54.1 ms |
+| Safari | SC, worker -> main | pm-batch | 288.3 ms .. 289.3 ms |
+| Chrome | S64-4K-full, main -> worker | pm-batch | 158.1 ms .. 159.7 ms |
+| Chrome | S64-4K-full-light, main -> worker | pm-batch | 138.4 ms .. 170.4 ms |
+| Chrome | S64-4K-full, worker -> main | pm-batch | 139.2 ms .. 148.7 ms |
+| Chrome | S64-4K-full-light, worker -> main | pm-batch | 122.6 ms .. 134.5 ms |
+| Chrome | S64-16K-full, main -> worker | pm-clone | 126.5 ms .. 132.5 ms |
+| Chrome | S64-16K-full, main -> worker | pm-transfer | 95.4 ms .. 107.0 ms |
+| Chrome | S64-16K-full, main -> worker | pm-batch | 185.5 ms .. 191.7 ms |
+| Chrome | S64-16K-full-light, main -> worker | pm-clone | 135.2 ms .. 138.3 ms |
+| Chrome | S64-16K-full-light, main -> worker | pm-transfer | 124.5 ms .. 126.8 ms |
+| Chrome | S64-16K-full-light, main -> worker | pm-batch | 200.9 ms .. 204.3 ms |
+| Chrome | S64-16K-full, worker -> main | pm-clone | 119.0 ms .. 128.6 ms |
+| Chrome | S64-16K-full, worker -> main | pm-transfer | 70.0 ms .. 78.8 ms |
+| Chrome | S64-16K-full, worker -> main | pm-batch | 178.2 ms .. 183.7 ms |
+| Chrome | S64-16K-full-light, worker -> main | pm-clone | 123.2 ms .. 125.3 ms |
+| Chrome | S64-16K-full-light, worker -> main | pm-transfer | 42.3 ms .. 54.0 ms |
+| Chrome | S64-16K-full-light, worker -> main | pm-batch | 164.5 ms .. 171.2 ms |
+| Chrome | SC, main -> worker | pm-batch | 288.7 ms .. 288.9 ms |
+| Chrome | SC, worker -> main | pm-batch | 288.4 ms .. 288.5 ms |
 
 ### A slot of a power of two against the same slot + 128 bytes (Node)
 

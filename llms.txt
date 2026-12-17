@@ -12,7 +12,7 @@
 > v1.3.0 adds shared mode: an opt-in SharedArrayBuffer + Atomics seqlock transport
 > for frameChannel with zero postMessage traffic, negotiated automatically and
 > falling back to the transferable ring when cross-origin isolation is absent.
-> Unreleased (next minor): mailbox, a lossless, bounded, single-producer /
+> Since 1.5.0: mailbox, a lossless, bounded, single-producer /
 > single-consumer record lane that returns FULL instead of dropping.
 
 ## Mental model
@@ -28,7 +28,7 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
 
 ## Core API (main thread)
 
-- `VERSION: string` -- the package version constant (currently `"1.4.0"`), kept in
+- `VERSION: string` -- the package version constant (currently `"1.5.0"`), kept in
   three-place sync with package.json and CHANGELOG.md. Named export from Worker.js.
 - `defineWorker(moduleFn, options?) -> WorkerHandle`
   - `moduleFn(ctx)` is `.toString()`-serialized into a Blob URL. It MUST be
@@ -217,7 +217,7 @@ producer).
   header is transient garbage, not retained, so a surviving-allocation gate reads
   ~0-0.28 B/frame for both. The win is throughput + no message traffic, not retained bytes.
 
-## mailbox (unreleased, next minor) -- lossless, bounded records
+## mailbox (since 1.5.0) -- lossless, bounded records
 
 `handle.mailbox(layout, options)` on main, `ctx.mailbox(layout, options)` in the worker,
 or `mailbox(transport, layout, options)`. One producer, one consumer, fixed capacity:
@@ -361,8 +361,9 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   told (FULL / RETIRED); without need of either, batch. Measured 2026-12-17 on one Apple
   M4 Pro (Node 26, Chromium 151, Firefox 153; not a law): batches (256 records per
   postMessage, 16 of the full-size ones) were ahead of the shared lane in 48 of 60 cases,
-  level in 9, behind in 3; one postMessage per record was behind it in 52, level in 4,
-  ahead in 4. Batches also made less garbage than a lane with watch() (Node, small
+  level in 9, behind in 3 (in Safari 27.2 and Chrome 159, run by hand against postMessage
+  only: ahead in 10 and 13 of 14, level in 4 and 1, behind in none); one postMessage
+  per record was behind it in 52, level in 4, ahead in 4. Batches also made less garbage than a lane with watch() (Node, small
   records, flat out). The message fallback carried fewer records than one plain
   postMessage per record in every flat-out case. After terminate() the lane lost up to
   1,000 accepted records where ringbuf.js, sabcom and Comlink lost none. Tables:

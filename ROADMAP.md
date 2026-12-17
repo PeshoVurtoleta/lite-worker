@@ -1,8 +1,8 @@
 # lite-worker roadmap
 
-Baseline: 1.4.0 (`7558bac`) is the last release. `main` holds unreleased work on
-top of it: CHANGELOG `[Unreleased]`, with the SPSC mailbox of track M (M3 done, M4
-measured) and the fixes of the prerelease audit.
+Baseline: 1.5.0 (tag `v1.5.0`, `Worker.js` sha256 `9ee37b9a`) is the last release:
+the SPSC mailbox of track M (M3 done, M4 measured) and the fixes of the prerelease
+audit. The release before it is 1.4.0 (`7558bac`).
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -50,7 +50,7 @@ them is `decisions/0002-mailbox.md` (M-01 to M-12).
   lane), so a dead worker's slab retires with its lane.
 - **M-D6** The transfer fallback keeps FULL: same CAP, a credit window
   returned in one ack per drain.
-- **E1** `llms.txt:198` fixed now (`[Unreleased]`); no docs-only release.
+- **E1** `llms.txt:198` fixed now (`[Unreleased]`, released in 1.5.0); no docs-only release.
 
 ## Track M -- lossless cross-thread mailbox (design settled 2026-10-18; M3 done, M4 measured)
 
@@ -238,7 +238,7 @@ in a later minor.
    B0 parity vectors first, then SPSC lanes (Int32 / Float64), the
    slab, `mailbox()` roles in both directions, both wake-up paths, lifecycle
    retire, transfer fallback.
-5. **M4** (measured 2026-12-17 on 24cddcc, `bench/RESULTS.md`; Safari and Chrome not run): the
+5. **M4** (measured 2026-12-17 on 24cddcc, `bench/RESULTS.md`; Safari 27.2 and Chrome 159 by hand, the A/B against `postMessage` only): the
    A/B against `postMessage` on Node and in browsers, REPORTED (no timing gate, Q-T1). The README, llms.txt,
    `Worker.d.ts` and CHANGELOG text of the SPSC lane is written (2026-12-15) and
    credits Lamport; the credit to Vyukov comes with his queue, in M5.
@@ -250,7 +250,7 @@ in a later minor.
 
 Line numbers of `Worker.js` and `Worker.d.ts` in this section are those of 1.4.0.
 
-- FIXED 2026-10-18 (CHANGELOG `[Unreleased]`; no docs-only release):
+- FIXED 2026-10-18 (CHANGELOG `[Unreleased]`, released in 1.5.0; no docs-only release):
   `llms.txt:198` listed `WorkerHandle` as a runtime export. It is declared only
   in `Worker.d.ts:97`, not exported at runtime; the runtime exports are `VERSION` (`Worker.js:16`),
   `defineWorker` (`:807`), `frameChannel` (`:831`) and the default (`:835`).
