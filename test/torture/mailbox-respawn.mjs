@@ -74,7 +74,7 @@ const A_ONMSG = "w.onmessage = null;";
 const A_ONERR = "w.onerror = null;";
 const A_CLEAR = "this._h.clear();";
 const A_RAW = "this._raw.clear();";
-const A_COPY = "hc = new Int32Array(96);";
+const A_COPY = "hc[32] = Atomics.load(i32, 32);";
 const A_RETIRE = "hold.producer.forEach(function (f) { if (f !== null) f(); });";
 const T_RETIRE = "hold.producer.forEach(function (f) { if (f !== null) { (hold.kept ||= []).push(f); f(); } });";
 const A_SEALOFF = "else i32 = hc;\n    }\n    offAll(os, orr, null, null, false);";
@@ -380,7 +380,7 @@ async function l7Tier() {
 
   // seal() keeps the SAB header instead of a copy: the record written after the
   // end is delivered, at once and again while the next thread runs.
-  const alias = await mutant(A_COPY, "hc = i32;");
+  const alias = await mutant(A_COPY, "hc = i32; " + A_COPY);
   control("C-seal, at the end", await reasonOf(() => l7Run(alias, ["terminate"], null)), "M7 g1 terminate: the old drain() gave 6,0, not 5,0");
   soft = [];
   const again = await reasonOf(() => l7Run(alias, ["terminate", "bye"], soft));

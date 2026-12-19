@@ -2406,21 +2406,22 @@ test("U3-3. buffers that come back take the place of detached ones in the pool; 
   t.pump(); assert.equal(u2val(t.c), 41, "(b) the last value is read");
 });
 
+// F23: a disposed consumer that held a frame says hello itself. These schedules need the new consumer's hello to be the first (a, b) or the second (c), so that one is dropped.
 test("U3-4. a new consumer's hello counts only the live buffers: the producer gets back what is lost, and nothing it already has (a: both detached, b: one detached, c: a pool that is not full, a question still open)", () => {
-  const s = u3S(); s.c.dispose(); s.pump(); s.p1.dispose();
+  const s = u3S(); s.c.dispose(); s.a.q.length = 0; s.pump(); s.p1.dispose();
   const c2 = frameChannel(s.b, U2L, u2o("consumer", "transfer", 2)); s.pump();
   assert.equal(s.p2.free, 2, "(a) free after the new consumer");
   assert.equal(u3writable(s.p2, 30), 2, "(a) writable");
   s.pump(); assert.equal(u2val(c2), 31, "(a) the new consumer reads the last value");
   assert.equal(s.p2.free + 1, 2, "(a) free + held === count; free " + s.p2.free);
-  const t = u3S0(); u3put(t.p1, 6); t.c.dispose(); t.pump(); t.p1.dispose();
+  const t = u3S0(); u3put(t.p1, 6); t.c.dispose(); t.a.q.length = 0; t.pump(); t.p1.dispose();
   const sizes = [], restore = u2watchAB(sizes); let c3;
   try { c3 = frameChannel(t.b, U2L, u2o("consumer", "transfer", 2)); t.pump(); } finally { restore(); }
   assert.equal(sizes.filter((n) => n === 16).length, 1, "(b) 16-byte ArrayBuffers allocated for building the consumer; sizes " + sizes);
   assert.equal(u3writable(t.p2, 40), 2, "(b) writable");
   void c3;
   // (c) p2 has one buffer out; a first hello is asked and never answered; then p1 sends the buffer p2 still lists; then the new consumer
-  const u = u3S0(); u3put(u.p2, 8); u.c.dispose(); u.b.post("lw:fc:hello", null); u.a.step(); u3put(u.p1, 6); u.pump(); u.p1.dispose();
+  const u = u3S0(); u3put(u.p2, 8); u.c.dispose(); u.a.q.length = 0; u.b.post("lw:fc:hello", null); u.a.step(); u3put(u.p1, 6); u.pump(); u.p1.dispose();
   assert.equal(u.p2.free, 1, "(c) control: the pool is not full at the second hello");
   const c4 = frameChannel(u.b, U2L, u2o("consumer", "transfer", 2)); u.pump();
   assert.equal(u3writable(u.p2, 50), 2, "(c) writable");
@@ -2527,3 +2528,488 @@ test("U3-8. seeded fuzz, 5 rows x 300 schedules: two ring producers overlap, one
   assert.ok(replaced >= 200, "consumers replaced inside overlaps: " + replaced);
   assert.ok(survivors[0] >= 600 && survivors[1] >= 600, "survivors p1 / p2: " + survivors);
 });
+
+// ===========================================================================
+// W8-F23 (wave 8, lane A, F23): two consumers of one ring on one transport; a disposed consumer must ask for the buffer it
+// held; a consumer must not send a buffer twice. Expected values come from the F23 plan's ASSERTIONS (tests W8-F23-1 .. 10)
+// and the pool rule (count buffers, none lost, none made twice), by hand, never from a run. Deterministic bus (u2bus),
+// 16-byte frames (U2L), mode "transfer". A local pump catches and counts the throws other than "user" (st.thr) and the
+// "user" ones (st.user). "(guard)" = also passes on 9ee37b9a.
+// ===========================================================================
+function w8bus() {
+  const s = u2bus(), st = { thr: 0, user: 0, last: "" };
+  const step = (t) => { try { return t.step(); } catch (e) { if (e && e.message === "user") st.user++; else { st.thr++; st.last = String(e && e.message); } return true; } };
+  const pump = (max = 1000) => { let n = 0; while (n < max && (s.a.q.length || s.b.q.length)) { if (step(s.a)) n++; if (step(s.b)) n++; } return n; };
+  return { a: s.a, b: s.b, st, step, pump };
+}
+const w8cons = (b, count, onFrame) => frameChannel(b, U2L, onFrame ? { ...u2o("consumer", "transfer", count), onFrame } : u2o("consumer", "transfer", count));
+const w8prod = (a, count) => frameChannel(a, U2L, u2o("producer", "transfer", count));
+const w8n = (t, type) => t.posted.filter((x) => x === type).length;
+const w8HELLO = "lw:fc:hello", w8MARK = "lw:fc:sab";
+const w8built16 = (sizes) => sizes.filter((n) => n === 16).length;
+// 20 frames 101 .. 120 from p, a pump after each, read through c: none throws, all true, the last read is 120
+function w8tail(B, p, c, tag) {
+  let ok = 0, thr = 0, last = null;
+  for (let i = 1; i <= 20; i++) { const r = u3try(p, 100 + i); if (r === true) ok++; else if (r === "T") thr++; B.pump(); const v = u2val(c); if (v !== null) last = v; }
+  assert.equal(thr, 0, tag + ": produce() threw " + thr + " of 20");
+  assert.equal(B.st.thr, 0, tag + ": throws in the handlers: " + B.st.thr + " (" + B.st.last + ")");
+  assert.equal(ok, 20, tag + ": produce() true " + ok + " of 20");
+  assert.equal(last, 120, tag + ": the last frame read");
+}
+// c1 and c2 on one ring, `before` frames read by c1 alone, c2 built, `over` frames in the overlap, a pump after each
+function w8overlap(count, before, over, tag) {
+  const B = w8bus(), { a, b, pump } = B;
+  const c1 = w8cons(b, count), p = w8prod(a, count); pump();
+  for (let i = 0; i < before; i++) { assert.equal(u3try(p, 10 + i), true, tag + ": a frame before the overlap"); pump(); u2val(c1); }
+  const c2 = w8cons(b, count); pump();
+  const sizes = [], restore = u2watchAB(sizes), posts0 = a.posted.length + b.posted.length;
+  let both = 0;
+  try {
+    for (let i = 0; i < over; i++) {
+      assert.equal(u3try(p, 50 + i), true, tag + ": a frame in the overlap");
+      pump();
+      const v1 = u2val(c1), v2 = u2val(c2);
+      assert.equal(v1, 50 + i, tag + ": c1 reads overlap frame " + i); assert.equal(v2, 50 + i, tag + ": c2 reads overlap frame " + i);
+      both++;
+    }
+  } finally { restore(); }
+  return { B, c1, c2, p, both, built: w8built16(sizes), posts: a.posted.length + b.posted.length - posts0 };
+}
+
+test("W8-F23-1. two consumers of one ring, the old one disposed: the new one goes on with no throw, 20 frames true, the last read, free === count - 1 (24 cells)", () => {
+  let cells = 0, bothTotal = 0;
+  for (const count of [2, 3]) for (const before of [0, 1, 3]) for (const over of [0, 1, 3, 8]) {
+    const tag = "count " + count + ", " + before + " frames before, " + over + " in the overlap";
+    const o = w8overlap(count, before, over, tag);
+    assert.equal(o.B.st.thr, 0, tag + ": throws in the overlap: " + o.B.st.thr + " (" + o.B.st.last + ")");
+    o.c1.dispose(); o.B.pump();
+    w8tail(o.B, o.p, o.c2, tag + " after c1.dispose()");
+    assert.equal(o.p.free, count - 1, tag + ": free at rest (c2 holds one)");
+    bothTotal += o.both; cells++;
+  }
+  assert.equal(cells, 24);
+  // non-vacuity: the overlap frames were really read by both (2 counts x 3 x (0 + 1 + 3 + 8) = 72); without them the cells prove only the lone case
+  assert.equal(bothTotal, 72, "overlap frames read by both consumers");
+});
+
+test("W8-F23-2. two consumers of one ring, none disposed: both read every value, and from the pump after the second was built there are 0 typed messages and 0 ArrayBuffers built (24 cells)", () => {
+  let cells = 0, bothTotal = 0;
+  for (const count of [2, 3]) for (const before of [0, 1, 3]) for (const over of [0, 1, 3, 8]) {
+    const tag = "count " + count + ", " + before + " frames before, " + over + " in the overlap";
+    const o = w8overlap(count, before, over, tag);
+    assert.equal(o.posts, 0, tag + ": typed messages in the overlap");
+    assert.equal(o.built, 0, tag + ": 16-byte ArrayBuffers built in the overlap");
+    assert.equal(o.B.st.thr, 0, tag + ": throws in the overlap: " + o.B.st.thr + " (" + o.B.st.last + ")");
+    bothTotal += o.both; cells++;
+  }
+  assert.equal(cells, 24); assert.equal(bothTotal, 72, "overlap frames read by both consumers (non-vacuity)");
+});
+
+test("W8-F23-3. a consumer disposed with a frame held asks for it: the lost buffer is built once, nothing the others hold or have is built, and 20 frames then flow ((a) .. (d))", () => {
+  const dispose = (B, c) => { const sizes = [], restore = u2watchAB(sizes); try { c.dispose(); B.pump(); } finally { restore(); } return w8built16(sizes); };
+  for (const count of [2, 3]) {
+    // (a) c1 holds a frame, c2 none: the one buffer is built
+    let B = w8bus(), { a, b, pump } = B, c1 = w8cons(b, count), p = w8prod(a, count); pump();
+    u3put(p, 1); pump(); assert.equal(u2val(c1), 1, "(a) control: c1 holds frame 1");
+    let c2 = w8cons(b, count); pump(); assert.equal(u2val(c2), null, "(a) control: c2 holds none");
+    assert.equal(dispose(B, c1), 1, "(a) count " + count + ": 16-byte ArrayBuffers built");
+    assert.equal(p.free, count, "(a) count " + count + ": free");
+    w8tail(B, p, c2, "(a) count " + count);
+    // (d) both hold a live frame: nothing is lost
+    B = w8bus(); ({ a, b, pump } = B); c1 = w8cons(b, count); c2 = w8cons(b, count); p = w8prod(a, count); pump();
+    u3put(p, 1); pump(); assert.equal(u2val(c1), 1, "(d) control: c1 holds it"); assert.equal(u2val(c2), 1, "(d) control: c2 holds it");
+    assert.equal(dispose(B, c1), 0, "(d) count " + count + ": 16-byte ArrayBuffers built");
+    assert.equal(p.free, count - 1, "(d) count " + count + ": free");
+    w8tail(B, p, c2, "(d) count " + count);
+  }
+  {
+    // (b) count 3: c1 holds one, two more are in flight to it when it is disposed: one is built, c2 reads the newest
+    const B = w8bus(), { a, b, pump } = B, c1 = w8cons(b, 3), p = w8prod(a, 3); pump();
+    u3put(p, 1); pump(); assert.equal(u2val(c1), 1, "(b) control: c1 holds frame 1");
+    const c2 = w8cons(b, 3); pump();
+    assert.equal(u3try(p, 2), true); assert.equal(u3try(p, 3), true); assert.equal(p.free, 0, "(b) control: all three buffers are out");
+    assert.equal(dispose(B, c1), 1, "(b) 16-byte ArrayBuffers built");
+    assert.equal(p.free, 2, "(b) free (c2 holds the newest)");
+    assert.equal(u2val(c2), 3, "(b) c2 reads the newest");
+    w8tail(B, p, c2, "(b)");
+  }
+  {
+    // (c) count 2: both hold the same frame and the user transferred its buffer away: one is built (the other buffer is the live one)
+    const B = w8bus(), { a, b, pump } = B, c1 = w8cons(b, 2), c2 = w8cons(b, 2), p = w8prod(a, 2); pump();
+    u3put(p, 1); pump();
+    const v = c1.read(); assert.equal(v[0], 1, "(c) control: c1 holds frame 1"); assert.equal(u2val(c2), 1, "(c) control: c2 holds it too");
+    structuredClone(v.buffer, { transfer: [v.buffer] });
+    assert.equal(v.length, 0, "(c) control: the buffer is gone");
+    assert.equal(dispose(B, c1), 1, "(c) 16-byte ArrayBuffers built");
+    assert.equal(p.free, 2, "(c) free");
+    w8tail(B, p, c2, "(c)");
+  }
+});
+
+test("W8-F23-4. the first consumer's onFrame throws \"user\" at value 2 so the second never gets it: after c1.dispose() the lost buffer is built (free 2) and 20 frames flow", () => {
+  const B = w8bus(), { a, b, pump } = B;
+  const c1 = w8cons(b, 2, (v) => { if (v[0] === 2) throw new Error("user"); }), c2 = w8cons(b, 2), p = w8prod(a, 2); pump();
+  u3put(p, 1); pump(); assert.equal(u2val(c1), 1, "control: c1 holds frame 1"); assert.equal(u2val(c2), 1, "control: c2 holds frame 1");
+  u3put(p, 2); pump();
+  assert.equal(B.st.user, 1, "control: the handler of c1 threw \"user\" once");
+  assert.notEqual(u2val(c2), 2, "control: c2 never got frame 2");
+  c1.dispose(); pump();
+  assert.equal(p.free, 2, "free after c1.dispose() (count 2, c2 holds none that is live)");
+  w8tail(B, p, c2, "after c1.dispose()");
+});
+
+test("W8-F23-5. the typed messages of dispose() are bounded: (a) lone, held a frame: 1 hello, 1 mark, then silence; one survivor: 2 hellos, 1 mark; (b) no frame: 0; (c) shared: 0; (d) bare transport: no throw; (e) post() without on(): 0 posts", () => {
+  const delta = (B, f) => { const { a, b } = B, h0 = w8n(b, w8HELLO), m0 = w8n(a, w8MARK), t0 = a.posted.length + b.posted.length; const n = f(); return { h: w8n(b, w8HELLO) - h0, m: w8n(a, w8MARK) - m0, t: a.posted.length + b.posted.length - t0, n }; };
+  { // (a) lone
+    const B = w8bus(), c = w8cons(B.b, 2), p = w8prod(B.a, 2); B.pump(); u3put(p, 1); B.pump(); assert.equal(u2val(c), 1, "(a) control: it holds a frame");
+    const d = delta(B, () => { c.dispose(); return B.pump(5000); });
+    assert.ok(d.n < 50, "(a) messages after dispose(): " + d.n); assert.equal(d.h, 1, "(a) hellos"); assert.equal(d.m, 1, "(a) marks");
+    const e = delta(B, () => { c.dispose(); return B.pump(5000); });
+    assert.equal(e.t, 0, "(a) a second dispose() posted " + e.t); assert.equal(e.n, 0, "(a) a second dispose() set " + e.n + " messages going");
+    // with one survivor, which answers the mark with a hello of its own
+    const C = w8bus(), c1 = w8cons(C.b, 2), c2 = w8cons(C.b, 2), q = w8prod(C.a, 2); C.pump(); u3put(q, 1); C.pump();
+    assert.equal(u2val(c1), 1, "(a) control: c1 holds a frame"); assert.equal(u2val(c2), 1, "(a) control: c2 holds a frame");
+    const f = delta(C, () => { c1.dispose(); return C.pump(5000); });
+    assert.ok(f.n < 50, "(a) survivor: messages after dispose(): " + f.n); assert.equal(f.h, 2, "(a) survivor: hellos"); assert.equal(f.m, 1, "(a) survivor: marks");
+    assert.equal(C.st.thr, 0, "(a) throws"); assert.equal(B.st.thr, 0);
+  }
+  { // (b) never had a frame
+    const B = w8bus(), c = w8cons(B.b, 2), p = w8prod(B.a, 2); B.pump(); void p;
+    const d = delta(B, () => { c.dispose(); return B.pump(5000); });
+    assert.equal(d.t, 0, "(b) typed messages from the dispose() of a consumer with no frame"); assert.equal(d.n, 0, "(b) messages");
+  }
+  if (SAB_OK) { // (c) shared
+    const B = w8bus(), c = frameChannel(B.b, U2L, u2o("consumer", "auto")), p = frameChannel(B.a, U2L, u2o("producer", "auto")); B.pump();
+    assert.equal(c.mode, "shared", "(c) control: attached"); p.produce((s) => s.fill(5)); assert.equal(u2val(c), 5, "(c) control: it read a frame");
+    const d = delta(B, () => { c.dispose(); return B.pump(5000); });
+    assert.equal(d.t, 0, "(c) typed messages from the dispose() of a shared consumer"); assert.equal(d.n, 0, "(c) messages");
+  }
+  { // (d) bare transport: { send, onRaw } only
+    const mk = () => ({ _r: new Set(), q: [], other: null, onRaw(fn) { this._r.add(fn); return () => this._r.delete(fn); },
+      send(buf) { const ab = buf instanceof ArrayBuffer ? buf : buf.buffer; this.other.q.push(structuredClone(ab, { transfer: [ab] })); },
+      step() { const m = this.q.shift(); if (!m) return false; [...this._r].forEach((f) => f(m)); return true; } });
+    const a = mk(), b = mk(); a.other = b; b.other = a;
+    const c = frameChannel(b, U2L, u2o("consumer", "transfer", 2)), p = frameChannel(a, U2L, u2o("producer", "transfer", 2));
+    u3put(p, 1); b.step(); assert.equal(u2val(c), 1, "(d) control: it holds a frame");
+    assert.doesNotThrow(() => c.dispose(), "(d) dispose() on a bare transport"); assert.doesNotThrow(() => c.dispose(), "(d) a second dispose()");
+  }
+  { // (e) post() but no on()
+    let posts = 0;
+    const mk = () => ({ _r: new Set(), q: [], other: null, onRaw(fn) { this._r.add(fn); return () => this._r.delete(fn); }, post() { posts++; },
+      send(buf) { const ab = buf instanceof ArrayBuffer ? buf : buf.buffer; this.other.q.push(structuredClone(ab, { transfer: [ab] })); },
+      step() { const m = this.q.shift(); if (!m) return false; [...this._r].forEach((f) => f(m)); return true; } });
+    const a = mk(), b = mk(); a.other = b; b.other = a;
+    const c = frameChannel(b, U2L, u2o("consumer", "transfer", 2)), p = frameChannel(a, U2L, u2o("producer", "transfer", 2));
+    u3put(p, 1); b.step(); assert.equal(u2val(c), 1, "(e) control: it holds a frame");
+    c.dispose();
+    assert.equal(posts, 0, "(e) posts on a transport with no on()");
+  }
+});
+
+test("W8-F23-6. the ask of dispose() comes after the teardown and stays inside dispose(): a throwing post is called once with 0 raw and 0 sab listeners and read() null; a throwing raw off() comes out, the hello is still posted, the sab listener is gone", () => {
+  { // post throws on the plain hello
+    const B = w8bus(), { a, b, pump } = B, c = w8cons(b, 2), p = w8prod(a, 2); pump(); u3put(p, 1); pump(); assert.equal(u2val(c), 1, "control: it holds a frame");
+    const seen = [];
+    b.boom = (t, d) => { if (t === w8HELLO && (d === null || d === undefined)) { seen.push({ raw: b._r.size, sab: b._t.has(w8MARK) ? b._t.get(w8MARK).size : 0, read: c.read() }); return true; } return false; };
+    assert.doesNotThrow(() => c.dispose(), "dispose() with a throwing post");
+    assert.equal(seen.length, 1, "the plain hello was attempted " + seen.length + " times");
+    assert.equal(seen[0].raw, 0, "raw listeners left when the hello was posted"); assert.equal(seen[0].sab, 0, "lw:fc:sab listeners left when the hello was posted");
+    assert.equal(seen[0].read, null, "read() when the hello was posted");
+  }
+  { // raw off() throws
+    const B = w8bus(), { a, b, pump } = B, E = new Error("off boom"), orig = b.onRaw;
+    let offBoom = false;
+    b.onRaw = function (fn) { const off = orig.call(b, fn); return () => { off(); if (offBoom) throw E; }; };
+    const c = w8cons(b, 2), p = w8prod(a, 2); pump(); u3put(p, 1); pump(); assert.equal(u2val(c), 1, "control: it holds a frame");
+    const h0 = w8n(b, w8HELLO); let got = null;
+    offBoom = true;
+    try { c.dispose(); } catch (e) { got = e; }
+    assert.equal(got, E, "the error of off() comes out of dispose(), got " + got);
+    assert.equal(w8n(b, w8HELLO) - h0, 1, "the hello is still posted");
+    assert.equal(b._t.has(w8MARK) ? b._t.get(w8MARK).size : 0, 0, "the lw:fc:sab listener is gone");
+  }
+  { // the off() of the sab listener throws
+    const B = w8bus(), { a, b, pump } = B, E = new Error("sab off boom"), orig = b.on;
+    let offBoom = false;
+    b.on = function (t, fn) { const off = orig.call(b, t, fn); return () => { off(); if (offBoom) throw E; }; };
+    const c = w8cons(b, 2), p = w8prod(a, 2); pump(); u3put(p, 1); pump(); assert.equal(u2val(c), 1, "control: it holds a frame");
+    const h0 = w8n(b, w8HELLO); let got = null;
+    offBoom = true;
+    try { c.dispose(); } catch (e) { got = e; }
+    assert.equal(got, E, "the error of the sab listener's off() comes out of dispose(), got " + got);
+    assert.equal(w8n(b, w8HELLO) - h0, 1, "the hello is still posted"); assert.equal(b._r.size, 0, "raw listeners left");
+  }
+});
+
+test("W8-F23-7. (guard) what dispose() must not change: a held view stays readable; the survivor reads; another size builds nothing; a shared pair beside a ring pair stays quiet; a throwing send() on a live buffer comes out and keeps frame 1", () => {
+  { // (a) a view read before dispose() stays readable
+    const B = w8bus(), c = w8cons(B.b, 2), p = w8prod(B.a, 2); B.pump(); u3put(p, 7); B.pump();
+    const v = c.read(); assert.equal(v[0], 7, "control"); c.dispose(); B.pump();
+    assert.equal(v.length, 4, "(a) the view's length after dispose()"); assert.equal(v[0], 7, "(a) the value in the view after dispose()");
+  }
+  { // (b) the survivor reads (read() and readInto()) after c1.dispose()
+    const B = w8bus(), c1 = w8cons(B.b, 2), c2 = w8cons(B.b, 2), p = w8prod(B.a, 2); B.pump(); u3put(p, 9); B.pump();
+    c1.dispose(); B.pump();
+    assert.equal(u2val(c2), 9, "(b) read()"); const dst = new Float32Array(4);
+    assert.equal(c2.readInto(dst), true, "(b) readInto()"); assert.equal(dst[0], 9, "(b) readInto() copied the frame");
+  }
+  { // (c) two sizes: rebuilding the consumer of the second size, 100 times, builds nothing of the first
+    const B = w8bus(), { a, b, pump } = B, L1 = { stride: 1, capacity: 1 }, L2 = { stride: 1, capacity: 2 };   // 4 and 8 bytes
+    const p1 = frameChannel(a, L1, u2o("producer", "transfer", 2)), p2 = frameChannel(a, L2, u2o("producer", "transfer", 2)), c1 = frameChannel(b, L1, u2o("consumer", "transfer", 2));
+    pump(); p1.produce((s) => s.fill(1)); pump(); assert.equal(p1.free, 1, "(c) control: c1 holds one of the 2 buffers");
+    const sizes = [], restore = u2watchAB(sizes); let held = 0;
+    try { for (let i = 0; i < 100; i++) { const c2 = frameChannel(b, L2, u2o("consumer", "transfer", 2)); pump(); p2.produce((s) => s.fill(i)); pump(); if (c2.read()) held++; c2.dispose(); pump(); } } finally { restore(); }
+    assert.equal(held, 100, "(c) control: the rebuilt consumer held a frame when disposed");
+    assert.equal(sizes.filter((n) => n === 4).length, 0, "(c) ArrayBuffers of the first size built"); assert.equal(p1.free, 1, "(c) the first pool is unchanged");
+    assert.ok(p2.free <= 2, "(c) second pool free " + p2.free); assert.equal(B.st.thr, 0, "(c) throws"); void c1;
+  }
+  if (SAB_OK) { // (d) shared pair beside a ring pair, the ring consumer disposed, the shared producer live and then ended
+    const B = w8bus(), { a, b, pump } = B;
+    const c = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto"));
+    const d = frameChannel(b, U2L2, u2o("consumer", "transfer")), r = frameChannel(a, U2L2, u2o("producer", "transfer")); pump();
+    assert.equal(c.mode, "shared", "(d) control: the shared pair attached");
+    r.produce((s) => s.fill(1)); p.produce((s) => s.fill(7)); pump(); assert.ok(d.read(), "(d) control: the ring consumer holds a frame"); assert.equal(u2val(c), 7, "(d) control: the shared frame");
+    d.dispose(); const n1 = pump(5000); p.dispose(); const n2 = pump(5000);
+    assert.ok(n1 < 50 && n2 < 50, "(d) messages: " + n1 + " after the ring dispose(), " + n2 + " after the end");
+    assert.equal(c.mode, "shared", "(d) the shared consumer's mode"); assert.equal(u2val(c), 7, "(d) the shared consumer still reads its last frame");
+  }
+  { // (e) a send() that throws on a live buffer: the error comes out, frame 1 stays
+    const B = w8bus(), { a, b, pump } = B, E = new Error("send boom"), c = w8cons(b, 2), p = w8prod(a, 2); pump();
+    u3put(p, 1); pump(); const v = c.read(); assert.equal(v[0], 1, "control: frame 1 held");
+    const send = b.send; b.send = function () { throw E; };
+    u3put(p, 2); let got = null;
+    try { b.step(); } catch (e) { got = e; } finally { b.send = send; }
+    assert.equal(got, E, "the error of send() comes out, got " + got);
+    assert.equal(v.length, 4, "frame 1's buffer is still live"); assert.equal(u2val(c), 1, "frame 1 stays");
+  }
+});
+
+test("W8-F23-8. a consumer disposed inside an onFrame, at value 3 (c1's own, c1's disposing c2, c2's disposing c1), count 2 and 3: 0 throws, 0 ArrayBuffers built, 20 frames read, free === count - 1", () => {
+  let cells = 0;
+  for (const count of [2, 3]) for (const who of ["c1 disposes c1", "c1 disposes c2", "c2 disposes c1"]) {
+    const tag = "count " + count + ", " + who, B = w8bus(), { a, b, pump } = B; let c1 = null, c2 = null, fired = 0;
+    const act = (v, me) => { if (v[0] === 3 && ((who === "c1 disposes c1" && me === 1) || (who === "c1 disposes c2" && me === 1) || (who === "c2 disposes c1" && me === 2))) { fired++; (who === "c1 disposes c2" ? c2 : c1).dispose(); } };
+    c1 = w8cons(b, count, (v) => act(v, 1)); c2 = w8cons(b, count, (v) => act(v, 2)); const p = w8prod(a, count); pump();
+    const surv = who === "c1 disposes c2" ? c1 : c2, sizes = [], restore = u2watchAB(sizes);
+    try {
+      u3put(p, 1); pump(); u3put(p, 2); pump(); assert.equal(u2val(c2), 2, tag + ": control: both read frame 2"); assert.equal(u2val(c1), 2);
+      u3put(p, 3); pump(); assert.equal(fired, 1, tag + ": control: the dispose ran inside the onFrame once");
+      let ok = 0, read = 0;
+      for (let i = 1; i <= 20; i++) { if (u3try(p, 100 + i) === true) ok++; pump(); if (u2val(surv) === 100 + i) read++; }
+      assert.equal(ok, 20, tag + ": produce() true"); assert.equal(read, 20, tag + ": frames read by the survivor");
+    } finally { restore(); }
+    assert.equal(B.st.thr, 0, tag + ": throws: " + B.st.thr + " (" + B.st.last + ")");
+    assert.equal(w8built16(sizes), 0, tag + ": 16-byte ArrayBuffers built");
+    assert.equal(p.free, count - 1, tag + ": free at rest"); cells++;
+  }
+  assert.equal(cells, 6);
+});
+
+test("W8-F23-9. seeded fuzz, 4 rows x 300 (one or two producers x plain or throwing onFrame), 1 to 3 consumers, one survivor: no throw, the last of 12 frames read, writable + held >= count (=== with one producer), free <= count at every step, the pump never at its cap", () => {
+  const rows = [[1, false], [1, true], [2, false], [2, true]], N = 300, CAP = 1000;
+  let schedules = 0, multi = 0, heldDisposed = 0, userThrows = 0, bothSent = 0, exact = 0;
+  for (let ri = 0; ri < rows.length; ri++) {
+    const [np, thrw] = rows[ri];
+    for (let r = 0; r < N; r++) {
+      const seed = Math.imul(0x85EBCA6B, ri * 1000 + r + 1) >>> 0;
+      const rs = u3rng(seed), ro = u3rng(seed ^ 0x5bd1e995), rv = u3rng(seed ^ 0x1b873593), rt = u3rng(seed ^ 0x27d4eb2f);   // four independent streams
+      const I = (g, n) => Math.floor(g() * n), count = 2 + I(rs, 3), nc = 1 + I(rs, 3), pre = I(rs, 4), surv = I(rv, nc), deadP = I(rv, 2), len = 4 + I(ro, 30);
+      const where = (step) => "row " + ri + " seed " + seed + " count " + count + " consumers " + nc + " survivor " + surv + " step " + step + ": ";
+      const B = w8bus(), { a, b } = B; let step = "build", live = thrw;
+      const pump = () => { const n = B.pump(CAP); assert.ok(n < CAP, where(step) + "the pump reached its cap"); return n; };
+      const cs = []; for (let i = 0; i < nc; i++) cs.push(w8cons(b, count, thrw ? () => { if (live && rt() < 0.25) throw new Error("user"); } : undefined));
+      const p1 = w8prod(a, count); pump();
+      const ps = [p1], chk = () => { for (const q of ps) assert.ok(q.free <= count, where(step) + "free " + q.free + " > count"); };
+      const put = (p, v) => { const x = u3try(p, v); assert.notEqual(x, "T", where(step) + "produce() threw"); return x; };
+      step = "prefix"; for (let i = pre; i > 0; i--) { put(p1, 1); if (ro() < 0.5) B.step(a); if (ro() < 0.5) B.step(b); }
+      let p2 = null; if (np === 2) { p2 = w8prod(a, count); ps.push(p2); }
+      const alive = cs.map(() => true); let s1 = 0, s2 = 0;
+      for (let i = 0; i < len; i++) {
+        const k = I(ro, 12); step = "overlap " + i + " op " + k;
+        if (k < 3) { if (put(p1, 2) === true) s1++; } else if (k < 5) { if (put(p2 || p1, 3) === true && p2) s2++; }
+        else if (k < 7) B.step(a); else if (k < 9) B.step(b); else if (k < 10) { const j = I(ro, nc); if (alive[j]) cs[j].read(); }
+        else if (k < 11) { const j = I(ro, nc); if (j !== surv && alive[j]) { if (cs[j].read()) heldDisposed++; cs[j].dispose(); alive[j] = false; } }
+        else { B.step(a); B.step(b); }
+        chk();
+      }
+      live = false; if (alive.filter(Boolean).length >= 2) multi++; if (s1 && s2) bothSent++;
+      step = "end"; for (let j = 0; j < nc; j++) if (j !== surv && alive[j]) { if (cs[j].read()) heldDisposed++; cs[j].dispose(); alive[j] = false; }
+      let liveP = p1; if (p2) { const [dead, keep] = deadP ? [p2, p1] : [p1, p2]; dead.dispose(); ps.splice(ps.indexOf(dead), 1); liveP = keep; }
+      pump();
+      let last = null;
+      for (let i = 1; i <= 12; i++) { step = "frame " + i; put(liveP, 100 + i); pump(); last = u2val(cs[surv]); chk(); }
+      assert.equal(last, 112, where("12") + "the last frame read is " + last);
+      step = "at rest"; let w = 0; for (let i = 0; i < count + 2; i++) if (put(liveP, 9) === true) w++;
+      const held = cs[surv].read() ? 1 : 0;
+      if (np === 1) { assert.equal(w + held, count, where(step) + "writable " + w + " + held " + held + " !== count"); exact++; }
+      else assert.ok(w + held >= count, where(step) + "writable " + w + " + held " + held + " < count");
+      userThrows += B.st.user; assert.equal(B.st.thr, 0, where(step) + "throws: " + B.st.thr + " (" + B.st.last + ")");
+      schedules++;
+    }
+  }
+  assert.equal(schedules, 1200); assert.equal(exact, 600);
+  // not vacuous (floors from the generator: 2/3 of the schedules draw >= 2 consumers, a quarter of the deliveries throw in the throwing rows):
+  assert.ok(multi >= 500, "schedules with >= 2 consumers alive at the end of the overlap: " + multi + " of 1200");
+  assert.ok(heldDisposed >= 300, "consumers disposed while holding a frame: " + heldDisposed);
+  assert.ok(userThrows >= 300, "onFrame throws that reached the pump: " + userThrows);
+  assert.ok(bothSent >= 300, "two-producer schedules in which both producers sent: " + bothSent + " of 600");
+});
+
+test("W8-F23-10. a lone consumer, count 3, the user transfers away every frame's buffer: 3 frames read, 0 throws, the 4th produce() is false; after dispose() and a new consumer it reads 99 and free is 2", () => {
+  const B = w8bus(), { a, b, pump } = B, c = w8cons(b, 3), p = w8prod(a, 3); pump(); let read = 0;
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(u3try(p, i), true, "frame " + i + " sent"); pump();
+    const v = c.read(); assert.ok(v && v[0] === i, "frame " + i + " read"); read++;
+    structuredClone(v.buffer, { transfer: [v.buffer] });
+  }
+  assert.equal(read, 3, "frames read"); assert.equal(B.st.thr, 0, "throws: " + B.st.thr + " (" + B.st.last + ")");
+  assert.equal(u3try(p, 4), false, "the 4th produce(): every buffer is gone");
+  c.dispose(); const c2 = w8cons(b, 3); pump();
+  assert.equal(u3try(p, 99), true, "produce() after the new consumer"); pump();
+  assert.equal(u2val(c2), 99, "the new consumer reads 99"); assert.equal(p.free, 2, "free (count 3, the new consumer holds one)");
+  assert.equal(B.st.thr, 0, "throws after the new consumer: " + B.st.thr + " (" + B.st.last + ")");
+});
+
+test("W8-F23-11. the rules hold for a consumer in mode \"auto\" that runs on the ring and for a frame nobody has read: no throw and `dropped` counted in the overlap, the lost buffer built at dispose(), a detached frame not counted as held (4 cells)", () => {
+  let cells = 0;
+  for (const mode of ["transfer", "auto"]) for (const seen of [true, false]) {
+    const tag = mode + (seen ? ", frames read" : ", no frame read"), look = (c) => { if (seen) c.read(); };
+    const mk = (b, onFrame) => frameChannel(b, U2L, { ...u2o("consumer", mode, 2), onFrame });
+    { // both alive: the second one takes every frame and counts what it did not read
+      const B = w8bus(), c1 = mk(B.b), c2 = mk(B.b), p = w8prod(B.a, 2); B.pump();
+      for (let i = 1; i <= 4; i++) { assert.equal(u3try(p, i), true, tag + ": frame " + i + " sent"); B.pump(); look(c1); look(c2); }
+      assert.equal(c2.mode, "transfer", tag + ": control: on the ring"); assert.equal(B.st.thr, 0, tag + ": throws in the overlap: " + B.st.last);
+      assert.equal(c2.received, 4, tag + ": frames the second one took"); assert.equal(c2.dropped, seen ? 0 : 3, tag + ": dropped of the second one");
+    }
+    { // the old one holds a frame, the new one none
+      const B = w8bus(), c1 = mk(B.b), p = w8prod(B.a, 2); B.pump(); u3put(p, 1); B.pump(); look(c1); assert.equal(c1.received, 1, tag + ": control: c1 holds frame 1");
+      const c2 = mk(B.b); B.pump(); c1.dispose(); B.pump();
+      assert.equal(p.free, 2, tag + ": free after c1.dispose()"); w8tail(B, p, c2, tag);
+    }
+    { // the old one's onFrame throws at value 2: the new one stays on frame 1, which is detached
+      const B = w8bus(), c1 = mk(B.b, (v) => { if (v[0] === 2) throw new Error("user"); }), c2 = mk(B.b), p = w8prod(B.a, 2); B.pump();
+      u3put(p, 1); B.pump(); look(c2); u3put(p, 2); B.pump(); assert.equal(B.st.user, 1, tag + ": control: \"user\" once"); assert.equal(c2.received, 1, tag + ": control: c2 never got frame 2");
+      c1.dispose(); B.pump();
+      assert.equal(p.free, 2, tag + ": free, c2 holds a detached frame"); w8tail(B, p, c2, tag + ", detached");
+    }
+    cells++;
+  }
+  assert.equal(cells, 4);
+});
+
+// ===========================================================================
+// W8-F21 (wave 8, lane A, F21): frameChannel() on a destroyed WorkerHandle throws, as spawn() and mailbox() do.
+// Expected values come from the F21 ASSERTIONS (W8-F21-1 .. 4) and the three messages that exist in the old
+// source for the live-handle control (role, layout, mode), never from a run. "(guard)" = also passes on 9ee37b9a.
+// No imports are added: node:test, assert, defineWorker, frameChannel, withMock, u1spawn, u2pair, u2until, u2drive,
+// u2idle, SAB_OK and U2_FN-style worker bodies are the ones Worker.test.js already has.
+// ===========================================================================
+const W8F21_MSG = "lite-worker: handle destroyed; call defineWorker() again";
+// "threw <message>" or "returned"
+const w8f21try = (fn) => { try { fn(); return "returned"; } catch (e) { return "threw " + (e && e.message); } };
+// the three live-handle collections the old code leaves a channel in
+const w8f21sizes = (h) => [h._h.size, h._raw.size, h.__lwFc.size];
+// both spellings of one call: the method and the exported function
+const w8f21forms = [
+  ["method", (h, layout, o) => h.frameChannel(layout, o)],
+  ["function", (h, layout, o) => frameChannel(h, layout, o)]
+];
+// worker body (self-contained, it is serialized): producers by key, one consumer
+const W8F21_FN = (ctx) => {
+  const P = {}; let C = null;
+  ctx.on("mk", (o) => { P[o.k] = ctx.frameChannel(1, { role: "producer", capacity: 1, mode: o.mode }); return 1; });
+  ctx.on("put", (o) => P[o.k].produce((s) => s.fill(o.v)));
+  ctx.on("mkc", (o) => { C = ctx.frameChannel(1, { role: "consumer", capacity: 1, mode: o.mode }); return 1; });
+  ctx.on("rd", () => { const f = C.read(); return f === null ? null : f[0]; });
+};
+
+test("W8-F21-1. a destroyed handle: frameChannel(), both forms, both roles, auto and transfer, spawned or never, throws the destroyed message and leaves nothing on the handle (16 cells)", () => withMock(async () => {
+  const bad = [];
+  for (const [form, make] of w8f21forms) for (const role of ["producer", "consumer"]) for (const mode of ["auto", "transfer"]) for (const spawned of [false, true]) {
+    const cell = form + "/" + role + "/" + mode + "/" + (spawned ? "spawned" : "never");
+    const h = defineWorker(() => {});
+    if (spawned) h.spawn();
+    h.destroy();
+    let made = null;
+    const r = w8f21try(() => { made = make(h, 1, { role, capacity: 1, mode }); });
+    if (r !== "threw " + W8F21_MSG) bad.push(cell + ": " + r);
+    const s = w8f21sizes(h);
+    if (s.join() !== "0,0,0") bad.push(cell + ": [_h, _raw, __lwFc] sizes " + s.join());
+    if (made && typeof made.dispose === "function") made.dispose();
+  }
+  assert.deepEqual(bad, [], "failing cells:\n  " + bad.join("\n  "));
+}));
+
+test("W8-F21-2. a destroyed handle: a bad role, a missing layout and mode 'bogus' all give the destroyed message; on a live handle each gives its own (control)", () => {
+  // the three bad calls; each of them is valid in the other two fields
+  const calls = [
+    ["bad role", (make, h) => make(h, 1, { role: "nope", capacity: 1 }), "options.role"],
+    ["missing layout", (make, h) => make(h, undefined, { role: "consumer", capacity: 1 }), "frameChannel(layout)"],
+    ["mode bogus", (make, h) => make(h, 1, { role: "consumer", capacity: 1, mode: "bogus" }), "options.mode"]
+  ];
+  for (const [form, make] of w8f21forms) for (const [what, call, own] of calls) {
+    const live = defineWorker(() => {});
+    const rl = w8f21try(() => call(make, live));
+    assert.ok(rl.startsWith("threw ") && rl.includes(own) && !rl.includes("destroyed"), form + "/" + what + ": live handle (control): " + rl + ", wanted a message with '" + own + "'");
+    live.destroy();
+    for (const spawned of [false, true]) {
+      const h = defineWorker(() => {});
+      if (spawned) h.spawn();
+      h.destroy();
+      assert.equal(w8f21try(() => call(make, h)), "threw " + W8F21_MSG, form + "/" + what + "/" + (spawned ? "spawned" : "never") + ": destroyed handle");
+      assert.equal(w8f21sizes(h).join(), "0,0,0", form + "/" + what + ": nothing left on the handle");
+    }
+  }
+});
+
+// A channel built (a) before the first spawn() or (b) between terminate() and spawn() works in both directions.
+// "toWorker": a main producer, the consumer is in the worker. "toMain": a main consumer, the producer is in the worker.
+// produce() is called after spawn(), bounded by u2until (no fixed sleep). 2 forms x 2 directions x 2 modes per scenario.
+for (const scenario of ["before the first spawn()", "between terminate() and spawn()"]) {
+  test("W8-F21-3. (guard) channels built " + scenario + ", both forms and both directions, deliver a frame (8 cells)", { skip: !SAB_OK }, () => withMock(async () => {
+    const bad = [];
+    for (const [form, make] of w8f21forms) for (const dir of ["toWorker", "toMain"]) for (const mode of ["auto", "transfer"]) {
+      const cell = form + "/" + dir + "/" + mode;
+      const h = defineWorker(W8F21_FN);
+      let ch = null;
+      try {
+        if (scenario !== "before the first spawn()") { h.spawn(); h.terminate(); }
+        ch = make(h, 1, { role: dir === "toWorker" ? "producer" : "consumer", capacity: 1, mode });
+        h.spawn();
+        let got = null;
+        if (dir === "toWorker") {
+          await h.call("mkc", { mode });
+          const ok = await u2until(async () => { ch.produce((s) => s.fill(7)); await u2idle(); got = await h.call("rd"); return got === 7; });
+          if (!ok) bad.push(cell + ": the worker consumer read " + got + ", wanted 7");
+        } else {
+          await h.call("mk", { k: 1, mode });
+          if (!(await u2drive(h, ch, 1, 7))) bad.push(cell + ": the main consumer read " + (ch.read() && ch.read()[0]) + ", wanted 7");
+        }
+      } catch (e) { bad.push(cell + ": threw " + (e && e.message)); }
+      finally { if (ch) { try { ch.dispose(); } catch (e) { /* counted above */ } } h.destroy(); }
+    }
+    assert.deepEqual(bad, [], "failing cells:\n  " + bad.join("\n  "));
+  }));
+}
+
+test("W8-F21-4. (guard) a channel built before destroy() keeps its last frame and disposes without a throw; a foreign transport with _dead: true is accepted", { skip: !SAB_OK }, () => withMock(async () => {
+  for (const mode of ["auto", "transfer"]) {
+    const h = u1spawn(W8F21_FN), c = h.frameChannel(1, { role: "consumer", capacity: 1, mode });
+    await h.call("mk", { k: 1, mode });
+    assert.ok(await u2drive(h, c, 1, 5), mode + ": control: frame 5 read before destroy()");
+    const h2 = u1spawn(W8F21_FN), p = h2.frameChannel(1, { role: "producer", capacity: 1, mode });
+    h2.destroy();
+    h.destroy();
+    const f = c.read();
+    assert.ok(f !== null && f[0] === 5, mode + ": read() after destroy() keeps frame 5, got " + (f && f[0]));
+    assert.doesNotThrow(() => c.dispose(), mode + ": the consumer's dispose() after destroy()");
+    assert.doesNotThrow(() => p.dispose(), mode + ": the producer's dispose() after destroy()");
+    // a foreign transport that merely carries _dead: true is not a destroyed WorkerHandle
+    for (const role of ["producer", "consumer"]) {
+      const [a] = u2pair(); a._dead = true;
+      let ch = null;
+      assert.doesNotThrow(() => { ch = frameChannel(a, { stride: 1, capacity: 1 }, { role, mode }); }, mode + "/" + role + ": a foreign transport with _dead: true");
+      if (ch) ch.dispose();
+    }
+  }
+}));

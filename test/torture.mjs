@@ -823,6 +823,63 @@ async function u2Cycles() {
   log("    U2 A9: " + U2_CYCLES + " cycles, first memories collected, tracker 0");
 }
 
+// F23: 4096 ring consumers in a chain over one producer, each built while the one before it lives; then the old one is disposed.
+// Even cycles send 2 frames that both read: the survivor holds the last one, nothing is lost. Odd cycles send none: the frame the
+// old one holds goes with it, and the producer builds exactly one buffer. After each cycle free + held === count.
+// syncPair() hands a buffer over without detaching it; a real transport detaches, so send() is wrapped in a transfer here.
+// What it cannot see: an allocation that is made and dropped. It counts ArrayBuffers and what stays alive.
+// Nor how a detached frame is answered, nor a hello that is not needed: W8-F23-4 and -5 hold those.
+const W8_SAMPLE = 64;
+const w8AllCollected = (refs) => refs.length === W8_SAMPLE && refs.every((r) => r.deref() === undefined);
+async function w8Chain() {
+  if (typeof globalThis.gc !== "function") throw fail("F23 chain: needs --expose-gc (fail closed)");
+  const { tracker, leaks } = makeTracker();
+  const count = 2, refs = [], strong = [];
+  const [pt, ct] = syncPair(true);
+  for (const t of [pt, ct]) { const send = t.send; t.send = (b) => send.call(t, structuredClone(b, { transfer: [b] })); }
+  const prod = frameChannel(pt, U2_LAYOUT, { role: "producer", mode: "transfer", count });
+  const build = () => frameChannel(ct, U2_LAYOUT, { role: "consumer", mode: "transfer", count });
+  let v = 0, built = 0, i = 0;
+  const fill = (f) => { f[0] = v; };
+  const put = () => {
+    v++;
+    let ok = false;
+    try { ok = prod.produce(fill); } catch (e) { throw fail("F23 chain: cycle " + i + ": produce() threw: " + e.message, i); }
+    if (ok !== true) throw fail("F23 chain: cycle " + i + ": no free buffer", i);
+  };
+  const sees = (c, who) => { const r = c.read(); if (r === null || r[0] !== v) throw fail("F23 chain: cycle " + i + ": the " + who + " consumer does not read frame " + v, i); };
+  const Native = globalThis.ArrayBuffer;
+  globalThis.ArrayBuffer = new Proxy(Native, { construct(T, args) { built++; return new T(...args); } });
+  try {
+    let c1 = build(), rec1 = tracker.track(c1, NOOP_CLEANUP, "channel");
+    for (; i < LEAK_CYCLES; i++) {
+      const c2 = build(), rec2 = tracker.track(c2, NOOP_CLEANUP, "channel");
+      if ((i & 1) === 0) for (let k = 0; k < 2; k++) { put(); sees(c1, "old"); sees(c2, "new"); }
+      c1.dispose(); tracker.untrack(rec1);
+      if (i % (LEAK_CYCLES / W8_SAMPLE) === 0) refs.push(new WeakRef(c1));
+      put(); sees(c2, "new");
+      if (!poolConservedOk(prod.free, 1, count)) throw fail("F23 chain: cycle " + i + ": free(" + prod.free + ")+held(1) != count(" + count + ")", i);
+      c1 = c2; rec1 = rec2;
+    }
+    c1.dispose(); tracker.untrack(rec1);
+  } finally { globalThis.ArrayBuffer = Native; }
+  prod.dispose();
+  if (built !== LEAK_CYCLES / 2) throw fail("F23 chain: the engine built " + built + " ArrayBuffers after construction, expected " + LEAK_CYCLES / 2);
+  await settle(); await settle(); globalThis.gc(); await settle();
+  const alive = refs.filter((r) => r.deref() !== undefined).length;
+  if (!w8AllCollected(refs)) throw fail("F23 chain: " + alive + " of " + refs.length + " sampled disposed consumers alive");
+  // Control: a disposed consumer that something still holds MUST read as alive.
+  strong.push(build()); strong[0].dispose();
+  const kept = new WeakRef(strong[0]);
+  globalThis.gc(); await settle();
+  if (w8AllCollected([kept].concat(refs.slice(1)))) throw fail("F23 chain: control decorative -- a held consumer read as collected");
+  if (strong[0].read() !== null) throw fail("F23 chain: a disposed consumer reads a frame");   // it also keeps `strong` in use until here
+  if (tracker.size() !== 0) throw fail("F23 chain: tracker.size() " + tracker.size() + " after " + LEAK_CYCLES + " cycles");
+  if (tracker.audit().length !== 0) throw fail("F23 chain: " + tracker.audit().length + " findings");
+  if (leaks.length !== 0) throw fail("F23 chain: leaks " + leaks.join(", "));
+  log("    F23 chain: " + LEAK_CYCLES + " cycles, " + built + " buffers rebuilt, " + refs.length + " sampled consumers collected, tracker 0");
+}
+
 // ---------------------------------------------------------------------------
 // T7 -- soak: the pool conservation invariant across 4096 build-up/tear-down
 // cycles, and a lite-leak retention proof that spawned handles are collected.
@@ -873,6 +930,7 @@ async function t7() {
   if (mockRegistry.liveWorkers() !== 0) throw fail("T7: " + mockRegistry.liveWorkers() + " workers left alive");
   if (mockRegistry.liveUrls() !== 0) throw fail("T7: " + mockRegistry.liveUrls() + " Blob URLs retained");
   await u2Cycles();   // U2 A9
+  await w8Chain();    // F23
   await u2Gc();       // U2 A8, GC half
 }
 

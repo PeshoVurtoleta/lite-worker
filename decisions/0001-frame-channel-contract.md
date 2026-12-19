@@ -108,6 +108,12 @@ Audit rows V02, V04, V21, V22. No new message type and no new public surface.
   (the view constructor throws, the catch takes the next one; a producer that is alone pays nothing); when a buffer comes back to a full pool, detached ones make room; a
   hello counts only live buffers. A `fill()` that detaches its own buffer and throws gives the user's error, and the buffer is replaced at the next consumer's hello.
   *Refused:* a `byteLength` load at every `produce()` for everybody (a lone producer would pay), and a top-up at the hello (A23).
+- **W8A-F1, two ring consumers that overlap** (2026-12-19, LEDGER F23, Worker.js a91fa9d2). Both get the same buffer of each frame. Three rules, none enough alone:
+  a consumer does not send back a frame whose buffer is detached (the other one, or the user, has sent it); a detached frame is not counted as held in the answer to a mark;
+  `dispose()` of a ring consumer that had a frame posts one plain hello after its own teardown, so the producer asks and a consumer that is still here answers. `produce()`, `read()` and `readInto()` did not change.
+  *Refused:* `dispose()` sends the frame back (it detaches the frame the other consumer is reading, and a view read before `dispose()`); a hello for every detached frame
+  (396 typed messages in 100 frames while two consumers live). *Limits:* a bare `{ send, onRaw }` cannot ask. A user who transfers a frame's buffer away loses it: after `count` of them
+  `produce()` is `false`, with no error, until the next consumer is built, or one of two (one that had a frame) is disposed. If an `onFrame` throws, consumers built later on that transport miss the frame.
 - **W6C-F4, the publish order** is SEQ, PUB, FRAMES, SEQ. It was SEQ, PUB, SEQ, FRAMES: a `readInto()` between the last two gave a frame under the old number,
   and then gave it again. `read()` can still do that between PUB and FRAMES: loading PUB first would hide a frame instead.
 - **W6C-F5, `dropped`** counts from the consumer's attach, also before its first read, and goes on at a move: the old producer's unread frames are added.
@@ -122,6 +128,8 @@ Limits, each shown by a run:
   swapped. A consumer whose producer ended takes the next one that no consumer has taken, also one meant for a new consumer: both then read it.
 - **One byte length, two rings.** They do not work: each takes the other's buffers, in the same direction or in opposite ones. Since this change the pool no
   longer grows past `count` there.
+  In opposite directions buffers can go back and forth without end; since W8A-F1 that also happens in some cases
+  that ended in uncaught errors before (LEDGER E15; accepted by the maintainer, 2026-12-19).
 - **A bare `{ send, onRaw }`.** A consumer built in time reads every frame; each one replaced costs the producer at least the buffer it held, and one built after
   `count` `produce()` calls gets nothing.
 - **A ring producer replaced under a kept consumer** takes in the old one's buffers: `count` + 1 at rest (also after 5 replacements), up to `count` more per
@@ -129,5 +137,5 @@ Limits, each shown by a run:
   `count` + 1 can come from a consumer built inside `fill()` in mode "transfer" on a transport that delivers synchronously, which a Worker does not.
 - **A kept consumer that stays behind.** Producer 2 was disposed before its offer was handled (the next one is taken); or another consumer took producer 2 while
   producer 1 lived, TAKEN is never cleared; or producer 2 has mode "transfer". The cure is to build the consumer again.
-- The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17; the overlap fix (W6C-F3b) on 6e2f80b2, LEDGER B27. No browser has run these limits; the overlap fix ran in Chromium 151.0.7922.34 and Firefox 153.0 (4 of 24 cells and 204 / 203 of 300 schedules dead on ca947a41, 0 on 6e2f80b2).
-- Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT; `test/Worker.test.js` U3-1 to U3-8 for W6C-F3b (7 fail on ca947a41, U3-6 is a guard).
+- The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17; W8A-F1 on 82727701 (the same `frameChannel` code as a91fa9d2), 2026-12-19, LEDGER E15; the overlap fix (W6C-F3b) on 6e2f80b2, LEDGER B27. No browser has run these limits; the overlap fix ran in Chromium 151.0.7922.34 and Firefox 153.0 (4 of 24 cells and 204 / 203 of 300 schedules dead on ca947a41, 0 on 6e2f80b2).
+- Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT; `test/Worker.test.js` U3-1 to U3-8 for W6C-F3b (7 fail on ca947a41, U3-6 is a guard); W8-F23-1 to W8-F23-11 for W8A-F1 (10 fail on 9ee37b9a, W8-F23-7 is a guard), torture T7 (F23 chain).

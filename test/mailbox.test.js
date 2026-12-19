@@ -1911,7 +1911,6 @@ const CB = { capacity: 4, words: 1 }, C8 = { capacity: 8, words: 1 };
 const L_HOOK = "if (this.__lwMb !== undefined) retireLanes(this.__lwMb);";
 const L_ACKPOST = 'if (!sealed) transport.post("lw:mb:ack", { id: id, gen: cg || 1, delivered: fbHead, attached: pv !== null });';
 const L_REGGUARD = "if (!sealed) reg.delete(id);";
-const L_HC = "hc = new Int32Array(96);";
 const L_FULL_NOSTATE = "var full = function (ok) { if (ok) return 1; retire(false); return 4; };";   // L_FULLFN minus the STATE read
 const L_DEFER = "if (draining) { spv = pv; pv = null; } else i32 = hc;";
 const L_TAILRD = "hc[32] = Atomics.load(i32, 32);";
@@ -2066,7 +2065,7 @@ function gA2p(M) {
 }
 test("B3b A2': a sealed SAB consumer reads its copy: the late TAIL store is not taken", TB, () => gA2p(NS));
 test("B3b A2' control: sealNoCopy (hc aliases the SAB) -> the late record is delivered, drain 4", TB, async () => {
-  const M = await mutantMod([L_HC, "hc = i32;"]);
+  const M = await mutantMod([L_TAILRD, "hc = i32; " + L_TAILRD]);
   wrong(() => gA2p(M), /A2': drain/, 4);
 });
 
@@ -6568,4 +6567,226 @@ test("U4-f control: recAlways / recNoGen (the record sets mode when attached too
   const T = 'if (pv === null) mode = "transfer";', A = await mutantMod([T, 'mode = "transfer";']), B = await mutantMod([T, 'if (cg === 0) mode = "transfer";']);
   assert.throws(() => u4Att(A), /U4-f attached i32 auto: records after the attach/);
   assert.throws(() => u4Retired(B), /U4-f retired offer i32: after the record/);
+});
+
+// ===========================================================================
+// W8-F20 (wave 8, lane A, F20): terminate() / destroy() must finish when a consumer cannot allocate its 384-byte copy
+// of the positions (new Int32Array(96)). Expected values come from the F20 ASSERTIONS (W8-F20-1 .. 6), the
+// mailbox API contract (RETIRED = 4, STATE word 65 = 1 once retired, drain() counts) and hand arithmetic, never from a
+// run. "The schedule" = globalThis.Int32Array replaced so that new Int32Array(96) throws a RangeError. "(fails on old)" =
+// fails on 9ee37b9a. No imports are added (node:test, assert, spawnSync, pathToFileURL, fileURLToPath, mailbox,
+// defineWorker, the harness module and T already exist in mailbox.test.js).
+// ===========================================================================
+const W8F20_L = { capacity: 4, words: 1 };
+class W8f20Worker {
+  constructor() { this.posts = 0; this.onmessage = null; this.sub = null; }
+  postMessage(m) { this.posts++; if (this.sub) this.sub(m); }
+  terminate() { this.stopped = true; }
+}
+// Replace globals with Proxies that throw a RangeError on new / call. only96: only new Int32Array(96) throws.
+// Returns a restore function (the exact descriptors go back).
+function w8f20block(names, only96) {
+  const saved = names.map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]);
+  for (const n of names) {
+    const real = globalThis[n];
+    const hit = (a) => !only96 || (a.length === 1 && a[0] === 96);
+    Object.defineProperty(globalThis, n, { configurable: true, writable: true, enumerable: false, value: new Proxy(real, {
+      construct(t, a, nt) { if (hit(a)) throw new RangeError("w8 no memory: " + n); return Reflect.construct(t, a, nt); },
+      apply(t, th, a) { if (hit(a)) throw new RangeError("w8 no memory: " + n); return Reflect.apply(t, th, a); }
+    }) });
+  }
+  return () => { for (const [n, d] of saved) Object.defineProperty(globalThis, n, d); };
+}
+// A spawned handle on a mock Worker that counts its posts, and a peer transport wired to it in both directions.
+// sabs[id] = the last SharedArrayBuffer offered under that id (either direction).
+function w8f20rig() {
+  const W0 = globalThis.Worker;
+  globalThis.Worker = W8f20Worker;
+  let h, w;
+  try { h = defineWorker(() => {}).spawn(); w = h._worker; } finally { if (W0 === undefined) delete globalThis.Worker; else globalThis.Worker = W0; }
+  const subs = new Map(), sabs = [];
+  w.sub = (m) => { if (m.t === "lw:mb:sab" && m.d && m.d.sab) sabs[m.d.id] = m.d.sab; const s = subs.get(m.t); if (s) for (const f of [...s]) f(m.d); };
+  const peer = {
+    send() {}, onRaw() { return () => {}; },
+    post(t, d) { if (t === "lw:mb:sab" && d && d.sab) sabs[d.id] = d.sab; w.onmessage({ data: { t, i: 0, d } }); },
+    on(t, f) { let s = subs.get(t); if (!s) subs.set(t, s = new Set()); s.add(f); return () => s.delete(f); }
+  };
+  return { h, w, peer, sabs };
+}
+const w8f20listeners = (h) => { let n = 0; for (const [k, v] of h._h) if (k.startsWith("lw:mb:")) n += v.size; return n; };
+const w8f20state = (sab) => Atomics.load(new Int32Array(sab), 65);
+// n attached shared consumer lanes (ids 0..n-1) on x.h, each with its peer producer
+function w8f20lanes(x, n, recs) {
+  const C = [], P = [];
+  for (let id = 0; id < n; id++) C.push(mailbox(x.h, W8F20_L, { role: "consumer", mode: "shared", id, onRecord(a, o) { recs[id].push(a[o]); } }));
+  for (let id = 0; id < n; id++) P.push(mailbox(x.peer, W8F20_L, { role: "producer", mode: "shared", id }));
+  return { C, P };
+}
+const w8f20free = (h, id) => { try { mailbox(h, W8F20_L, { role: "consumer", mode: "shared", id, onRecord() {} }).dispose(); return "free"; } catch (e) { return "taken: " + e.message; } };
+
+test("W8-F20-1. (fails on old) three attached consumers, one record each, the schedule set after the attach: terminate() returns the handle, the 3 ids are free, 0 lw:mb listeners, STATE 1 on the 3 SABs, the drains give 1,1,1", T, () => {
+  const x = w8f20rig(), recs = [[], [], []], { C, P } = w8f20lanes(x, 3, recs);
+  for (let id = 0; id < 3; id++) assert.equal(P[id].push([id + 1], 0), 0, "control: push " + id);
+  assert.deepEqual(C.map((c) => c.attached), [true, true, true], "control: the three consumers are attached");
+  let got, err = "none";
+  const restore = w8f20block(["Int32Array"], true);
+  try { got = x.h.terminate(); } catch (e) { err = e.name + ": " + e.message; } finally { restore(); }
+  assert.equal(err, "none", "terminate() under the schedule threw");
+  assert.equal(got, x.h, "terminate() returns the handle");
+  assert.deepEqual([0, 1, 2].map((id) => w8f20free(x.h, id)), ["free", "free", "free"], "the three ids");
+  assert.equal(w8f20listeners(x.h), 0, "lw:mb listeners left on the handle");
+  assert.deepEqual([0, 1, 2].map((id) => w8f20state(x.sabs[id])), [1, 1, 1], "STATE word of the three SABs");
+  assert.deepEqual(C.map((c) => c.drain()), [1, 1, 1], "drains");
+  assert.deepEqual(recs, [[1], [2], [3]], "records");
+});
+
+test("W8-F20-2. (fails on old) the same lanes plus an attached and a transfer producer, a watched consumer, a frameChannel consumer and a pending call(): with Int32Array, Float64Array, ArrayBuffer, SharedArrayBuffer, MessageChannel and queueMicrotask all throwing, destroy() does not throw; destroyed, the call rejected, every push on the handle gives 4, a peer gets 4 once its ring is full", T, async () => {
+  const x = w8f20rig(), recs = [[], [], [], []], { P } = w8f20lanes(x, 3, recs);
+  for (let id = 0; id < 3; id++) assert.equal(P[id].push([id + 1], 0), 0, "control: push " + id);
+  // the watched consumer: id 3 with its peer producer
+  const wc = mailbox(x.h, W8F20_L, { role: "consumer", mode: "shared", id: 3, onRecord(a, o) { recs[3].push(a[o]); } });
+  const wp = mailbox(x.peer, W8F20_L, { role: "producer", mode: "shared", id: 3 });
+  assert.equal(wc.watch(), true, "coverage floor: the consumer is watched (Atomics.waitAsync exists on this Node)");
+  // an attached and a transfer producer on the handle, with their peer consumers
+  const ap = mailbox(x.h, W8F20_L, { role: "producer", mode: "shared", id: 5 });
+  const ac = mailbox(x.peer, W8F20_L, { role: "consumer", mode: "shared", id: 5, onRecord() {} });
+  const tp = mailbox(x.h, W8F20_L, { role: "producer", mode: "transfer", id: 6 });
+  const tc = mailbox(x.peer, W8F20_L, { role: "consumer", mode: "transfer", id: 6, onRecord() {} });
+  assert.equal(ap.attached, true, "control: the shared producer is attached");
+  assert.equal(ap.push([1], 0), 0, "control: shared producer push");
+  assert.equal(tp.push([1], 0), 0, "control: transfer producer push");
+  const fc = x.h.frameChannel(1, { role: "consumer", capacity: 1 });
+  const pend = x.h.call("w8nobody").then(() => "resolved", (e) => e.message);
+  let err = "none";
+  const restore = w8f20block(["Int32Array", "Float64Array", "ArrayBuffer", "SharedArrayBuffer", "MessageChannel", "queueMicrotask"], false);
+  try { x.h.destroy(); } catch (e) { err = e.name + ": " + e.message; } finally { restore(); }
+  assert.equal(err, "none", "destroy() with no memory threw");
+  assert.equal(x.h.destroyed, true, "destroyed");
+  assert.equal(await pend, "lite-worker: worker terminated", "the pending call");
+  assert.deepEqual([ap, tp].map((p) => p.push([9], 0)), [mailbox.RETIRED, mailbox.RETIRED], "push on the handle's producers after destroy()");
+  // A peer producer reads STATE only when it finds no free slot (capacity 4): P hold 1 record each, wp none.
+  const until = (p) => { const r = []; for (let i = 0; i < 6 && r[r.length - 1] !== mailbox.RETIRED; i++) r.push(p.push([9], 0)); return r; };
+  assert.deepEqual([...P, wp].map(until), [[0, 0, 0, 4], [0, 0, 0, 4], [0, 0, 0, 4], [0, 0, 0, 0, 4]], "pushes of the peers after destroy()");
+  assert.equal(w8f20listeners(x.h), 0, "lw:mb listeners left");
+  fc.dispose(); void ac; void tc;
+});
+
+test("W8-F20-3. (fails on old) terminate() inside onRecord at record 1 of 3, under the schedule: drains 1,2,0 and records [1,2,3]", T, () => {
+  const x = w8f20rig(), recs = [];
+  let thrown = "none", restore = null;
+  const c = mailbox(x.h, W8F20_L, { role: "consumer", mode: "shared", id: 0, onRecord(a, o) {
+    recs.push(a[o]);
+    if (recs.length === 1) { restore = w8f20block(["Int32Array"], true); try { x.h.terminate(); } catch (e) { thrown = e.name + ": " + e.message; } }
+  } });
+  const p = mailbox(x.peer, W8F20_L, { role: "producer", mode: "shared", id: 0 });
+  for (let i = 1; i <= 3; i++) assert.equal(p.push([i], 0), 0, "control: push " + i);
+  const d = [];
+  try { d.push(c.drain()); d.push(c.drain()); d.push(c.drain()); } finally { if (restore) restore(); }
+  assert.equal(thrown, "none", "terminate() inside onRecord threw");
+  assert.deepEqual(d, [1, 2, 0], "drains");
+  assert.deepEqual(recs, [1, 2, 3], "records");
+});
+
+test("W8-F20-4. (fails on old) the schedule set before construction: an auto consumer throws the RangeError, h.__lwMb is undefined, 0 listeners, 0 posts; with memory back the same id constructs", T, () => {
+  const x = w8f20rig(), before = x.w.posts;
+  let err = null, made = null;
+  const restore = w8f20block(["Int32Array"], true);
+  try { made = mailbox(x.h, W8F20_L, { role: "consumer", mode: "auto", id: 0, onRecord() {} }); } catch (e) { err = e; } finally { restore(); }
+  assert.ok(err !== null, "the consumer constructed with no memory for its copy (it must throw)");
+  assert.ok(err instanceof RangeError && /w8 no memory/.test(err.message), "the error is the allocation's RangeError, got " + (err && err.name + ": " + err.message));
+  assert.equal(x.h.__lwMb, undefined, "h.__lwMb");
+  assert.equal(w8f20listeners(x.h), 0, "lw:mb listeners left");
+  assert.equal(x.w.posts - before, 0, "posts to the worker");
+  let again = "ok";
+  try { mailbox(x.h, W8F20_L, { role: "consumer", mode: "auto", id: 0, onRecord() {} }).dispose(); } catch (e) { again = e.message; }
+  assert.equal(again, "ok", "the same id after the failure, memory back");
+  if (made) made.dispose();
+});
+
+test("W8-F20-5. (fails on old) 96-word arrays asked for at [construction, attach, second producer, terminate] are [1,0,0,0]; a transfer consumer and every producer ask for 0; guard: pending is 3 with 3 published and still 3 after terminate()", T, () => {
+  // count every new Int32Array(96) (one argument, 96); a producer's view is new Int32Array(sab, 0, 96): three arguments, not counted
+  const real = Int32Array; let n96 = 0;
+  globalThis.Int32Array = new Proxy(real, { construct(t, a, nt) { if (a.length === 1 && a[0] === 96) n96++; return Reflect.construct(t, a, nt); } });
+  const bad = [];
+  try {
+    const x = w8f20rig(), marks = [];
+    const c = mailbox(x.h, W8F20_L, { role: "consumer", mode: "shared", id: 0, onRecord() {} });
+    marks.push(n96);
+    const p1 = mailbox(x.peer, W8F20_L, { role: "producer", mode: "shared", id: 0 });
+    if (c.attached !== true) bad.push("coverage floor: the consumer did not attach");
+    marks.push(n96);
+    p1.dispose();
+    const p2 = mailbox(x.peer, W8F20_L, { role: "producer", mode: "shared", id: 0 });
+    void p2;
+    marks.push(n96);
+    x.h.terminate();
+    marks.push(n96);
+    const per = marks.map((m, i) => m - (i ? marks[i - 1] : 0));
+    if (per.join() !== "1,0,0,0") bad.push("96-word arrays asked for at [construction, attach, second producer, terminate]: " + per.join() + ", wanted 1,0,0,0");
+    // a transfer consumer and its producer ask for none, over the whole life including terminate()
+    const y = w8f20rig(), t0 = n96;
+    const tc = mailbox(y.h, W8F20_L, { role: "consumer", mode: "transfer", id: 0, onRecord() {} });
+    const tp = mailbox(y.peer, W8F20_L, { role: "producer", mode: "transfer", id: 0 });
+    tp.push([1], 0); tc.drain();
+    y.h.terminate();
+    if (n96 - t0 !== 0) bad.push("transfer consumer and producer asked for " + (n96 - t0) + " 96-word arrays, wanted 0");
+    // guard: pending 3 with 3 published, and the same after terminate()
+    const z = w8f20rig(), zc = mailbox(z.h, W8F20_L, { role: "consumer", mode: "shared", id: 0, onRecord() {} });
+    const zp = mailbox(z.peer, W8F20_L, { role: "producer", mode: "shared", id: 0 });
+    for (let i = 0; i < 3; i++) zp.push([i], 0);
+    if (zc.pending !== 3) bad.push("(guard) pending with 3 published: " + zc.pending);
+    z.h.terminate();
+    if (zc.pending !== 3) bad.push("(guard) pending after terminate(): " + zc.pending);
+  } finally { globalThis.Int32Array = real; }
+  assert.deepEqual(bad, [], "failing checks:\n  " + bad.join("\n  "));
+});
+
+// F20-6: child node with --expose-gc (plain npm test has none). 64 shared consumers on one kept handle, each disposed, their
+// API objects kept. Every new Int32Array(96) is tracked; after 3 settles none may be left.
+function w8f20child() {
+  const workerUrl = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "Worker.js")).href;
+  const harness = pathToFileURL(fileURLToPath(import.meta.url).replace(/test[\\/][^\\/]+$/, "test/torture/harness.mjs")).href;
+  const src = [
+    'const { defineWorker, mailbox } = await import(process.argv[1]);',
+    'const { settleAll, makeTracker, NOOP_CLEANUP } = await import(process.argv[2]);',
+    'const { tracker } = makeTracker();',
+    'const real = Int32Array; let tracked = 0;',
+    'globalThis.Int32Array = new Proxy(real, { construct(t, a, nt) { const r = Reflect.construct(t, a, nt); if (a.length === 1 && a[0] === 96) { tracked++; tracker.track(r, NOOP_CLEANUP, "hc-" + tracked); } return r; } });',
+    'const h = defineWorker(() => {}); h.post = () => {};',
+    'const keep = [];',
+    'for (let i = 0; i < 64; i++) keep.push(mailbox(h, { capacity: 4, words: 1 }, { role: "consumer", mode: "shared", id: i, onRecord() {} }));',
+    'for (const c of keep) c.dispose();',
+    // 16 constructions that fail: on() gives no off(), so its listener stays on the (kept) transport. It must not keep the copy.
+    'const disposed = tracked; let failed = 0; const held = [];',
+    'for (let i = 0; i < 16; i++) { const t = { f: [], post() {}, on(k, f) { t.f.push(f); } }; held.push(t); try { mailbox(t, { capacity: 4, words: 1 }, { role: "consumer", mode: "shared", onRecord() {} }); } catch (e) { failed++; } }',
+    'globalThis.Int32Array = real;',
+    'await settleAll();',
+    'console.log(JSON.stringify({ tracked: disposed, size: tracker.size(), kept: keep.length, failed, failedTracked: tracked - disposed, listeners: held.filter((t) => t.f.length > 0).length }));'
+  ].join("\n");
+  const r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", src, workerUrl, harness], { encoding: "utf8", timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim());
+}
+test("W8-F20-6. (fails on old, 0 tracked) 64 shared consumers on a kept handle, disposed, their API objects kept, and 16 constructions that fail on a transport that keeps the listener: 80 copies tracked, none left after 3 settles", T, () => {
+  const r = w8f20child();
+  assert.equal(r.kept, 64, "coverage floor: 64 consumers kept");
+  assert.equal(r.tracked, 64, "copies tracked (one 96-word array per consumer)");
+  assert.deepEqual([r.failed, r.failedTracked, r.listeners], [16, 16, 16], "coverage floor: failed constructions, their copies, transports that keep a listener");
+  assert.equal(r.size, 0, "copies still alive after 3 settles");
+});
+
+// F20-7: held() must read the private copy as soon as the lane is sealed. 3 records are accepted, 1 is in flight; the peer still
+// finds room after terminate(), but that record is behind the seal.
+for (const slab of [false, true]) test("W8-F20-7. (guard) " + (slab ? "slab" : "fixed") + " lane: pending read inside onRecord, after terminate() and one late push of the peer, is 3 and not 4; the drains give 1,2,0", T, () => {
+  const x = w8f20rig(), L = slab ? { capacity: 8, words: 1, slotWords: 2 } : { capacity: 8, words: 1 }, seen = [], got = [];
+  const c = mailbox(x.h, L, { role: "consumer", mode: "shared", id: 0, onRecord(a, o) {
+    got.push(a[o]);
+    if (got.length === 1) { x.h.terminate(); seen.push(put(99), c.pending); }
+  } });
+  const p = mailbox(x.peer, L, { role: "producer", mode: "shared", id: 0 });
+  const put = (v) => slab ? p.pushSlab([v, v], 0, 2, [v], 0) : p.push([v], 0);
+  for (let i = 1; i <= 3; i++) assert.equal(put(i), 0, "control: push " + i);
+  assert.deepEqual([c.drain(), c.drain(), c.drain()], [1, 2, 0], "drains");
+  assert.deepEqual(seen, [0, 3], "the late push was accepted (control); pending");
+  assert.deepEqual(got, [1, 2, 3], "records");
 });

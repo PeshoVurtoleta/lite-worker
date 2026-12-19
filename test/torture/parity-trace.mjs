@@ -414,7 +414,9 @@ async function handleSection(mod, own) {
       rec.snap1 = snap(null, cons);
       rec.more = await settleOf(hf.call("more", { n: 3 }));
       rec.snap2 = snap(null, cons);
+      const n0 = log.length;
       cons.dispose(); own.drop(rc);
+      if (mode === "transfer") own.said = [n0, log.length];   // what dispose() itself posted
       hf.destroy(); own.drop(rf);
       out.fc[mode] = rec;
     }
@@ -456,7 +458,9 @@ export async function trace(mod, tracker, stats) {
   };
   t.handle = await handleSection(mod, own);
   if (own.open !== 0) throw new Error("MP: trace left " + own.open + " handles/channels un-released");
-  return JSON.parse(JSON.stringify(t));
+  const r = JSON.parse(JSON.stringify(t));
+  Object.defineProperty(r, "said", { value: own.said });   // not enumerable: firstDiff() does not see it
+  return r;
 }
 
 /**
@@ -500,6 +504,7 @@ export function allowNew(t, golden, allowed = ALLOWED_NEW) {
  * before the `fc` call whose data holds `"mode":"transfer"` (not `"transfer"`: every log entry has that key).
  * Throws unless exactly one such pair is found, so on a build that does not send it (1.4.0, the frozen
  * base) the removal fails closed. Used at the live call sites only; the golden is not recut.
+ * F23: the one plain hello that this consumer's dispose() posts goes too, and only that: any other count or kind throws.
  */
 export function dropTransferHello(t) {
   const m = t.handle.messages, at = [];
@@ -511,6 +516,14 @@ export function dropTransferHello(t) {
     }
   }
   if (at.length !== 1) throw new Error("MP: dropTransferHello found " + at.length + " hello messages before an fc transfer call, expected exactly 1");
+  // F23: that consumer held a frame, so its dispose() posts one plain hello. Only a trace() result has `said`.
+  if (t.said) {
+    const n = t.said[1] - t.said[0], h = m[t.said[0]];
+    if (n !== 1 || h.dir !== "m>w" || !h.data || h.data.t !== "lw:fc:hello" || h.data.d !== null) {
+      throw new Error("MP: the transfer consumer's dispose() posted " + n + " messages, expected exactly one plain hello");
+    }
+    m.splice(t.said[0], 1);   // before at[0]: it lies behind it
+  }
   m.splice(at[0], 1);
   return t;
 }

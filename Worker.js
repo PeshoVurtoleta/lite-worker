@@ -148,7 +148,7 @@ self.onmessage = function (ev) {
 // and back via ownership transfer -- no per-frame data allocation, no structured
 // clone of objects, and a fixed pool per producer. A ring producer replaced while
 // its consumer is kept also takes in the old one's buffers. Buffers lost with a
-// consumer are replaced when the next one says hello (needs post() and on()).
+// consumer are replaced once another one, kept or new, answers (needs post() and on()).
 //
 // Direction carries meaning, so no envelope/tag is needed: a raw buffer arriving
 // at the consumer is a fresh frame; a raw buffer arriving at the producer is a
@@ -362,7 +362,8 @@ function makeFrameChannel(transport, layout, options) {
   }
 
   // consumer: hold the freshest frame as `display`; supersede + recycle older
-  // frames the instant a newer one arrives, so nothing queues.
+  // frames the instant a newer one arrives, so nothing queues. Two consumers on one
+  // transport hold the same buffer: the first to recycle it detaches it for both.
   var display = null;
   var view = null;           // cached view over `display`, rebuilt only on swap
   var readSinceSwap = true;
@@ -388,7 +389,7 @@ function makeFrameChannel(transport, layout, options) {
           // A mark is no bye: to answer it with a hello would bring the next mark, without end.
           if (m.mark === undefined && (Atomics.load(hdr, LIFE) & 1)) transport.post("lw:fc:hello", null);
         } else if (m.mark !== undefined && m.byteLength === byteLength) {
-          transport.post("lw:fc:hello", { mark: m.mark, held: display === null ? 0 : 1, byteLength: byteLength });
+          transport.post("lw:fc:hello", { mark: m.mark, held: display === null || display.byteLength === 0 ? 0 : 1, byteLength: byteLength });
         }
         return;
       }
@@ -434,7 +435,8 @@ function makeFrameChannel(transport, layout, options) {
     received++;                        // one raw frame arrived (post-guard, pre-swap)
     if (display !== null) {
       if (!readSinceSwap) dropped++;   // previous frame never read before supersede
-      transport.send(display);         // recycle the old display back to producer
+      // Recycle the old display, unless another consumer or the user has sent it: it is detached then.
+      if (display.byteLength !== 0) transport.send(display);
     }
     display = ab;
     view = makeView(ab);
@@ -520,10 +522,15 @@ function makeFrameChannel(transport, layout, options) {
       if (disposed) return;
       disposed = true;
       if (ends) ends.delete(end);
-      var o = off, os = offSab;
+      var o = off, os = offSab, ask = canTalk && display !== null;
       off = null; offSab = null; display = null; view = null;
       hdr = null; slots = null; sab = null; fence = null;
-      try { if (o) o(); } finally { if (os) os(); }
+      try { if (o) o(); } finally {
+        try { if (os) os(); } finally {
+          // The buffer we held is lost, unless another consumer holds it too. Ask last, as a new consumer does: one that is still here answers the mark.
+          if (ask) try { transport.post("lw:fc:hello", null); } catch (e) { /* the next consumer asks */ }
+        }
+      }
     }
   };
 }
@@ -876,6 +883,9 @@ function makeMailbox(transport, layout, options) {
   var sabLen = typeof SharedArrayBuffer !== "undefined"
     ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength").get : null;
   var sab = role === "producer" && share ? new SharedArrayBuffer(stride) : null;
+  // Consumer: the SAB header copy that seal() fills. Made here, before the first
+  // state write: if it cannot be allocated, mailbox() throws and not terminate().
+  var hc = role === "consumer" && share ? new Int32Array(96) : null;
 
   // --- state (first write) -------------------------------------------------
   // From here every throw (a transport.on / post that throws) rolls back the
@@ -1218,9 +1228,10 @@ function makeMailbox(transport, layout, options) {
   // waits until the records of the producer before it are delivered.
   var cg = 0, sg = 0, nx = null;
   // A record's own gen is not compared with cg.
-  // sealed: terminate() ran. hc is then a private copy of the SAB header, and
-  // spv holds the payload view while a drain() that was running finishes.
-  var sealed = false, hc = null, spv = null;
+  // sealed: terminate() ran. From then on hc is a private copy of the SAB header
+  // (zeros before), and spv holds the payload view while a drain() that was
+  // running finishes.
+  var sealed = false, spv = null;
   // watch(): one wait machine, cold. A pass runs this lane's own drain() (run),
   // then arms on the SAB: ARMED = 1, TAIL, waitAsync, THEN STATE. pend counts
   // waits not yet woken; wv is the header a waiter sleeps on, null when there is
@@ -1315,7 +1326,6 @@ function makeMailbox(transport, layout, options) {
     reg.delete(id);
     var os = offSab, orr = offRec; offSab = null; offRec = null;
     if (i32 !== null) {
-      hc = new Int32Array(96);
       // TAIL before FBN. The producer stores FBN before its first TAIL, so a TAIL
       // that shows a record comes with the final FBN; the other order can miss it.
       hc[32] = Atomics.load(i32, 32);
@@ -1412,7 +1422,7 @@ function makeMailbox(transport, layout, options) {
     if (dead) return null;
     var f = (fbTail - fbHead) | 0;
     if (i32 === null) return f;
-    var hv = hc !== null ? hc : i32, d = (Atomics.load(hv, 32) - i32[0]) | 0;
+    var hv = sealed ? hc : i32, d = (Atomics.load(hv, 32) - i32[0]) | 0;
     if (d < 0 || d > cap) return null;
     return sw === 1 || Atomics.load(hv, 33) === fbTail ? f + d : f;
   }
@@ -1537,7 +1547,7 @@ function makeMailbox(transport, layout, options) {
     // A producer that already got the attaching ack must see the lane retired.
     if (i32 !== null) Atomics.store(i32, 65, 1);
     sv = null;
-    i32 = null; pv = null; ring = null;
+    i32 = null; pv = null; ring = null; hc = null;
     // Teardown first, off() last and once: e wins over a throwing off().
     var os = offSab, orr = offRec; offSab = null; offRec = null;
     offAll(os, orr, null, null, false);
@@ -1942,8 +1952,9 @@ class WorkerHandle {
   // directly while it is live. Typed post()/call()/on() remain free for control.
   // For a producer channel on the main thread, spawn() first (sends are no-ops
   // before spawn). The worker side uses ctx.frameChannel(layout, options).
+  // Throws after destroy(), as spawn() does.
   frameChannel(layout, options) {
-    return makeFrameChannel(this, layout, options);
+    return frameChannel(this, layout, options);
   }
 
   // --- mailbox -------------------------------------------------------------
@@ -2030,7 +2041,7 @@ class WorkerHandle {
       this._pending.forEach((p) => { if (p.timer) clearTimeout(p.timer); p.reject(err); });
       this._pending.clear();
     }
-    this.__lwFc.forEach((end) => end());   // first: retireLanes() can throw
+    this.__lwFc.forEach((end) => end());   // first: nothing behind it can skip it
     if (this.__lwMb !== undefined) retireLanes(this.__lwMb);
     return this;
   }
@@ -2138,16 +2149,22 @@ export function defineWorker(moduleFn, options = {}) {
  * ends use shared memory where they can, either end can be built first, and either
  * can be replaced: dispose() the old producer (or terminate() its worker) and a
  * consumer you keep goes over to the next one of the same layout, count and mode;
- * buffers lost with an old consumer are replaced when the next one is built.
+ * buffers lost with an old consumer are replaced when the next one is built, or at its
+ * dispose() if another one is still here.
  *
  * `layout` is a Float32 stride (floats per instance, e.g. lite-gl LAYOUT.POINT),
- * `{ stride, capacity }`, or `{ bytes }` for a generic byte buffer.
+ * `{ stride, capacity }`, or `{ bytes }` for a generic byte buffer. A destroyed
+ * WorkerHandle throws.
  *
  * @param {{ send: Function, onRaw: Function }} transport
  * @param {number | { stride: number, capacity: number } | { bytes: number }} layout
  * @param {{ role: "producer"|"consumer", count?: number, capacity?: number, onFrame?: Function }} options
  */
 export function frameChannel(transport, layout, options) {
+  // Here, not in the factory, as in mailbox().
+  if (transport instanceof WorkerHandle && transport._dead) {
+    throw new Error("lite-worker: handle destroyed; call defineWorker() again");
+  }
   return makeFrameChannel(transport, layout, options);
 }
 

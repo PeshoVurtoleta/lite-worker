@@ -72,7 +72,7 @@ const MUTANTS = {
   svDrop: noSv("      i32 = null; pv = null; meta.sab = null; sab = null;"),
   svKill: noSv("    i32 = null; pv = null; ring = null; spv = null; hc = null;\n    if (x !== null)"),
   svAdopt: noSv("    i32 = null; pv = null;\n    fbHead = 0;"),
-  svCatch: noSv("    i32 = null; pv = null; ring = null;\n    // Teardown first"),
+  svCatch: noSv("    i32 = null; pv = null; ring = null; hc = null;\n    // Teardown first"),
   ringKept: [["        if (ring !== null) ring[fbHead & mask] = null;\n", ""]],
 };
 function textOf(name) {

@@ -1188,3 +1188,14 @@ are under `.handoff/`; tests are the "B5b ..." titles in test/mailbox.test.js, D
   be written. Test U4-g holds every refusal to no write.
 - **Capacity** (V31). The largest is 2^28, on an i32 lane of one word: the check and its message
   said 2^29, which the 2^30-byte bound on the payload always refused. Test U4-h.
+
+## Amendment W8-F20 (2026-12-19): the sealed header is allocated in the constructor
+
+The consumer's private header is allocated in its constructor, before the first state write, when
+the lane can share. A failure is a RangeError out of `mailbox()` with nothing registered or posted.
+The seal allocates no buffer, so M-09's "the hook never makes `terminate()` throw" holds for a
+failed allocation too. Tests W8-F20-1 to 7. It does not hold at the stack limit: a `terminate()`
+or `destroy()` called within a few frames of it can still throw half way. Calling it again ends
+every consumer and every lane it had not reached. A producer it was ending can stay half ended: its
+id taken and its STATE 0, and after `terminate()` its listeners left (2026-12-19, Node v26.8.2, one run on 2f506166:
+104 of 672 such `terminate()` calls and 29 of 672 `destroy()` calls; 9ee37b9a: 85 and 23).
