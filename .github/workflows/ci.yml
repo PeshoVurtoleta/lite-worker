@@ -1,15 +1,20 @@
 # ci.yml -- lite-worker gate on hosted runners (2026-12-13; modeled on LiteFastBit32 ci.yml).
 # Runs on every push to main, on every pull request, and by hand (Actions tab -> ci -> Run workflow).
-# Red means: this commit fails a DETERMINISTIC gate on that OS / node. One job = 1 of 9. A red is a finding: read it
+# Red means: this commit fails a DETERMINISTIC gate on that OS / node. One job = 1 of 10. A red is a finding: read it
 # before any re-run. Of three quick pushes to main the middle one may not run (GitHub keeps one waiting run per group).
-# DETERMINISTIC tier only: node --check, the typings (npm run check), npm test, torture, import-audit. No timed gate.
-# Matrix: node 22 / 24 / 26 and the maintainer's 26.8.2, on ubuntu-latest (x64) and macos-latest (arm64). The two
+# DETERMINISTIC tier only: node --check, the typings (npm run check), npm test, torture, import-audit, and the browser job. No timed gate.
+# Job "test", nine legs. Matrix: node 22 / 24 / 26 and the maintainer's 26.8.2, on ubuntu-latest (x64) and macos-latest (arm64). The two
 # CPUs are the point: x64 and ARM order memory differently, and the SharedArrayBuffer lanes depend on that order.
 # Plus one node 18 leg, the shipped engines floor (package.json engines >=18).
 # Named SKIP on node 18: everything but node --check and test/Worker.test.js. The mailbox and parity tests and torture
 # import @zakkster/lite-leak (engines >=20). Named SKIP on node 18 and 22: import-audit (import-audit.sh of @zakkster/lite-utils
 # 1.5.2 takes node 24 / 26 / 27 only).
-# First green run of all 9 jobs: 9ce3052, 2026-12-13 (run 49157102369). Also green: 723a789, 2026-12-14 (run 49230746533).
+# Job "browser", one leg: npm run browser (test/browser/run.mjs) on ubuntu-latest with the maintainer's node. Real workers in headless
+# Chromium and Firefox, on a page with COOP / COEP and on one without: frameChannel and mailbox in both directions, frameChannel ends
+# that are late, replaced or differ, terminate() and spawn(); each row also runs on a spliced engine on which it must fail. It does not see
+# Safari, a window on a screen or a hidden tab, canvas, another OS or CPU, or how fast anything is (more: run.mjs).
+# The browsers are those playwright-core 1.62.1 names.
+# First green run of the 9 "test" jobs: 9ce3052, 2026-12-13 (run 49157102369). Also green: 723a789, 2026-12-14 (run 49230746533).
 # Not run here, on purpose: `npm run gate` (green since bd2134c, but its retention readings are 10,000 ops, read once: one
 # page the heap adds or gives back can turn them red with nothing retained, LEDGER C3, D9, D11; torture T6 holds the same
 # 8 B line with 100,000 ops. So no job checks the size budget), bench/ (timings), test/torture/mb-firing.mjs and the
@@ -17,7 +22,7 @@
 # fetch-depth 0 and the shallow check: no test reads git history today (parity uses the committed
 # test/torture/frozen/Worker-1.4.0.js); kept so that a later history pin cannot meet a shallow clone.
 # No lockfile is committed (package-lock.json is gitignored): `npm install`, no npm cache; the resolved versions are
-# printed after install. package.json pins the four devDependencies exactly: a version range changes the gate (LEDGER
+# printed after install. package.json pins the five devDependencies exactly: a version range changes the gate (LEDGER
 # D11). Torture takes its retention readings in a child process with no JIT. lite-gc-profiler 1.16.0 gives no number when the heap
 # ended a window below its start; torture then reads again, by the rule in test/torture/harness.mjs (retention()), and fails if no
 # reading gives one.
@@ -101,3 +106,34 @@ jobs:
       - name: typings, mailbox + parity tests, torture, import-audit SKIPPED (node 18)
         if: matrix.node == '18'
         run: echo "SKIP on node 18 -- npm run check (one compiler result, the other legs have it); test/mailbox.test.js, test/parity.test.js and torture import @zakkster/lite-leak (engines >=20); import-audit takes node 24 / 26 / 27 only. The shipped library keeps engines >=18 and test/Worker.test.js ran above."
+
+  browser:
+    name: browser (ubuntu-latest, node 26.8.2)
+    runs-on: ubuntu-latest
+    # 20 (nominal): the rows take about a minute on the maintainer's machine; the downloads and a small runner come on top
+    timeout-minutes: 20
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26.8.2'
+      - name: provenance
+        run: |
+          node --version
+          npm --version
+          uname -a
+          echo "commit: $(git rev-parse HEAD)"
+          node -p '"v8 " + process.versions.v8 + "  arch " + process.arch + "  cpus " + os.cpus().length + " x " + os.cpus()[0].model'
+      - name: install
+        run: npm install --no-audit --no-fund
+      - name: resolved devDependencies
+        run: npm ls --all || true
+      - name: install the browsers
+        run: npx playwright-core install --with-deps chromium firefox
+      - name: browser rows
+        run: npm run browser

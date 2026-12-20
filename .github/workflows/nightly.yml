@@ -20,9 +20,10 @@
 #
 # frame-tear: torture tier FT (readInto() against a real producer thread), 20 passes, macOS only: x64 cannot show the ARM
 # fault, and ci.yml runs FT once on both CPUs. Red: read the line. "live: torn frame" is an engine fault. "live: not enough
-# reads" or "only N different frames" is a slow runner or a producer that stopped: no verdict on tearing; find out which
-# before any re-run. "oldText: 0 torn frames" or "noCheck: 0 torn frames" is a control that did not fire: the pass proves
-# nothing, the engine is not accused. "A4" is a fence still held after dispose().
+# reads" or "only N different frames" is a runner too slow even for the 90 s the live build may take, or a producer that
+# stopped: no verdict on tearing; find out which before any re-run. "oldText: 0 torn frames" or "noCheck: 0 torn frames" is
+# a control that did not fire: the pass proves nothing, the engine is not accused. "control a" to "control g" is a fault
+# in the script's own stop rule or judge. "A4" is a fence still held after dispose().
 #
 # orders: the long rows of the thread-order checker (tier MO), each night since 2026-12-15, after one green run by hand on
 # each runner (49449006844 on ac52340: 11 min 9 s on Linux, 22 min 2 s on macOS). Red (exit 1): an
@@ -100,8 +101,9 @@ jobs:
   frame-tear:
     name: frame-tear (macos-latest)
     runs-on: macos-latest
-    # 30 (nominal): at most about 65 s a pass by the script's own caps, 20 passes; 1 min 37 s for all 20 on 2026-12-15
-    timeout-minutes: 30
+    # 60 (nominal): by the script's own caps a pass reads for at most 20 + 90 + 20 s and waits 3 x 8 s for its threads, so
+    # 20 passes take at most about 51 min; 1 min 37 s for all 20 on 2026-12-15, before the 90 s cap
+    timeout-minutes: 60
     steps:
       - name: checkout
         uses: actions/checkout@v7

@@ -43,8 +43,8 @@ Track M adds a lossless, bounded, allocation-free mailbox. The research is
   Amended 2026-12-15 (B5a, wave 4; Q-S1, ruled 2026-12-13): an SPSC lane has no bitmap.
   The slot of a record is its ring position. M5 (MPMC) decides about a bitmap on its own.
 - **M-D6** the transfer fallback keeps FULL via a credit window (M-08).
-- **E1** `llms.txt:198` listed `WorkerHandle` as a runtime export; it is
-  declared only in `Worker.d.ts:97`, not exported at runtime. Fixed now under CHANGELOG `[Unreleased]`; no
+- **E1** the `Worker.js` line of `llms.txt` listed `WorkerHandle` as a runtime export; it is
+  declared only in `Worker.d.ts`, not exported at runtime. Fixed now under CHANGELOG `[Unreleased]`; no
   docs-only release.
 - **E2** the license check at the source: PASSED 2026-10-18 (M-11, A6).
 
@@ -55,9 +55,9 @@ carry their provenance.
 ## M-01 -- Placement (M-D1)
 
 `mailbox()` lives in `Worker.js`, next to `frameChannel`. It reuses the mode
-negotiation (`Worker.js:187-211`), the typed-plane handshake and the handle
+negotiation (`coi`, `canShare` and `canTalk` in `makeFrameChannel`), the typed-plane handshake and the handle
 lifecycle. Extraction to a separate `lite-spsc-ring` package waits for a
-second, non-worker consumer (`../LiteRingBuffer/ROADMAP.md:101-109` already
+second, non-worker consumer (`../LiteRingBuffer/ROADMAP.md`, Rejected, "worker mode", already
 names that package as the home of a SAB SPSC ring).
 
 ## M-02 -- Topology (M-D2, M-D2a, M-D4)
@@ -134,7 +134,7 @@ names that package as the home of a SAB SPSC ring).
 - **f64 lanes** carry numbers, not bit patterns: NumericToRawBytes may
   canonicalise a NaN payload; -0 is preserved.
 - **Documented contract.** The layout is published like the `frameChannel`
-  LAYOUT comment (`Worker.js:213-217`). Lane L5 (M-12) drives it directly, so
+  LAYOUT comment ("Shared-memory layout" in `makeFrameChannel`). Lane L5 (M-12) drives it directly, so
   changing it is a breaking change.
 - **Zero-box.** HEAD and TAIL stay in Int32Array slots, never cached in JS
   fields (`RESEARCH.md` 4.6); the producer's HEAD copy (word 34) is an
@@ -277,8 +277,8 @@ waitAsync calls at 1, 10 and 1000 records per burst, test "B5b A3".)
 ## M-08 -- Fallback (M-D6)
 
 - **Modes** `"auto"` / `"shared"` / `"transfer"`, as `frameChannel`.
-  Negotiation reuses the COI gate (`Worker.js:187-207`) and the post()/on()
-  requirement (`:208-211`).
+  Negotiation reuses the COI gate (`coi` and `canShare` in `makeFrameChannel`)
+  and the post()/on() requirement (`canTalk` there).
 - **Upgrade.** The consumer starts on the fallback and upgrades only on a
   real `SharedArrayBuffer` whose byteLength, CAP, W, TYPE and GEN all match:
   the same fail-closed guard as `lw:fc:sab` (`m.sab instanceof SharedArrayBuffer`,
@@ -469,7 +469,7 @@ Lanes:
 - **L8** transfer fallback under the same oracle, including FULL via the
   credit window, plus the spoof control (C8). DETERMINISTIC.
 - **L9** (G6) allocation: the T6 retention gate (`maxBytesPerOp: 8`,
-  `maxMajorsPerKOp: 0`, stabilize; `test/torture.mjs:568`) on EACH isolate:
+  `maxMajorsPerKOp: 0`, stabilize; `t6Run()` in `test/torture.mjs`) on EACH isolate:
   main, and every worker through an in-worker probe under the same
   `--expose-gc` process. A probe that cannot run is a FAIL, never 0.
   "0 B/message" stays the design target, labelled expected. DETERMINISTIC.
@@ -510,7 +510,7 @@ Controls (each must make its gate fail):
 Rule for C1 / C2 / C5 / C6 (G4): M2 records each control's firing rate over N
 runs (N chosen and recorded in M2; nominal 100). A control gates in the
 DETERMINISTIC tier only after it fired in N of N runs on the reference host,
-with provenance (precedent: T3's `torn` control, `test/torture.mjs:394`).
+with provenance (precedent: T3's `torn` control, `t3()` in `test/torture.mjs`).
 Otherwise M2 either redesigns it (a scripted single-thread interleaving
 against the mutant) or moves it to the STATISTICAL tier (once per release, K
 rounds, a HOST verdict that exits 2).

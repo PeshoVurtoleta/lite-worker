@@ -23,7 +23,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "test": "node --test test/Worker.test.js test/parity.test.js test/mailbox.test.js test/mailbox-slab.test.js test/mailbox-slab-copy.test.js test/handlers.test.js test/boundary.test.js test/readme.test.js",
+    "test": "node --test test/Worker.test.js test/parity.test.js test/mailbox.test.js test/mailbox-slab.test.js test/mailbox-slab-copy.test.js test/handlers.test.js test/boundary.test.js test/readme.test.js test/frame-switch.test.js",
     "check": "node --check Worker.js && tsc -p test/types",
     "gate": "node --expose-gc bench/gc-gate.mjs",
     "soak": "node --expose-gc bench/frame-soak.mjs",
@@ -31,6 +31,7 @@
     "torture": "node --expose-gc test/torture.mjs",
     "orders": "node test/torture/mb-orders.mjs --long",
     "import-audit": "node test/tools/import-audit.mjs",
+    "browser": "node test/browser/run.mjs",
     "suite-run": "suite-run ."
   },
   "keywords": [
@@ -81,6 +82,7 @@
     "@zakkster/lite-gc-profiler": "1.16.0",
     "@zakkster/lite-leak": "1.8.1",
     "@zakkster/lite-utils": "1.5.2",
+    "playwright-core": "1.62.1",
     "typescript": "7.0.2"
   }
 }

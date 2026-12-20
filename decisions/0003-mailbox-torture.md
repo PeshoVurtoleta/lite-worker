@@ -26,19 +26,22 @@ code, so no firing rate is measured in M2: SPSC, slab and wake-up controls
 are measured in M3, the MPMC control (C5) in M5. Every rate quoted below is
 labelled expected, not measured.
 
-Precedents in `test/torture.mjs` that this design reuses (line refs checked
-2026-10-18):
+Precedents in `test/torture.mjs` that this design reuses (by name since
+2026-12-20, the line numbers had moved):
 
-- stamp-all-equal check over a record's words: the T3 reader, `:368`;
-- serialized-producer SPLICE and the "source drifted" failure: `:702-711`;
-- spoofed handshake plus its positive half: `:745-770`;
-- T6 retention gate, `maxBytesPerOp: 8`, `maxMajorsPerKOp: 0`: `:568`;
-- heap delta after settle over a fixed count (transfer path): `:442-448`;
-- pinned-handle retention control: `:685`;
-- layout conformance step: T8, `:935`;
-- the `torn` firing precedent: `:394`;
-- self-contained factory serialized into `_source`: `Worker.js:533`
-  (`__makeFrameChannel`).
+- stamp-all-equal check over a record's words: the T3 reader, `runHostile()`;
+- serialized-producer SPLICE and the "source drifted" failure: the T3/T5 seqlock
+  control in `t9()`;
+- spoofed handshake plus its positive half: the W-10 control in `t9()`;
+- T6 retention gate, `maxBytesPerOp: 8`, `maxMajorsPerKOp: 0`: `t6Run()`,
+  `T6_LIMITS`;
+- heap delta after settle over a fixed count (transfer path): "T6 over
+  the real thread (transfer mode)" in `t3()`;
+- pinned-handle retention control: the T7 retention control in `t9()`;
+- layout conformance step: T8, `t8()`;
+- the `torn` firing precedent: the `r.torn` check in `t3()`;
+- self-contained factory serialized into `_source`: `buildSource()`
+  in `Worker.js` (`__makeFrameChannel`).
 
 ## T-00 -- M3 dependencies the tests rely on
 
@@ -47,7 +50,7 @@ depend on five documented M3 choices. If M3 does not make one, the lane that
 needs it is blocked and M3 must say so.
 
 - **D1.** The lane factory is serialized into `_source` as a self-contained
-  function, like `__makeFrameChannel` (`Worker.js:533`), with stable SPLICE
+  function, like `__makeFrameChannel` (`buildSource()` in `Worker.js`), with stable SPLICE
   anchors so a mutant can be cut from the shipped body.
 - **D2.** The ARMED word is documented (M3's pick; the review nit was header
   word 1; decided, see "M3 decisions"; moved to word 72 of the cold line by
@@ -76,7 +79,7 @@ needs it is blocked and M3 must say so.
   `oracleOk`, `fullAcctOk(accepted, full, attempted, delivered)`,
   `slabRestOk(popcount)`, `wakeOk(stranded)`, `handshakeOk`, `settledOnceOk`.
   The predicates are shared by the real tiers and the controls (the
-  `torture.mjs:47` convention).
+  "Shared gate predicates" convention of `test/torture.mjs`).
 - `test/torture.mjs` registers them after T9 as tiers M1-M10, MP, MC: one
   entry point, one "ok", T0-T9 byte-identical. Inline bodies would double a
   1050-line file.
@@ -84,7 +87,7 @@ needs it is blocked and M3 must say so.
   (HEAD at word 0, TAIL at word 32, cold line at word 64 and up, payload at
   byte 384, plus the slab and ARMED words; B3-L adds the HEAD copy, word 34,
   and ARMED is word 72). A conformance step checks it
-  against a live lane (T8 precedent, `torture.mjs:935`), so a layout change
+  against a live lane (T8 precedent, `t8()` in `test/torture.mjs`), so a layout change
   fails one place.
 - `test/torture/mb-entry.mjs`: the worker entry, modes `run`, `inject`,
   `probe`. `thread-entry.mjs` is untouched. (B4, 2026-12-13: built modes are
@@ -199,7 +202,7 @@ process of torture.mjs (T-04).
 - **L5 death between write and publish.** See T-03.
 - **L6 contended.** Real threads. A slab lane with CAP 32 (B5a, 2026-12-15, replacing "a 32-slot slab (one
   bitmap word)"), 1 producer worker, main consuming. Each slot is stamped with its
-  record id and checked all-equal (the T3 shape, `torture.mjs:368`).
+  record id and checked all-equal (the T3 shape, `runHostile()` in `test/torture.mjs`).
   `slabRestOk` (popcount at rest) has nothing to count on an SPSC lane and is kept for M5's bitmap, if M5
   builds one. M5 adds the MPMC CAP 4 queue with 4 x 4 threads. Built here (B5a): the thread legs of
   test/mailbox-slab-copy.test.js "B5a A1" (36 cells, a producer on a thread); the L6 tier lane is tier M6
@@ -211,26 +214,25 @@ process of torture.mjs (T-04).
   shows a fault only as far as scheduling exposes it. A worker that throws fails M6 with its own error,
   not a 30 s timeout (controls: thrown in A, thrown in B). Deterministic: stamp equality and the
   rest popcount hold for every interleaving of a correct build.
-- **L7 respawn.** 3 generations of 1 worker each. After retire, the test
-  writes into the tapped old SAB through `mb-layout` and stores TAIL: 0
-  records are delivered. Old-generation `lw:mb:*` messages are ignored. A
-  push after retire returns RETIRED. Per generation accepted === delivered.
-  Retention: 4096 create / push / drain / retire cycles, then
-  `tracker.size() === 0` after 3 settles (2 until 2026-12-14), plus a
-  pinned-lane control (T9 shape, `torture.mjs:685`) that keeps size >= 1.
-  Deterministic: retire is a state transition, not a race.
-  Built (2026-12-15) as tier M7, test/torture/mailbox-respawn.mjs. Ends, one per generation: g1
-  terminate() (no bye), g2 the worker disposes its ends and closes its port (one bye, gen 2; main's next
-  push is RETIRED BEFORE terminate(), with the ring empty: what B3b-2 changed), g3 destroy() (judged as
-  g1). The worker's producer is gen 1 in every generation (a fresh transport), so for worker -> main
-  messages only the handle's `w.onmessage = null` keeps generations apart: control C-late splices it out.
-  Retention: tracker.size() 0 and collected === tracked (lite-leak's onLeak fires once per collected
-  object that was never untracked, so "0 leaks" is the wrong rule). It sees main's consumers (onRecord
-  and SAB), main's producers and the lw:mb listeners. retire() drops the producer's SAB, so since
-  2026-12-15 the offer it keeps is tracked too, and engine mutant "retireLanes keeps every retired
-  producer" fails M7 (LEDGER D17). Controls: both lanes kept, retireLanes, sealNoOff. A late error event
-  must reach no handler after an end, and destroy(), not terminate(), removes the handle's own on() and
-  onRaw() handlers; controls: terminate() keeps onerror, destroy() keeps on(), destroy() keeps onRaw().
+- **L7 respawn.** 3 generations of 1 worker each. After retire, the test writes into the tapped old SAB
+  through `mb-layout` and stores TAIL: 0 records are delivered. Old-generation `lw:mb:*` messages are
+  ignored. A push after retire returns RETIRED. Per generation accepted === delivered. Retention: 4096
+  create / push / drain / retire cycles, then `tracker.size() === 0` after 3 settles (2 until
+  2026-12-14), plus a pinned-lane control (T9 shape, the T7 retention control in `t9()`) that keeps
+  size >= 1. Deterministic: retire is a state transition, not a race. Built (2026-12-15) as tier M7,
+  test/torture/mailbox-respawn.mjs. Ends, one per generation: g1 terminate() (no bye), g2 the worker
+  disposes its ends and closes its port (one bye, gen 2; main's next push is RETIRED BEFORE terminate(),
+  with the ring empty: what B3b-2 changed), g3 destroy() (judged as g1). The worker's producer is gen 1
+  in every generation (a fresh transport), so for worker -> main messages only the handle's
+  `w.onmessage = null` keeps generations apart: control C-late splices it out. Retention: tracker.size() 0 and
+  collected === tracked (lite-leak's onLeak fires once per collected object that was never untracked, so
+  "0 leaks" is the wrong rule). It sees main's consumers (onRecord and SAB), main's producers and the
+  lw:mb listeners. retire() drops the producer's SAB, so since 2026-12-15 the offer it keeps is tracked
+  too, and engine mutant "retireLanes keeps every retired producer" fails M7 (LEDGER D17). Controls: both
+  lanes kept, retireLanes, sealNoOff. A late error event or messageerror event must reach no handler
+  after an end, and destroy(), not terminate(), removes the handle's own on() and onRaw() handlers;
+  controls: terminate() keeps onerror, terminate() keeps onmessageerror, destroy() keeps on(), destroy()
+  keeps onRaw().
 - **L8 transfer fallback.** Transfer mode forced, and auto mode without COI.
   FULL at CAP + 1 until the drain ack returns credit. Carries C8, the
   rejected-SAB cases (T-07), and the pre-verdict rule: pushes before the ack
@@ -241,7 +243,7 @@ process of torture.mjs (T-04).
   the waitAsync path each run under the oracle. Single thread: R scripted
   bursts of 1000 give exactly R arms (counted by a test wrapper, D4). Heap
   delta after settle divided by M messages <= 8 B (heap-delta shape,
-  `torture.mjs:442-448`). Bytes per arm are REPORTED, not gated. After each
+  the transfer leg of `t3()`). Bytes per arm are REPORTED, not gated. After each
   burst's last push, `Atomics.notify(i32, TAIL_WORD, 1) === 0` (no stranded
   waiter, `wakeOk`). Deterministic: arms follow bursts, not messages, and
   the stranded count is exact.
@@ -417,7 +419,7 @@ M-09), so an unpublished partial write is invisible for every interleaving.
 - Gated PER ISOLATE. `aggregateWorkerReports` is REPORTED only: it dilutes
   (one isolate of 5 at 20 B/op averages 4 B/op and would pass).
 - C9w runs in every isolate: an op that RETAINS one allocation per op (the
-  T9 T6-control shape, `torture.mjs:645-659`; a transient allocation passes
+  T9 T6-control shape, `t9Read()` in `test/torture.mjs`; a transient allocation passes
   a `stabilize: true` gate) must not pass. L2 needs 5 reports and 5 C9w
   failures. (2026-12-13: "L2" there was a slip for L9; the kept window is the
   third of three, and all 5 isolates must fail it.)
@@ -442,7 +444,7 @@ measurement; the verdict is the retention gate's, on a fixed op count.
 ## T-05 -- Controls
 
 SPLICE = a mutant of the serialized shipped body (D1); if the splice changes
-nothing the control FAILs with "source drifted" (`torture.mjs:711`). MODEL = a
+nothing the control FAILs with "source drifted" (as T9's seqlock control does, `t9()`). MODEL = a
 test-side broken writer through `mb-layout` against the REAL consumer,
 checked by the shared predicate. Each racy control has a scripted twin (-s,
 MODEL) gated every run, and a real-thread twin (-r) that gates only after
@@ -463,8 +465,8 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C6-s | MODEL | writer loads the bitmap word, the real drain frees a slot, the writer stores word\|bit; popcount ends at 1 | `slabRestOk` | DETERMINISTIC. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. |
 | C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. Their place on the slab lane: two splices, headFirst (HEAD stored before the callback) and sealFrees (the seal moves HEAD up to TAIL). headFirst: tier MO row sSteady1, control sHeadFirst; sealFrees: test/mailbox-slab.test.js "A2 row 2". L6's stamp check on them: tier M6 (B6a, 2026-12-15), the consumer on main spliced, N 2,048: headFirst fails on the stamp with the held record bad and hold code 0 ("stamp: record 2048 carries id 2080" in 6 of 6 runs; the phase-A race never fired); sealFrees fails with exactly "stamp: record 2080 carries id 2112", seal codes 0,0,0,0. |
 | C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC |
-| C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, `torture.mjs:745-770` | mode === "transfer" | DETERMINISTIC |
-| C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `torture.mjs:645-659`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
+| C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, the W-10 control in `t9()` | mode === "transfer" | DETERMINISTIC |
+| C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `t9Read()`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
 | C10-s | MODEL | writer reads ARMED before the real consumer arms, stores TAIL and skips notify; the stranded probe returns 1. Positive half: re-load after the TAIL store; probe returns 0 (built in tier M10, 2026-12-15: stale 1, reload 0, and `early`, ARMED read before the store but after the arm, 0; without a probe 0 / 1 / 1 of 1 delivered after 64 turns, and a notify by the test then delivers the stale one) | `wakeOk` | DETERMINISTIC |
 | C10-r | SPLICE | producer loads ARMED above the copy (above A_PUBLISH) and reuses it for the notify after the TAIL store (B6b, 2026-12-15; B3-L, 2026-12-13, had moved it off the FULL read); the consumer is woken by watch() only; bursts of 1000, gated by an ack counter in the ctl SAB (at CAP 1 FULL already gates every record); lane shape CAP 1, W 1024 | rescued wake: delivered < M at the 2 s deadline, one notify finds 1 waiter, then delivered === M | DETERMINISTIC (T-06, 2026-12-15; was "after G4"); run by mb-firing.mjs, not by `npm run torture` |
 | C11 | MODEL | the trace M-08 used to allow (CAP accepted, then FULL forever, no nak) | `handshakeOk` | DETERMINISTIC |
@@ -700,7 +702,7 @@ proposed; none is code yet.
 - **D1.** The factory is `makeMailbox(transport, layout, opts)`, module
   scope and self-contained. `buildSource` appends
   `var __makeMailbox = (...)` and `__ctx.mailbox = ...` after the canvas
-  line (`Worker.js:535-536`). SPLICE anchors are literal statements that
+  line (`__ctx.onCanvas`, in `buildSource()`). SPLICE anchors are literal statements that
   each occur exactly once in `_source`: A_PUBLISH (the TAIL store), A_FULL,
   A_WRAP (`((t - h) | 0)`), A_ARMED (re-load + notify), A_CLAIM (the slab
   CAS; never built, see below). B1 records the exact text of each. (B3-L, 2026-12-13: A_FULL, A_WRAP
@@ -744,7 +746,7 @@ proposed; none is code yet.
   the fallback -> SAB switch: the producer stores its fallback count in FBN
   before its first SAB TAIL store; the consumer reads the SAB only after it
   has delivered FBN fallback records.
-- **Q7.** Reuse the harness xorshift32 (`test/torture/harness.mjs:114`).
+- **Q7.** Reuse the harness xorshift32 (`xorshift32()` in `test/torture/harness.mjs`).
   SEED = TORTURE_SEED, default 0x1a2b3c4d. Independent op and key streams
   per lane; salts are the lane number in hex (AD1): L1 SEED ^ 0x6d620101
   (op) / 0x6d620102 (key); L4 0x6d620401 / 0x6d620402; L6 0x6d620601 /
@@ -758,7 +760,7 @@ proposed; none is code yet.
   `{schema: 1, frozenSha256, trace}`. New export keys and handle-prototype
   names pass MP only if listed in ALLOWED_NEW (`[]` at B0; B1 adds
   `mailbox`). The must-fail control replaces `dropped++;` (it occurs
-  exactly once, `Worker.js:342`) with an empty statement `;` in the frozen
+  exactly once, in `makeFrameChannel`) with an empty statement `;` in the frozen
   text (deleting it would make `transport.send(display);` the body of the
   `if`); an anchor count other than 1
   fails "source drifted", a mutant equal to the golden fails "decorative".
@@ -1115,8 +1117,8 @@ Maintainer rulings (2026-10-18):
   delta (M-08). (PR-1, 2026-12-13: there is one verdict per generation. A
   replacement producer is adopted only after the records of the one before it
   are delivered; the counts then restart from 0, so its first ack carries
-  `delivered` 0.) Amends decisions/0002:209-211 (M-08, one
-  credit ack per drain) and decisions/0002:392-395 (A4, ack as verdict).
+  `delivered` 0.) Amends decisions/0002 M-08, "FULL is kept" (one
+  credit ack per drain), and its amendment A4 (ack as verdict).
 - **FBN FIFO rule: DECIDED (accepted).** The producer stores its
   fallback-record count in FBN (word 33) before its first SAB TAIL store.
   The consumer reads the SAB only after it has delivered FBN fallback

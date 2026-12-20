@@ -4,12 +4,12 @@
  * Run:  node --expose-gc bench/gc-gate.mjs
  *
  * Gates (per the v1.3.0 roadmap):
- *   1. Steady-state zero-alloc soak on the frame channel — 10k frames, heap flat,
+ *   1. Steady-state zero-alloc soak on the frame channel -- 10k frames, heap flat,
  *      BOTH directions (producer -> consumer and the recycle back).
  *   2. The same soak in shared (SAB) mode, where the floor should be a true zero:
  *      no transfer, no view headers, no postMessage.
- *   3. spawn/destroy loop leak check — no orphaned Blob URLs, listeners, or workers.
- *   4. Bundle guard — the shipped surface stays a single file within budget.
+ *   3. spawn/destroy loop leak check -- no orphaned Blob URLs, listeners, or workers.
+ *   4. Bundle guard -- the shipped surface stays a single file within budget.
  *
  * `stabilize: true` forces a full GC at each steady-phase boundary, so
  * bytesPerOp reports SURVIVING allocation (retention), which is the number that
@@ -29,7 +29,7 @@ function gate(name, fn) {
 }
 
 // Gate the SAME measurement that was printed. Running assertOps separately would
-// re-measure, so the reported number and the gated number could disagree — at a
+// re-measure, so the reported number and the gated number could disagree -- at a
 // ~1 B/op noise floor that is exactly how a gate becomes flaky.
 function gateOps(name, result, rules) {
   const report = checkOps(result, rules);
@@ -62,7 +62,7 @@ console.log("lite-worker release gates\n");
 // ---------------------------------------------------------------------------
 // 1. Transferable ring: steady-state zero-alloc, both directions.
 // ---------------------------------------------------------------------------
-console.log("[1] frame channel — transferable ring, 10k frames, both directions");
+console.log("[1] frame channel -- transferable ring, 10k frames, both directions");
 {
   const [pt, ct] = syncPair(false);
   const stride = 8, capacity = 256;
@@ -75,7 +75,7 @@ console.log("[1] frame channel — transferable ring, 10k frames, both direction
 
   const r = measureOps(roundTrip, { ops: FRAMES, warmup: 2000, stabilize: true });
   transferRate = r.opsPerSec;
-  console.log(`      ${r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)} B retained/frame · ${(r.opsPerSec / 1000).toFixed(0)}K frames/s · source=${r.source}`);
+  console.log(`      ${r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)} B retained/frame | ${(r.opsPerSec / 1000).toFixed(0)}K frames/s | source=${r.source}`);
   gateOps("transferable ring retains < 8 B/frame in steady state", r, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
   gate("pool never grows (free <= count after 10k frames)", () => {
     if (prod.free > prod.count) throw new Error(`free=${prod.free} > count=${prod.count}`);
@@ -86,9 +86,9 @@ console.log("[1] frame channel — transferable ring, 10k frames, both direction
 // ---------------------------------------------------------------------------
 // 2. Shared (SAB) mode: the floor should be a literal zero.
 // ---------------------------------------------------------------------------
-console.log("\n[2] frame channel — shared (SAB) mode, 10k frames");
+console.log("\n[2] frame channel -- shared (SAB) mode, 10k frames");
 if (typeof SharedArrayBuffer === "undefined") {
-  console.log("      SKIP — SharedArrayBuffer unavailable in this runtime");
+  console.log("      SKIP -- SharedArrayBuffer unavailable in this runtime");
 } else {
   const [pt, ct] = syncPair(true);
   const stride = 8, capacity = 256;
@@ -98,7 +98,7 @@ if (typeof SharedArrayBuffer === "undefined") {
 
   const roundTrip = (i) => { prod.produce((f) => { f[0] = i; }); cons.read(); };
   const r = measureOps(roundTrip, { ops: FRAMES, warmup: 2000, stabilize: true });
-  console.log(`      ${r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)} B retained/frame · ${(r.opsPerSec / 1000).toFixed(0)}K frames/s · torn=${cons.torn}`);
+  console.log(`      ${r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)} B retained/frame | ${(r.opsPerSec / 1000).toFixed(0)}K frames/s | torn=${cons.torn}`);
   // 8 B/frame is the regression detector, not a claim of literal zero: a real
   // per-frame allocation (a fresh view, an envelope) costs 100+ B/op, while the
   // residual here sits at the ~1 B heap-sampling noise floor in BOTH modes. The
@@ -114,9 +114,9 @@ if (typeof SharedArrayBuffer === "undefined") {
 }
 
 // ---------------------------------------------------------------------------
-// 3. spawn/destroy leak gate — no orphaned Blob URLs, listeners, or workers.
+// 3. spawn/destroy leak gate -- no orphaned Blob URLs, listeners, or workers.
 // ---------------------------------------------------------------------------
-console.log("\n[3] spawn/destroy loop — orphan check");
+console.log("\n[3] spawn/destroy loop -- orphan check");
 {
   const savedBlob = globalThis.Blob, savedURL = globalThis.URL, savedWorker = globalThis.Worker;
   const live = new Map(); let made = 0, revoked = 0, alive = 0;
@@ -145,14 +145,14 @@ console.log("\n[3] spawn/destroy loop — orphan check");
 }
 
 // ---------------------------------------------------------------------------
-// 4. Bundle guard — the shipped surface stays one file, within budget.
+// 4. Bundle guard -- the shipped surface stays one file, within budget.
 // ---------------------------------------------------------------------------
 console.log("\n[4] bundle guard");
 {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const BUDGET_KB = 128;   // raw file size, about two thirds of it comments and whitespace (D4, maintainer 2026-12-15)
   const bytes = statSync(new URL("../Worker.js", import.meta.url)).size;
-  console.log(`      Worker.js = ${(bytes / 1024).toFixed(1)} KiB (budget ${BUDGET_KB} KiB) · files[] = ${pkg.files.join(", ")}`);
+  console.log(`      Worker.js = ${(bytes / 1024).toFixed(1)} KiB (budget ${BUDGET_KB} KiB) | files[] = ${pkg.files.join(", ")}`);
   gate(`Worker.js stays under ${BUDGET_KB} KiB`, () => {
     if (bytes > BUDGET_KB * 1024) throw new Error(`${(bytes / 1024).toFixed(1)} KiB exceeds budget`);
   });

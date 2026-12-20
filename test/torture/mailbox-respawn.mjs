@@ -10,8 +10,8 @@
 //       bye), g3 destroy(). After each end, and again while the next thread runs,
 //       a record is written by hand into the old SAB: the sealed consumer must
 //       not see it, and an old push() is RETIRED. What the old thread had posted
-//       is handed to its Worker object once more, and a late error event after
-//       it: no handler may run. The handle's own on() and onRaw() handlers stay
+//       is handed to its Worker object once more, and a late error event and a
+//       late messageerror event after it: no handler may run. The handle's own on() and onRaw() handlers stay
 //       over terminate(), and destroy() removes them.
 //       Then retention: 4096 spawn / push / drain / terminate() cycles on one
 //       handle, in process, over the real serialized runtime.
@@ -36,8 +36,7 @@
 // Nor is a lane of the worker's side that stays held: the retention sees main's
 // lanes, a consumer by its onRecord and SAB, a producer by the offer it posted, and
 // the lw:mb listeners. retire() drops the M2W SAB, so that one shows only a
-// producer that was never retired. Nor are w.onmessageerror after terminate() and
-// the spawn() that a destroyed handle refuses.
+// producer that was never retired. Nor is the spawn() that a destroyed handle refuses.
 // Pins, which no control or known mutant reaches: a push() after the end moves no
 // TAIL, the exit code 0 of g2, push() / TAIL / STATE of the older lanes while the next thread
 // runs, no record on the fallback; in the retention the lane ids, the live
@@ -72,6 +71,7 @@ const LIVE = { defineWorker, mailbox };
 // SPLICE anchors, each exactly once in Worker.js.
 const A_ONMSG = "w.onmessage = null;";
 const A_ONERR = "w.onerror = null;";
+const A_ONMSGERR = "w.onmessageerror = null;";
 const A_CLEAR = "this._h.clear();";
 const A_RAW = "this._raw.clear();";
 const A_COPY = "hc[32] = Atomics.load(i32, 32);";
@@ -133,6 +133,12 @@ export class ThreadWorker {
     if (!this.onerror) return false;
     const error = new Error("M7: a late error");
     this.onerror({ type: "error", message: error.message, error });
+    return true;
+  }
+  /** The same for a message that could not be read. */
+  lateMessageError() {
+    if (!this.onmessageerror) return false;
+    this.onmessageerror({ type: "messageerror" });
     return true;
   }
   /** The wire's messages of one type in one direction, for one lane id. */
@@ -201,8 +207,8 @@ function rawRecord(sab) {
 
 /**
  * "" when no message of the old threads can reach a handler: each lw:mb:*
- * message they had posted, one made-up record, then an error event. All of them
- * are handed over; the reason names the first that got through.
+ * message they had posted, one made-up record, then an error event and a
+ * messageerror event. All of them are handed over; the reason names the first that got through.
  */
 function lateWhy(olds) {
   let why = "";
@@ -215,6 +221,7 @@ function lateWhy(olds) {
       if (w.late({ t: m.t, i: 0, d: m.d }) && why === "") why = "a late " + m.t + " of g" + g + " ran a handler";
     }
     if (w.lateError() && why === "") why = "a late error event of g" + g + " ran a handler";
+    if (w.lateMessageError() && why === "") why = "a late messageerror event of g" + g + " ran a handler";
   }
   return why;
 }
@@ -391,6 +398,10 @@ async function l7Tier() {
   const keepsErr = await mutant(A_ONERR, "");
   control("C-late, an error event", await reasonOf(() => l7Run(keepsErr, ["terminate"], null)),
     "M7 after the last end: a late error event of g1 ran a handler");
+  // The same for w.onmessageerror, with the two handlers before it cleared.
+  const keepsMsgErr = await mutant(A_ONMSGERR, "");
+  control("C-late, a messageerror event", await reasonOf(() => l7Run(keepsMsgErr, ["terminate"], null)),
+    "M7 after the last end: a late messageerror event of g1 ran a handler");
   // destroy() keeps the on() handlers, then the onRaw() ones.
   const keepsOn = await mutant(A_CLEAR, "");
   control("C-destroy", await reasonOf(() => l7Run(keepsOn, ["destroy"], null)),
