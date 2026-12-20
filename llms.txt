@@ -80,7 +80,9 @@ that promise; a Node worker thread with default flags ends on it.
 ## Ownership: the ping-pong
 
 `send(buf)` transfers, so `buf` is detached afterward -- you no longer own it. The
-worker fills it and transfers it back to your `onRaw`. Hold TWO buffers and
+worker fills it and transfers it back to your `onRaw`. A view arrives as a view, and
+`new Float64Array(view)` copies: wrap its buffer (`buf instanceof ArrayBuffer ? buf :
+buf.buffer`). Hold TWO buffers and
 ping-pong them (one in flight, one being drawn/consumed) to keep both threads busy
 without allocating per frame.
 
@@ -306,7 +308,8 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
 via transferControlToOffscreen and forwards the two things people forget: resize
 (a ResizeObserver posts device-pixel w/h + dpr) and visibility (visibilitychange
 posts pause/resume). Returns `{ resize(), pause(), resume(), dispose() }`. Throws
-if the canvas lacks transferControlToOffscreen. `options`: `{ maxDpr?=2 }`.
+if the canvas lacks transferControlToOffscreen. `options`: `{ maxDpr?=2 }`: the size and
+`ctl.dpr` are cut at that ratio, so a screen with devicePixelRatio 3 gets 2 by default.
 
 `ctx.onCanvas(cb, options?)` (worker) receives it: `cb(canvas, ctl)` runs once with
 the OffscreenCanvas and a control `ctl`:
@@ -327,7 +330,10 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 ## Constraints
 
 - Self-contained body: no capture of surrounding scope, no bare `import`. Pass
-  everything in via `post`/`send`, or inline it in the worker body.
+  everything in via `post`/`send`, or inline it in the worker body. Leave esbuild's
+  `keepNames` off: it adds calls to a helper that the worker does not have, so a body with
+  a named inner function, ctx.frameChannel(), ctx.onCanvas() and ctx.mailbox() throw a
+  ReferenceError there. Minifying without it is safe.
 - CSP: Blob workers need `worker-src blob:` (or `child-src blob:` on older policies).
 - Transferables, not SharedArrayBuffer: the raw transport (and frameChannel, built
   on it) uses transfer semantics and needs NO cross-origin isolation (no COOP/COEP).
@@ -374,7 +380,7 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 
 - Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, `mailbox`, and the default export `defineWorker`; methods `handle.frameChannel`, `handle.mailbox`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.mailbox`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
 - Worker.d.ts -- full strict TypeScript declarations.
-- demo/oscilloscope.html -- off-thread waveform synthesis; tab 1 dogfoods `frameChannel` (worker produces, main draws, latest-wins), tab 2 dogfoods `adoptCanvas` (worker draws to a transferred canvas, main idle).
+- demo/oscilloscope.html -- off-thread waveform synthesis; tab 1 dogfoods `frameChannel` (worker produces, main draws, latest-wins), tab 2 dogfoods `adoptCanvas` (worker draws to a transferred canvas, main idle). In the repository, not shipped in the npm tarball.
 - bench/frame-soak.mjs -- fast-producer/slow-consumer soak proving bounded memory + latest-wins (not shipped in the npm tarball).
 - bench/RESULTS.md (and the full reports in bench/results/) -- the mailbox and call() measured beside postMessage, Comlink, ringbuf.js and sabcom, with the rows where lite-worker loses; bench/mailbox-ab/ and bench/compare/ are the harnesses (not shipped in the npm tarball).
 - bench/gc-gate.mjs -- release gates via @zakkster/lite-gc-profiler: 10k-frame retention soak (both directions, both modes), spawn/destroy orphan check, bundle guard. `npm run gate`.

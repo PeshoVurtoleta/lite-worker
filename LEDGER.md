@@ -2021,19 +2021,39 @@ offer and an "auto" producer goes back to the ring (a design, not tried), or the
 | V15 | destroy() leaves the listeners of adoptCanvas() | V15-canvas-destroy-listeners.mjs |
 | V23 | a listener that removes itself skips the next one | V23-canvas-self-off.mjs |
 | V24 | an old stop function stops the new loop | V24-canvas-old-stop.mjs |
-| V17 | typings: `ctl.canvas` is null before the adoption | V17-types-ctl-canvas.mjs |
-| V28 | typings: WorkerHandle is declared as an exported class | V28-types-workerhandle.mjs |
-| V29 | typings: the README quick start does not compile under strict | V29-types-quickstart.mjs |
-| V40 | typings: frameChannel(8, { role }) compiles and throws | V40-types-capacity.mjs |
-| V18 | README: the quick start copies each buffer | V18-quickstart-copies.mjs |
-| V19 | README: esbuild --keep-names breaks the worker helpers | V19-keep-names.mjs |
-| V27 | README: the quick start's snapshot works once | V27-snapshot-twice.mjs |
-| V32 | README: `dpr` is cut at 2 and the text does not say so | V32-canvas-dpr3.mjs |
-| V34 | "timer-driven" in the README and a comment, where it is requestAnimationFrame | none, by reading |
-| V35 | README and llms.txt name a demo that is not in the package | none, by reading |
+| V17 | CLOSED. typings: `ctl.canvas` is null before the adoption | V17-types-ctl-canvas.mjs |
+| V28 | CLOSED. typings: WorkerHandle is declared as an exported class | V28-types-workerhandle.mjs |
+| V29 | CLOSED. typings: the README quick start does not compile under strict | V29-types-quickstart.mjs |
+| V40 | CLOSED. typings: frameChannel(8, { role }) compiles and throws | V40-types-capacity.mjs |
+| V18 | CLOSED. README: the quick start copies each buffer | V18-quickstart-copies.mjs |
+| V19 | CLOSED. README: esbuild --keep-names breaks the worker helpers | V19-keep-names.mjs |
+| V27 | CLOSED. README: the quick start's snapshot works once | V27-snapshot-twice.mjs |
+| V32 | CLOSED. README: `dpr` is cut at 2 and the text does not say so | V32-canvas-dpr3.mjs |
+| V34 | README CLOSED, the comment in Worker.js OPEN. "timer-driven" in the README and a comment, where it is requestAnimationFrame | none, by reading |
+| V35 | CLOSED. README and llms.txt name a demo that is not in the package | none, by reading |
 | V41 | frameChannel: FRAMES wraps past 2^31 published frames (F-09); `hasNew` stays false, the wrap itself loses `dropped` | V41-frames-2p31.mjs |
 
-**State.** OPEN. The canvas rows (the first nine) are one unit and wait for Q-A4: what a second adoptCanvas() on a live
+**Closed, 2026-12-20** (wave 8 lane C, no engine change, Worker.js a91fa9d2, Node 26.8.2; logs under `.handoff/lanes-w8/C/`):
+- V17, V28, V40: Worker.d.ts. Their cases: VIOLATION before, HELD after (`types/gates2.log`). Gates: `test/types/api-types.ts`
+  (what must not compile; 16 of its lines compile on the old typings) and `api-keeps.ts` (what must go on compiling), with
+  TypeScript 7.0.2 and 5.9.3. V17 has a cost: `const c: CanvasControl = ctx.onCanvas(...)` no longer compiles, because
+  `T | null` cannot be a `T`; the type to name is `PendingCanvasControl`. Nor does code that reads `canvas` from the returned
+  control without a check, also inside the callback, where it works today: use the callback's control there. Left over in V40: options typed as plain
+  `FrameChannelOptions`, `capacity: undefined` and a `FrameLayout` variable that holds a number still compile and throw.
+  V40's first form refused a helper generic over the layout whose options do not declare `capacity`, because its conditional type stays open for a type parameter; the
+  reviewer found it (law 7 again) and a plain overload per role cures it. Still refused, though correct: a helper generic over the
+  options, over a layout that may be a number, or one that spreads a type parameter (`review-r1/types-matrix.log`: g08, g04, g40).
+  Both costs ruled by the maintainer, 2026-12-20: "Overload fix", "Keep it".
+- V18, V27, V29: the README's quick start. **The audit's fix for V18 was wrong** (law 7, D22): with the first `send()` given a
+  `.buffer`, round 1 copies nothing and rounds 2 to 4 copy all 8,192 bytes, because the worker answers with a view and main
+  sends that view back. The worker body now wraps the buffer it got: 0 bytes left behind in 4 of 4 rounds (`docs/run1.log`,
+  real threads). Gates: `test/readme.test.js` runs the README's text; `test/types/readme.ts` holds it for `npm run check`.
+- V19: the text says to leave `keepNames` off. The run also showed that it breaks the user's own body when that has a named
+  inner function, which the row did not say (`docs/run2.log`, esbuild 0.28.2).
+- V32: the text names `maxDpr`. A 100 x 50 element at ratio 3 gives 200 x 100 by default and 300 x 150 with `maxDpr: 3`, in
+  Chromium 151 and Firefox 153 (`docs/run2.log`). V35, and V34's README half: by reading.
+V19 and V32 are texts: their case files still show the behaviour, as they should.
+**State.** OPEN for the rows not marked CLOSED. The canvas rows (the first nine) are one unit and wait for Q-A4: what a second adoptCanvas() on a live
 worker should do. The fixes tried for them, and the ones not tried, are in section 7 of VERDICTS.md. Law 7: four of that
 section's fixes for other rows were wrong or incomplete when tested (D22).
 **Source.** `.handoff/audit-w6b/verify/VERDICTS.md` sections 3, 5, 7 and 8.

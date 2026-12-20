@@ -87,24 +87,33 @@ export interface WorkerContext {
    * is live.
    */
   frameChannel(
-    layout: FrameLayout,
+    layout: Exclude<FrameLayout, number>,
     options: FrameChannelOptions & { role: "producer" }
   ): ProducerFrameChannel;
+  frameChannel<L, O>(
+    layout: Seen<L, FrameLayout>,
+    options: Seen<O, FrameChannelOptions & { role: "producer" }> & NeedsCapacity<L, O>
+  ): ProducerFrameChannel;
   frameChannel(
-    layout: FrameLayout,
+    layout: Exclude<FrameLayout, number>,
     options: FrameChannelOptions & { role: "consumer" }
+  ): ConsumerFrameChannel;
+  frameChannel<L, O>(
+    layout: Seen<L, FrameLayout>,
+    options: Seen<O, FrameChannelOptions & { role: "consumer" }> & NeedsCapacity<L, O>
   ): ConsumerFrameChannel;
 
   /**
    * Receive a canvas adopted from the main thread via
    * {@link WorkerHandle.adoptCanvas}. The callback runs once, with the transferred
    * OffscreenCanvas and a {@link CanvasControl} that surfaces forwarded resize and
-   * visibility and offers an auto-pausing render loop.
+   * visibility and offers an auto-pausing render loop. The same control is returned
+   * at once, before there is a canvas: see {@link PendingCanvasControl}.
    */
   onCanvas(
     cb: (canvas: OffscreenCanvas, control: CanvasControl) => void,
     options?: CanvasFrameOptions
-  ): CanvasControl;
+  ): PendingCanvasControl;
 
   /**
    * Build one end of a lossless mailbox lane to or from the main thread, and the
@@ -117,10 +126,12 @@ export interface WorkerContext {
   close(): void;
 }
 
-/** Main-thread handle returned by {@link defineWorker}. */
-export declare class WorkerHandle {
-  private constructor();
-
+/**
+ * Main-thread handle returned by {@link defineWorker}. A type only: the package
+ * exports no `WorkerHandle` at run time, so there is nothing to `new` or to test
+ * with `instanceof`.
+ */
+export interface WorkerHandle {
   /** True once {@link WorkerHandle.spawn} has created the underlying Worker. */
   readonly spawned: boolean;
   /** True once {@link WorkerHandle.destroy} has run. */
@@ -168,12 +179,20 @@ export declare class WorkerHandle {
    * live. For a producer channel here, call {@link WorkerHandle.spawn} first.
    */
   frameChannel(
-    layout: FrameLayout,
+    layout: Exclude<FrameLayout, number>,
     options: FrameChannelOptions & { role: "producer" }
   ): ProducerFrameChannel;
+  frameChannel<L, O>(
+    layout: Seen<L, FrameLayout>,
+    options: Seen<O, FrameChannelOptions & { role: "producer" }> & NeedsCapacity<L, O>
+  ): ProducerFrameChannel;
   frameChannel(
-    layout: FrameLayout,
+    layout: Exclude<FrameLayout, number>,
     options: FrameChannelOptions & { role: "consumer" }
+  ): ConsumerFrameChannel;
+  frameChannel<L, O>(
+    layout: Seen<L, FrameLayout>,
+    options: Seen<O, FrameChannelOptions & { role: "consumer" }> & NeedsCapacity<L, O>
   ): ConsumerFrameChannel;
 
   /**
@@ -254,6 +273,21 @@ export interface FrameChannelOptions {
   /** Consumer-only, transferable mode: called with the view each time a new frame swaps in. */
   onFrame?: (view: Float32Array | Uint8Array, buffer: ArrayBuffer) => void;
 }
+
+/**
+ * An argument that has to be an `As`, and whose own type the compiler notes as `T`.
+ * It always resolves to `As`, so a misspelt key is still an error.
+ */
+type Seen<T, As> = [T] extends [never] ? T : As;
+
+/**
+ * Asks the options `O` for `capacity` when the layout `L` is a bare stride number.
+ * Options whose type declares `capacity` as optional, as {@link FrameChannelOptions}
+ * does, pass: only the run time sees whether it is set. A type parameter does not
+ * pass: give it `& { capacity: number }`.
+ */
+type NeedsCapacity<L, O> =
+  L extends number ? ("capacity" extends keyof O ? unknown : { capacity: number }) : unknown;
 
 interface FrameChannelBase {
   readonly role: "producer" | "consumer";
@@ -379,13 +413,23 @@ export type FrameChannel = ProducerFrameChannel | ConsumerFrameChannel;
  */
 export declare function frameChannel(
   transport: RawTransport,
-  layout: FrameLayout,
+  layout: Exclude<FrameLayout, number>,
   options: FrameChannelOptions & { role: "producer" }
+): ProducerFrameChannel;
+export declare function frameChannel<L, O>(
+  transport: RawTransport,
+  layout: Seen<L, FrameLayout>,
+  options: Seen<O, FrameChannelOptions & { role: "producer" }> & NeedsCapacity<L, O>
 ): ProducerFrameChannel;
 export declare function frameChannel(
   transport: RawTransport,
-  layout: FrameLayout,
+  layout: Exclude<FrameLayout, number>,
   options: FrameChannelOptions & { role: "consumer" }
+): ConsumerFrameChannel;
+export declare function frameChannel<L, O>(
+  transport: RawTransport,
+  layout: Seen<L, FrameLayout>,
+  options: Seen<O, FrameChannelOptions & { role: "consumer" }> & NeedsCapacity<L, O>
 ): ConsumerFrameChannel;
 
 /** What a mailbox lane needs from its transport. Both {@link WorkerHandle} and {@link WorkerContext} satisfy it. */
@@ -722,6 +766,17 @@ export interface CanvasControl {
   resume(): void;
   /** Stop the loop and remove all listeners. */
   dispose(): void;
+}
+
+/**
+ * The control as {@link WorkerContext.onCanvas} returns it. Until the canvas
+ * arrives `canvas` is `null`, `width` and `height` are 0 and `dpr` is 1; a
+ * `dispose()` before that leaves them so. A {@link CanvasControl} is accepted wherever
+ * this type is asked for: name this one in a helper that does not need the canvas.
+ */
+export interface PendingCanvasControl extends Omit<CanvasControl, "canvas"> {
+  /** The transferred OffscreenCanvas, or `null` before it has arrived. */
+  readonly canvas: OffscreenCanvas | null;
 }
 
 /**

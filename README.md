@@ -71,12 +71,12 @@ const sim = defineWorker((ctx) => {
   // control plane
   ctx.on("configure", (cfg) => { /* ... */ });
 
-  // request/response -- reply() may transfer
-  ctx.on("snapshot", (_, reply) => reply(state.buffer, [state.buffer]));
+  // request/response -- the returned array is copied, so the worker keeps its own
+  ctx.on("snapshot", () => state);
 
   // hot path: fill an incoming buffer and transfer it straight back
   ctx.onRaw((buf) => {
-    const f = new Float64Array(buf);
+    const f = new Float64Array(buf instanceof ArrayBuffer ? buf : buf.buffer); // wrap the buffer, never copy it
     for (let i = 0; i < f.length; i++) f[i] = Math.sin(i);
     ctx.send(f); // buffer auto-transferred
   });
@@ -98,7 +98,7 @@ sim.destroy();    // idempotent final teardown
 
 ## Ownership: the ping-pong
 
-`send()` **transfers** the buffer, so after `send(buf)` your `buf` is detached -- you no longer own it. The worker fills it and transfers it back to your `onRaw`. Hold two buffers and ping-pong them (one in flight, one being drawn) to keep both threads busy without allocating. See `demo/oscilloscope.html` for a working pool.
+`send()` **transfers** the buffer, so after `send(buf)` your `buf` is detached -- you no longer own it. The worker fills it and transfers it back to your `onRaw`. Hold two buffers and ping-pong them (one in flight, one being drawn) to keep both threads busy without allocating. See `demo/oscilloscope.html` in the [repository](https://github.com/PeshoVurtoleta/lite-worker) (not in the npm package) for a working pool.
 
 ## API
 
@@ -189,7 +189,7 @@ requestAnimationFrame(draw);
 
 **One channel owns the raw stream.** A `frameChannel` takes over `send`/`onRaw` on its transport; don't also use them directly while it's live. The typed plane (`post`/`call`/`on`) stays free for control messages like config.
 
-**OffscreenCanvas is the complement, not a competitor.** If your only consumer is a canvas, `transferControlToOffscreen()` hands it to the worker and the worker draws its own frames -- the data never crosses back, so you don't need a channel at all. `frameChannel` is for when the frames *must* reach another thread: the main thread (for DOM or main-only APIs) or a second worker. The demo shows both side by side -- tab one draws on the main thread through `frameChannel`, tab two transfers the canvas and draws on the worker with the main thread idle.
+**OffscreenCanvas is the complement, not a competitor.** If your only consumer is a canvas, `transferControlToOffscreen()` hands it to the worker and the worker draws its own frames -- the data never crosses back, so you don't need a channel at all. `frameChannel` is for when the frames *must* reach another thread: the main thread (for DOM or main-only APIs) or a second worker. The demo in the repository shows both side by side -- tab one draws on the main thread through `frameChannel`, tab two transfers the canvas and draws on the worker with the main thread idle.
 
 ## Shared mode -- the SharedArrayBuffer fast path (v1.3.0)
 
@@ -462,21 +462,21 @@ defineWorker((ctx) => {
   ctx.onCanvas((canvas, ctl) => {
     const g = canvas.getContext("2d");
     ctl.onResize((w, h, dpr) => { /* canvas is already resized; recompute layout */ });
-    ctl.frame((dt) => { /* ...draw... */ });   // timer-driven, auto-pauses when the tab is hidden
+    ctl.frame((dt) => { /* ...draw... */ });   // auto-pauses when the tab is hidden
   });
 });
 ```
 
-- **Resize** -- a `ResizeObserver` on the main-thread element forwards size changes to the worker in device pixels (with `dpr`); `adoptCanvas` applies them to the OffscreenCanvas and calls your `onResize`.
+- **Resize** -- a `ResizeObserver` on the main-thread element forwards size changes to the worker in device pixels (with `dpr`). The ratio is cut at 2: on a screen with `devicePixelRatio` 3 the bitmap is sized for 2 and `dpr` reads 2, unless you pass `adoptCanvas(canvas, { maxDpr: 3 })`. The worker applies each size to the OffscreenCanvas and calls your `onResize`.
 - **Visibility** -- `visibilitychange` is forwarded so `ctl.frame()` pauses when the tab is hidden and resumes when it returns. The loop prefers `requestAnimationFrame` (which modern browsers expose on the worker global alongside OffscreenCanvas) for vsync-smooth pacing, and falls back to a timer where it's absent or when you pass an explicit `{ fps }`. The forwarded visibility is what keeps the timer fallback from burning a core in a hidden tab.
 - **Feature-detect** -- `adoptCanvas` throws if the canvas can't be transferred; guard with `typeof canvas.transferControlToOffscreen === "function"` and fall back to main-thread drawing.
 - `adoptCanvas` uses reserved `lw:canvas*` typed message types -- don't send those yourself.
 
-When the worker both produces *and* draws (as here), the frames never cross back to the main thread, so no `frameChannel` is involved -- that's the point. `frameChannel` is for when the frames must reach the main thread or a second worker; `adoptCanvas` is for when the worker can own the pixels outright. The demo shows both, one per tab.
+When the worker both produces *and* draws (as here), the frames never cross back to the main thread, so no `frameChannel` is involved -- that's the point. `frameChannel` is for when the frames must reach the main thread or a second worker; `adoptCanvas` is for when the worker can own the pixels outright. The demo in the repository shows both, one per tab.
 
 ## Constraints & gotchas
 
-- **Self-contained body.** The function is `.toString()`-serialized; it cannot capture variables from the surrounding module. Pass everything in via `post`/`send`, or inline it in the body. This matters especially under a **minifier** (Terser, esbuild, etc.): a bundler doesn't know the function will be stringified, so any outer variable it closes over gets renamed in the module but *not* inside the serialized string -- the worker then throws `ReferenceError` at runtime. Keep the body free of closures and outer references. (`lite-worker`'s own serialized helpers reference only their arguments and true globals, so minifying the library itself is safe.)
+- **Self-contained body.** The function is `.toString()`-serialized; it cannot capture variables from the surrounding module. Pass everything in via `post`/`send`, or inline it in the body. This matters especially under a **minifier** (Terser, esbuild, etc.): a bundler doesn't know the function will be stringified, so any outer variable it closes over gets renamed in the module but *not* inside the serialized string -- the worker then throws `ReferenceError` at runtime. Keep the body free of closures and outer references. (`lite-worker`'s own serialized helpers reference only their arguments and true globals, so minifying the library itself is safe.) **Leave esbuild's `keepNames` off**, with or without minifying: it adds calls to a helper of the bundle that the worker does not have. A body with a named inner function then throws a `ReferenceError`, and so do `ctx.frameChannel()`, `ctx.onCanvas()` and `ctx.mailbox()` (esbuild 0.28.2).
 - **CSP.** Blob workers need `worker-src blob:` (or `child-src blob:` on older policies) in your Content-Security-Policy.
 - **Transferables by default, SharedArrayBuffer by opt-in.** The raw transport is built on transfer semantics and needs **no** cross-origin isolation; raw payloads must be `ArrayBuffer`s or ArrayBuffer views (a view over a `SharedArrayBuffer` is sent as shared memory, not transferred). `frameChannel` can additionally negotiate a `SharedArrayBuffer` where the page is cross-origin isolated -- see [Shared mode](#shared-mode----the-sharedarraybuffer-fast-path-v130). It degrades to the ring silently, so nothing breaks when isolation is absent. `mailbox` does the same: shared memory where the page is isolated, messages otherwise.
 - **No Blob URL leak.** The object URL is revoked as soon as the `Worker` constructor returns or throws. The script is not promised to be fetched by then; the worker still starts in Chromium 156, other engines not tested. Spinning up many short-lived workers without ever calling `destroy()` leaves no object URLs piling up for the document's lifetime. `destroy()` is still the right call to free the worker *thread*; it just isn't what frees the URL.

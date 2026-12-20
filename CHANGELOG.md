@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Typings.** `ctx.onCanvas()` returns a `PendingCanvasControl`, whose `canvas` is `null`
+  until the canvas arrives. The control that the callback gets is unchanged. Code that
+  stores the returned one as a `CanvasControl` has to name the new type, which accepts both. Code that reads `canvas` from the returned
+  one, also inside the callback, has to use the callback's control or check for `null`.
+
+### Fixed
+
+- **Typings.** `frameChannel(8, { role })` with no `capacity` no longer compiles; it always
+  threw. Options whose type declares `capacity` as optional still compile. With a
+  stride number, three kinds of generic helper need a change: one generic over the options
+  (add `& { capacity: number }`), one generic over a layout that may be a number (take
+  `layout: FrameLayout`, or exclude `number`), and one that spreads a type parameter into
+  the options (give the spread value a concrete type, or name each option instead).
+- **Typings.** `WorkerHandle` is an interface. It was declared as a class that the package
+  never exported, so `instanceof WorkerHandle` compiled and failed at run time.
+
+### Tests
+
+- 24 new tests (`test/handlers.test.js`, `test/boundary.test.js`, `test/readme.test.js`): a
+  handler that hides `reply` in `(...args)`, `arguments[1]` or behind a default value; a
+  `post()` handler that rejects does not call `onError`; `push()` and `pushSlab()` never
+  return `SLAB_EXHAUSTED`; a producer's `dispose()` with a throwing `off()` lets go of its
+  buffers; 11 boundary cases of overlapping ring consumers, destroyed handles and mailbox
+  positions; the README's quick start, run as printed.
+- `npm run check` compiles the README's quick start, and most of its other snippets, as TypeScript.
+
+### Documentation
+
+- README, quick start: the worker copied every frame, because `new Float64Array(view)`
+  copies; it now wraps the buffer it got. The `snapshot` request worked once, because it
+  moved the worker's state away; it now returns a copy. The code compiles under `--strict`.
+- README and `llms.txt`: leave esbuild's `keepNames` off, `adoptCanvas()` cuts the pixel
+  ratio at `maxDpr` (2 by default), and the demo is in the repository, not in the package.
+  The README no longer calls the canvas loop timer-driven.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added
