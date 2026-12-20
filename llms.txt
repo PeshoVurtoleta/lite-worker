@@ -331,19 +331,48 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
 via transferControlToOffscreen and forwards the two things people forget: resize
 (a ResizeObserver posts device-pixel w/h + dpr) and visibility (visibilitychange
 posts pause/resume). Returns `{ resize(), pause(), resume(), dispose() }`. Throws
-if the canvas lacks transferControlToOffscreen. `options`: `{ maxDpr?=2 }`: the size and
+if the canvas lacks transferControlToOffscreen, or if there is no live worker (before
+spawn(), after terminate()): nothing is transferred then. `options`: `{ maxDpr?=2 }`: the size and
 `ctl.dpr` are cut at that ratio, so a screen with devicePixelRatio 3 gets 2 by default.
 
-`ctx.onCanvas(cb, options?)` (worker) receives it: `cb(canvas, ctl)` runs once with
-the OffscreenCanvas and a control `ctl`:
+`ctx.onCanvas(cb, options?)` (worker) receives it: `cb(canvas, ctl)` runs once per canvas it
+gets, with the OffscreenCanvas and a control `ctl`:
 - `ctl.canvas`, `ctl.width`, `ctl.height`, `ctl.dpr`, `ctl.visible`.
 - `ctl.onResize((w, h, dpr) => ...)` -- fired after canvas.width/height is applied.
-- `ctl.onVisibility((visible) => ...)`.
+- `ctl.onVisibility((on) => ...)` -- `on` is "tab visible and not paused"; `ctl.visible` is the tab alone.
 - `ctl.frame(fn, { fps?, interval? })` -- a render loop that prefers requestAnimationFrame
   (exposed on the worker global alongside OffscreenCanvas; vsync-paced), falling back
   to a timer when it's absent or when a rate is given. AUTO-PAUSES when the owning tab
-  is hidden. `fn` gets a delta time (ms). Returns a stop fn.
+  is hidden. `fn` gets a delta time (ms), never negative. Without a rate it takes the one
+  given to onCanvas(). Returns a stop fn, which ends this loop only, not a later one.
 - `ctl.pause()`, `ctl.resume()`, `ctl.dispose()`.
+
+Rules:
+- A pause (from either side) holds through hide / show until a resume() from either side or
+  a new canvas. resume() in a hidden tab waits until the tab is shown.
+- A second adoptCanvas() on a live worker ends the first adoption and runs `cb` again with
+  the new canvas. Listeners added inside `cb` are dropped first; those added outside, or
+  after an await in it, stay. A running loop goes on until frame() is called again. Put
+  ctx.on() outside `cb`.
+- onCanvas() called after the canvas came (after an await), on a canvas no control has used:
+  `cb` runs right after it returns, with the newest size, visibility and pause, then its
+  first onVisibility and onResize calls follow, as for an early control. ctl.pause() before
+  the first canvas holds. Two controls made in one run on such a canvas share it; the second
+  writes no size. If a control has used the canvas (also one disposed since), or the call is
+  made inside an onCanvas() callback (early ones too), the control waits for the next
+  adoptCanvas(). Cost: a splash control that disposes, then a main control, gets nothing until
+  the next canvas; a waiting control does not take the pause of the old adoption. A callback
+  that disposes and calls onCanvas() again no longer loops.
+- Each resize (and adoption.resize()) clears the bitmap and resets a 2D context, also at an
+  equal size; the first comes right after the adoption. Draw static content in onResize.
+  A late onCanvas() on a canvas that no control has used gets the same two steps: its first
+  resize clears what the callback drew. Two controls made before the canvas each clear it at
+  every resize: draw from the one made last. With two controls on one canvas use setTransform(): a
+  relative scale() adds up.
+- terminate() / destroy() end the adoption. An element can be transferred once: the next
+  worker needs a new <canvas>. adoption.dispose() stops the automatic forwarding only;
+  its resize(), pause() and resume() still work.
+- An error thrown in `cb` arrives in handle.on("error") as { message }, not in onError.
 
 Uses reserved `lw:canvas*` typed message types (don't send those yourself). When
 the worker both produces and draws, frames never cross back -- no frameChannel is

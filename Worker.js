@@ -1769,39 +1769,38 @@ function defineMailboxCodes(fn) {
 // which owns transferControlToOffscreen + resize/visibility forwarding.
 //
 // Protocol (reserved "lw:canvas*" typed messages, main -> worker):
-//   lw:canvas       { canvas, w, h, dpr }  first adoption (canvas is transferred)
+//   lw:canvas       { canvas, w, h, dpr, hold, p }  each adoption (transferred)
 //   lw:canvas:size  { w, h, dpr }          a resize (canvas.width/height applied)
-//   lw:canvas:vis   { visible }            tab visibility (pauses/resumes frame())
+//   lw:canvas:vis   { visible }            tab visibility, also after each adoption
+//   lw:canvas:hold  { hold }               pause() / resume() of the adoption
 // ---------------------------------------------------------------------------
-function makeCanvasControl(ctx, cb, options) {
+function makeCanvasControl(ctx, cb, options, kept, fail) {
   var opt = options || {};
-  var canvas = null, dpr = 1, visible = true, adopted = false;
-  var resizeCbs = [], visCbs = [];
-  var loopFn = null;
-  var loopInterval = opt.fps ? (1000 / opt.fps) : (opt.interval || (1000 / 60));
+  // skip: the canvas held by a control when this one was made
+  var canvas = null, dpr = 1, visible = true, held = false, dead = false, late = !!kept.canvas, skip = kept.p ? kept.canvas : null;
+  var resizeCbs = new Set(), visCbs = new Set(), inCb = false;
+  var loopFn = null, loopInterval = 0, loopId = 0;
   var loopUseRaf = false, loopHandle = 0, loopIsRaf = false, loopLast = 0, loopStopped = true;
   var now = function () { return typeof performance !== "undefined" ? performance.now() : Date.now(); };
-  // Modern browsers expose requestAnimationFrame on the worker global alongside
-  // OffscreenCanvas, which is vsync-paced and self-throttles when hidden. Prefer
-  // it; fall back to setTimeout where it's absent or when an explicit rate is set.
+  // rAF is vsync-paced and self-throttles when hidden; setTimeout if there is none or a rate is set.
   var raf = (typeof requestAnimationFrame === "function") ? requestAnimationFrame : null;
   var caf = (typeof cancelAnimationFrame === "function") ? cancelAnimationFrame : null;
 
   function step(ts) {
     loopHandle = 0;
-    if (loopStopped || !visible || !loopFn) return;
+    if (loopStopped || !visible || held || !loopFn) return;
     var t = (loopIsRaf && typeof ts === "number") ? ts : now();
-    var dt = t - loopLast; loopLast = t;
+    var dt = t > loopLast ? t - loopLast : 0; loopLast = t;   // rAF's ts can be before now()
     loopFn(dt);
     schedule();
   }
   function schedule() {
-    if (loopStopped || !visible || !loopFn || loopHandle) return;
+    if (loopStopped || !visible || held || !loopFn || loopHandle) return;
     if (loopUseRaf) { loopIsRaf = true; loopHandle = raf(step); }
     else { loopIsRaf = false; loopHandle = setTimeout(step, loopInterval); }
   }
   function resumeLoop() {
-    if (loopStopped || !visible || !loopFn || loopHandle) return;
+    if (loopHandle) return;
     loopLast = now();
     schedule();
   }
@@ -1810,6 +1809,12 @@ function makeCanvasControl(ctx, cb, options) {
     if (loopIsRaf) { if (caf) caf(loopHandle); } else { clearTimeout(loopHandle); }
     loopHandle = 0;
   }
+  function stop() { loopStopped = true; pauseLoop(); loopFn = null; }
+
+  // k: added inside the callback, so dropped at the next canvas.
+  function add(set, fn) { var e = { f: fn, k: inCb }; set.add(e); return function () { set.delete(e); }; }
+  function drop(e, k, set) { if (e.k) set.delete(e); }
+  function walk(set, call) { var i = 0, n = set.size; set.forEach(function (e) { if (i++ < n || i <= set.size) call(e.f); }); }   // ends when one re-registers
 
   var ctl = {
     get canvas() { return canvas; },
@@ -1818,46 +1823,67 @@ function makeCanvasControl(ctx, cb, options) {
     get dpr() { return dpr; },
     get visible() { return visible; },
     // Register a resize listener. Fired after canvas.width/height is applied.
-    onResize: function (fn) { resizeCbs.push(fn); return function () { var i = resizeCbs.indexOf(fn); if (i >= 0) resizeCbs.splice(i, 1); }; },
-    // Register a visibility listener (true when the owning tab is visible).
-    onVisibility: function (fn) { visCbs.push(fn); return function () { var i = visCbs.indexOf(fn); if (i >= 0) visCbs.splice(i, 1); }; },
-    // Start a render loop that auto-pauses when the tab is hidden (workers have
-    // no requestAnimationFrame, so this is timer-driven). Returns a stop function.
+    onResize: function (fn) { return add(resizeCbs, fn); },
+    // Register a visibility listener (true: the tab is visible and nothing paused).
+    onVisibility: function (fn) { return add(visCbs, fn); },
+    // Start a render loop, paused while the tab is hidden: requestAnimationFrame if
+    // there is one and no rate is given, else a timer. Returns a stop function.
     frame: function (fn, o) {
       loopFn = fn;
-      var wantRate = !!(o && (o.fps || o.interval));
-      if (o && o.fps) loopInterval = 1000 / o.fps; else if (o && o.interval) loopInterval = o.interval;
-      // rAF for smooth vsync pacing, unless the caller asked for a specific rate.
-      loopUseRaf = !wantRate && !!raf;
+      var id = ++loopId;
+      var r = o && (o.fps || o.interval) ? o : opt;
+      loopInterval = r.fps ? 1000 / r.fps : (r.interval || 1000 / 60);
+      loopUseRaf = !(r.fps || r.interval) && !!raf;
       loopStopped = false;
       resumeLoop();
-      return function () { loopStopped = true; pauseLoop(); loopFn = null; };
+      return function () { if (id === loopId) stop(); };
     },
-    pause: function () { visible = false; pauseLoop(); },
-    resume: function () { visible = true; resumeLoop(); }
+    pause: function () { held = true; pauseLoop(); },
+    resume: function () { held = false; resumeLoop(); }
   };
 
-  var offCanvas = ctx.on("lw:canvas", function (d) {
-    canvas = d.canvas; dpr = d.dpr || 1;
-    canvas.width = d.w; canvas.height = d.h;
-    if (!adopted) { adopted = true; cb(canvas, ctl); }
-  });
-  var offSize = ctx.on("lw:canvas:size", function (d) {
+  // A write clears the bitmap. At a message each early control writes, a late one only if
+  // none did (d.z). The replay writes unless this size (p, q) was the last one written.
+  // A replay runs only on a canvas no control has taken.
+  function fit(d) { if (!late || !d.z) { d.z = d !== kept; kept.p = canvas.width = d.w; kept.q = canvas.height = d.h; } }
+  function adopt(d) {
+    if (d.canvas === skip) return;   // taken when this control was made: wait for the next canvas
+    skip = null;
+    held = !!d.hold || (!canvas && held);   // keep an early pause()
+    visible = d.visible !== false;
+    canvas = d.canvas; dpr = d.dpr || 1; fit(d);
+    resizeCbs.forEach(drop); visCbs.forEach(drop);
+    inCb = true;
+    try { cb(canvas, ctl); } finally { inCb = false; }
+  }
+  function size(d) {
     if (!canvas) return;
-    dpr = d.dpr || dpr;
-    canvas.width = d.w; canvas.height = d.h;
-    for (var i = 0; i < resizeCbs.length; i++) resizeCbs[i](canvas.width, canvas.height, dpr);
-  });
-  var offVis = ctx.on("lw:canvas:vis", function (d) {
-    visible = !!d.visible;
-    if (visible) resumeLoop(); else pauseLoop();
-    for (var i = 0; i < visCbs.length; i++) visCbs[i](visible);
+    dpr = d.dpr || dpr; fit(d);
+    walk(resizeCbs, function (f) { f(canvas.width, canvas.height, dpr); });
+  }
+  function tell() {
+    if (visible && !held) resumeLoop(); else pauseLoop();
+    walk(visCbs, function (f) { f(visible && !held); });
+  }
+  var offCanvas = ctx.on("lw:canvas", adopt);
+  var offSize = ctx.on("lw:canvas:size", size);
+  var offVis = ctx.on("lw:canvas:vis", function (d) { visible = !!d.visible; tell(); });
+  // A waiting control (no canvas yet) must not take the old adoption's pause.
+  var offHold = ctx.on("lw:canvas:hold", function (d) { if (canvas) { held = !!d.hold; tell(); } });
+
+  // The canvas came first and no control has taken it (p 0): replay it, in message order.
+  // One made in the same run before this replay ran shares it and writes nothing (kept.z).
+  if (late && !skip) Promise.resolve().then(function () {
+    kept.z = kept.p === kept.w && kept.q === kept.h;
+    if (!canvas) [adopt, tell, size].forEach(function (f) {
+      if (!dead) try { f(kept); } catch (e) { fail(e); }
+    });
   });
 
   ctl.dispose = function () {
-    loopStopped = true; pauseLoop(); loopFn = null;
-    offCanvas(); offSize(); offVis();
-    resizeCbs.length = 0; visCbs.length = 0;
+    dead = true; skip = null; stop();
+    offCanvas(); offSize(); offVis(); offHold();
+    resizeCbs.clear(); visCbs.clear();
   };
   return ctl;
 }
@@ -1871,7 +1897,10 @@ function buildSource(moduleFn) {
     "\nvar __makeFrameChannel = (" + makeFrameChannel.toString() + ");\n" +
     "__ctx.frameChannel = function (l, o) { return __makeFrameChannel(__ctx, l, o); };\n" +
     "\nvar __makeCanvasControl = (" + makeCanvasControl.toString() + ");\n" +
-    "__ctx.onCanvas = function (cb, o) { return __makeCanvasControl(__ctx, cb, o); };\n" +
+    // __cv: the last canvas and its state, for a late onCanvas().
+    "var __cv = {};\n" +
+    "['', ':size', ':vis', ':hold'].forEach(function (k) { __on('lw:canvas' + k, function (d) { Object.assign(__cv, d); }); });\n" +
+    "__ctx.onCanvas = function (cb, o) { return __makeCanvasControl(__ctx, cb, o, __cv, __fail); };\n" +
     "\nvar __makeMailbox = (" + makeMailbox.toString() + ");\n" +
     "__ctx.mailbox = function (l, o) { return __makeMailbox(__ctx, l, o); };\n" +
     "(" + defineMailboxCodes.toString() + ")(__ctx.mailbox);\n";
@@ -1902,6 +1931,7 @@ class WorkerHandle {
     this._worker = null;
     this._dead = false;
     this._noStart = false;      // this worker's script never ran, see _onErr()
+    this._cv = null;            // the live canvas adoption
     this.__lwMb = undefined;    // mailbox lane-id registry slot (declared: one hidden class)
     this.__lwFc = new Set();    // one function per frameChannel consumer: marks its producer ended
 
@@ -2052,39 +2082,47 @@ class WorkerHandle {
     if (!canvasEl || typeof canvasEl.transferControlToOffscreen !== "function") {
       throw new Error("lite-worker: adoptCanvas needs a canvas supporting transferControlToOffscreen()");
     }
+    if (!this._worker) throw new Error("lite-worker: adoptCanvas() needs a live worker; call spawn() first");
     const opt = options || {};
     const maxDpr = opt.maxDpr || 2;
-    const hasWin = typeof window !== "undefined";
-    const hasDoc = typeof document !== "undefined";
+    const win = typeof window !== "undefined" ? window : null;
+    const doc = typeof document !== "undefined" ? document : null;
     const dims = () => {
-      const dpr = Math.min((hasWin && window.devicePixelRatio) || 1, maxDpr);
+      const dpr = Math.min((win && win.devicePixelRatio) || 1, maxDpr);
       const r = canvasEl.getBoundingClientRect();
       return { w: Math.max(1, (r.width * dpr) | 0), h: Math.max(1, (r.height * dpr) | 0), dpr };
     };
 
-    const off = canvasEl.transferControlToOffscreen();
+    // A throw up to the post leaves an earlier adoption alive.
     const d0 = dims();
+    const off = canvasEl.transferControlToOffscreen();
     off.width = d0.w; off.height = d0.h;
-    this.post("lw:canvas", { canvas: off, w: d0.w, h: d0.h, dpr: d0.dpr }, [off]);
+    this.post("lw:canvas", { canvas: off, w: d0.w, h: d0.h, dpr: d0.dpr, hold: false, p: 0 }, [off]);
 
-    const pushSize = () => { const d = dims(); this.post("lw:canvas:size", d); };
-    const pushVis = () => this.post("lw:canvas:vis", { visible: !(hasDoc && document.hidden) });
+    const me = { end: null }, old = this._cv;
+    const push = (type, d) => { if (this._cv === me) this.post(type, d); };
+    const pushSize = () => push("lw:canvas:size", dims());
+    const pushVis = () => push("lw:canvas:vis", { visible: !(doc && doc.hidden) });
 
     let ro = null;
+    this._cv = me;
+    me.end = () => {
+      me.end = null;   // frees the element
+      if (win) win.removeEventListener("resize", pushSize);
+      if (doc) doc.removeEventListener("visibilitychange", pushVis);
+      if (ro) ro.disconnect();
+    };
+    if (old && old.end) old.end();
     if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(pushSize); ro.observe(canvasEl); }
-    if (hasWin) window.addEventListener("resize", pushSize);
-    if (hasDoc) document.addEventListener("visibilitychange", pushVis);
+    if (win) win.addEventListener("resize", pushSize);
+    if (doc) doc.addEventListener("visibilitychange", pushVis);
     pushVis(); // initial visibility
 
     return {
       resize: pushSize,
-      pause: () => this.post("lw:canvas:vis", { visible: false }),
-      resume: () => this.post("lw:canvas:vis", { visible: true }),
-      dispose: () => {
-        if (ro) ro.disconnect();
-        if (hasWin) window.removeEventListener("resize", pushSize);
-        if (hasDoc) document.removeEventListener("visibilitychange", pushVis);
-      }
+      pause: () => push("lw:canvas:hold", { hold: true }),
+      resume: () => push("lw:canvas:hold", { hold: false }),
+      dispose: () => { if (me.end) me.end(); }
     };
   }
 
@@ -2098,10 +2136,11 @@ class WorkerHandle {
    * created after terminate() and before the next spawn() belongs to the next
    * worker. The handle can spawn() again. A frameChannel consumer built on this
    * handle keeps its last frame, and goes over to the next worker's producer (same
-   * byte length).
+   * byte length). The canvas adoption ends.
    */
   terminate() {
-    const w = this._worker;
+    const w = this._worker, cv = this._cv;
+    this._cv = null;
     if (w) {
       w.onmessage = null;
       w.onerror = null;
@@ -2116,6 +2155,7 @@ class WorkerHandle {
     }
     this.__lwFc.forEach((end) => end());   // first: nothing behind it can skip it
     if (this.__lwMb !== undefined) retireLanes(this.__lwMb);
+    if (cv && cv.end) cv.end();   // last: it can throw
     return this;
   }
 

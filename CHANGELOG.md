@@ -32,6 +32,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"auto"` channel's consumer then reads the other channel's frames, while `produce()`
   returns `true` and there is no error. The README already asks for a byte length of its own
   for every channel.
+- A second `adoptCanvas()` on a live worker runs the `onCanvas()` callback again, so the
+  callback runs once for each canvas. `onResize` and `onVisibility` listeners added inside
+  it are dropped first.
+- `adoptCanvas()` with no live worker throws.
+- A control made while another holds the canvas (also one disposed since), or inside an
+  `onCanvas()` callback, early ones too, waits for the next `adoptCanvas()`: a splash control
+  that disposes, followed by a main control, gets nothing until the next canvas, and a waiting
+  control does not take the pause of the old adoption. `onCanvas()` inside a callback used to
+  get the same canvas at once: a callback that disposes and calls `onCanvas()` again then
+  looped without end and hung the worker.
+- `ctl.visible` is the tab alone: a pause no longer sets it to `false`. `onVisibility`
+  listeners still hear of `adoption.pause()` and `resume()`; their value is "visible and
+  not paused".
+- `resume()` in a hidden tab, from either side, no longer runs the loop until the tab is
+  shown. `ctl.pause()` before the first canvas, or inside the callback,
+  now holds; the first visibility message used to undo it.
 
 ### Fixed
 
@@ -57,6 +73,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hasNew` stayed `false`, and `dropped` missed the frames at the wrap.
 - `frameChannel`: `dispose()` inside a shared `fill()` makes that `produce()` return
   `false`; it threw a `TypeError`.
+- `adoptCanvas()` before `spawn()` transferred the canvas and lost it. It throws before the
+  transfer.
+- `ctx.onCanvas()` called after the canvas had arrived, for example after an `await`, never
+  ran its callback. On a canvas no control has used it runs, with the newest size,
+  visibility and pause, then its first `onVisibility` and `onResize` calls, as for an early
+  control. Two controls made in one run share that canvas; the second writes no size.
+- `onCanvas()` inside an `onCanvas()` callback no longer loops without end.
+- A second `adoptCanvas()` on a live worker lost the new canvas for code that takes it from
+  the callback (see Changed).
+- A pause holds when the tab is hidden and shown. It was undone.
+- `fps` and `interval` given to `onCanvas()` are used by each `frame()` that has no rate of
+  its own. They were ignored.
+- The first `dt` of a `frame()` loop is never negative.
+- `terminate()` and `destroy()` end the adoption: the observer and the listeners of
+  `adoptCanvas()` stayed, and an old adoption could reach the next worker.
+- A resize or visibility listener that removes itself no longer makes the next one miss the
+  call.
+- The stop function of an old `frame()` loop no longer stops a newer one.
 - **Typings.** `frameChannel(8, { role })` with no `capacity` no longer compiles; it always
   threw. Options whose type declares `capacity` as optional still compile. With a
   stride number, three kinds of generic helper need a change: one generic over the options
@@ -74,8 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   return `SLAB_EXHAUSTED`; a producer's `dispose()` with a throwing `off()` lets go of its
   buffers; 11 boundary cases of overlapping ring consumers, destroyed handles and mailbox
   positions; the README's quick start, run as printed.
-- 51 more tests hold the `frameChannel`, `mailbox()` and `terminate()` changes above. `npm test` runs 731 tests.
+- 51 more tests hold the `frameChannel`, `mailbox()` and `terminate()` changes above.
+- 42 more tests in `test/Worker.test.js` hold the canvas changes above (a late `onCanvas()`, a second canvas, a pause, a waiting control, a listener that registers again, the loop, retention). `npm test` runs 793 tests.
 - `npm run check` compiles the README's quick start, and most of its other snippets, as TypeScript.
+- `npm run gate`: the size guard allows `Worker.js` 160 KiB (was 128), the raw file as shipped.
 
 ### Documentation
 

@@ -473,6 +473,13 @@ defineWorker((ctx) => {
 
 - **Resize** -- a `ResizeObserver` on the main-thread element forwards size changes to the worker in device pixels (with `dpr`). The ratio is cut at 2: on a screen with `devicePixelRatio` 3 the bitmap is sized for 2 and `dpr` reads 2, unless you pass `adoptCanvas(canvas, { maxDpr: 3 })`. The worker applies each size to the OffscreenCanvas and calls your `onResize`.
 - **Visibility** -- `visibilitychange` is forwarded so `ctl.frame()` pauses when the tab is hidden and resumes when it returns. The loop prefers `requestAnimationFrame` (which modern browsers expose on the worker global alongside OffscreenCanvas) for vsync-smooth pacing, and falls back to a timer where it's absent or when you pass an explicit `{ fps }`. The forwarded visibility is what keeps the timer fallback from burning a core in a hidden tab.
+- **Pause** -- `adoption.pause()` on the main side and `ctl.pause()` in the worker stop the loop until a `resume()` from either side, also when the tab is hidden and shown in between. `resume()` in a hidden tab waits until the tab is shown. A listener set with `ctl.onVisibility()` is called when the tab changes and at `adoption.pause()` / `resume()`, with `true` for "visible and not paused"; `ctl.visible` is the tab alone.
+- **Rate** -- `ctl.frame(fn)` without a rate of its own takes the `{ fps }` or `{ interval }` you gave to `onCanvas()`. Only one loop runs at a time: a new `frame()` replaces the old one, and the stop function of the old one no longer does anything.
+- **A second canvas** -- call `adoptCanvas()` again on a live worker, for example when a view is mounted again. The old adoption ends, and the `onCanvas` callback runs again with the new canvas. `onResize` and `onVisibility` listeners added inside the callback are dropped first, so they do not pile up; those added outside it, or after an `await` in it, stay. A running loop goes on until the callback calls `frame()` again. Put `ctx.on()` outside the callback: in it, it registers once more for each canvas. A new canvas clears a pause.
+- **A late `onCanvas()`** -- a worker that awaits something first still gets the canvas, if no control has used it: the callback runs right after `onCanvas()` returns, with the newest size, visibility and pause. Then its first `onVisibility` and first `onResize` calls follow, as for an early control, and the first resize clears what the callback drew. `ctl.pause()` before the first canvas holds. Two controls made in the same run on such a canvas share it; the second writes no size. If a control has used the canvas, also one that was disposed since, a control made later waits for the next `adoptCanvas()`; so does one made inside an `onCanvas()` callback, early callbacks too. The cost: a splash control that disposes, followed by a main control, gets nothing until the next canvas, and a waiting control does not take the pause of the old adoption. It also means that a callback which disposes and calls `onCanvas()` again no longer loops without end. When two controls share a canvas (two made in one run after it came, or one made before it and one waiting), start each draw with `setTransform()`; a relative `scale()` adds up.
+- **Redraw after a resize** -- every resize, and every `adoption.resize()`, clears the bitmap and resets a 2D context, also when the size did not change. The first one comes right after the adoption, so it clears what the callback drew. Draw static content in `onResize`. Two controls made before the canvas arrived each clear it at every resize, so draw from one of them only, the one made last.
+- **Lifetime** -- `adoptCanvas` needs a live worker and throws before it touches the canvas if there is none. `terminate()` and `destroy()` end the adoption. An element can be transferred only once, so the next worker needs a new `<canvas>`. `adoption.dispose()` stops the automatic forwarding only: `resize()`, `pause()` and `resume()` still work after it.
+- **Errors** -- an error thrown in the callback reaches the main side as `h.on("error", ({ message }) => ...)`, not through `onError`.
 - **Feature-detect** -- `adoptCanvas` throws if the canvas can't be transferred; guard with `typeof canvas.transferControlToOffscreen === "function"` and fall back to main-thread drawing.
 - `adoptCanvas` uses reserved `lw:canvas*` typed message types -- don't send those yourself.
 
@@ -501,15 +508,15 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt
 
 ## Testing
 
-**731 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**793 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 731 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, README quick start)
+npm test              # 793 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, README quick start)
 npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
 npm run torture       # 24-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)
 npm run import-audit  # importing Worker.js has no side effects (Node 24 / 26 / 27)
-npm run gate          # release gates: retention (both modes), orphan check, bundle guard (Worker.js <= 128 KiB)
+npm run gate          # release gates: retention (both modes), orphan check, bundle guard (Worker.js <= 160 KiB)
 npm run soak          # fast-producer/slow-consumer soak proving bounded memory
 npm run suite-run     # V8 before / after diffs of the mailbox lane; reported, never a gate
 ```

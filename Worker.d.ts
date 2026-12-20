@@ -105,10 +105,18 @@ export interface WorkerContext {
 
   /**
    * Receive a canvas adopted from the main thread via
-   * {@link WorkerHandle.adoptCanvas}. The callback runs once, with the transferred
-   * OffscreenCanvas and a {@link CanvasControl} that surfaces forwarded resize and
-   * visibility and offers an auto-pausing render loop. The same control is returned
-   * at once, before there is a canvas: see {@link PendingCanvasControl}.
+   * {@link WorkerHandle.adoptCanvas}. The callback runs once per canvas it gets, with the
+   * transferred OffscreenCanvas and a {@link CanvasControl} that surfaces forwarded
+   * resize and visibility and offers an auto-pausing render loop. At a second canvas
+   * the listeners that the callback added are dropped first; those added outside it,
+   * or after an `await` in it, stay, and a running loop goes on until the next
+   * {@link CanvasControl.frame}. The same control is returned at once, before there is
+   * a canvas: see {@link PendingCanvasControl}. If the canvas came before this call and no
+   * control has used it, the callback runs right after it returns, with its first
+   * visibility and resize calls; if a control has used it (also one disposed), or the
+   * call is made inside an `onCanvas()` callback, it waits for the next
+   * {@link WorkerHandle.adoptCanvas}. An error thrown in the callback arrives
+   * in `handle.on("error")`. `options` is the rate of each `frame()` that has none.
    */
   onCanvas(
     cb: (canvas: OffscreenCanvas, control: CanvasControl) => void,
@@ -201,7 +209,10 @@ export interface WorkerHandle {
    * sync: a ResizeObserver forwards size changes (device pixels + dpr) and
    * `visibilitychange` forwards tab visibility so the worker's render loop can
    * auto-pause. Pair with {@link WorkerContext.onCanvas}. Throws if the canvas does
-   * not support `transferControlToOffscreen`.
+   * not support `transferControlToOffscreen`, and if there is no live worker (call
+   * {@link WorkerHandle.spawn} first); nothing is transferred then. A second call on a
+   * live worker ends the first adoption. {@link WorkerHandle.terminate} ends it too;
+   * a canvas can be transferred only once, so the next worker needs a new element.
    */
   adoptCanvas(canvasEl: HTMLCanvasElement, options?: AdoptCanvasOptions): CanvasAdoption;
 
@@ -735,11 +746,15 @@ export interface AdoptCanvasOptions {
 export interface CanvasAdoption {
   /** Re-measure the canvas and forward its size to the worker. */
   resize(): void;
-  /** Force the worker's render loop to pause. */
+  /** Pause the worker's render loop until a `resume()` from either side or a new canvas, also when the tab is hidden and shown in between. */
   pause(): void;
-  /** Force the worker's render loop to resume. */
+  /** End a pause. In a hidden tab the loop runs again once the tab is shown. */
   resume(): void;
-  /** Disconnect the ResizeObserver and remove the resize/visibility listeners. */
+  /**
+   * Disconnect the ResizeObserver and remove the resize/visibility listeners.
+   * `resize()`, `pause()` and `resume()` still work after it, until the adoption
+   * ends at a second `adoptCanvas()` or at `terminate()`.
+   */
   dispose(): void;
 }
 
@@ -761,23 +776,24 @@ export interface CanvasControl {
   readonly height: number;
   /** Current devicePixelRatio forwarded from the main thread. */
   readonly dpr: number;
-  /** Whether the owning tab is currently visible. */
+  /** Whether the owning tab is currently visible. A pause does not change it. */
   readonly visible: boolean;
-  /** Register a resize listener, fired after `canvas.width`/`height` is applied. Returns an off function. */
+  /** Register a resize listener, fired after `canvas.width`/`height` is applied (that clears the bitmap, also at an equal size). Returns an off function. */
   onResize(fn: (width: number, height: number, dpr: number) => void): () => void;
-  /** Register a visibility listener (true when the tab is visible). Returns an off function. */
+  /** Register a visibility listener: true when the tab is visible and the adoption is not paused. Returns an off function. */
   onVisibility(fn: (visible: boolean) => void): () => void;
   /**
    * Start a render loop that auto-pauses when the owning tab is hidden. Prefers
    * `requestAnimationFrame` (exposed on the worker global alongside OffscreenCanvas)
    * for vsync pacing, falling back to a timer where it's absent or when `fps`/
-   * `interval` is given. The callback receives the delta time in ms. Returns a
-   * stop function.
+   * `interval` is given here or to {@link WorkerContext.onCanvas}. The callback
+   * receives the delta time in ms, never negative. A new loop replaces the old one.
+   * Returns a stop function, which ends this loop only.
    */
   frame(fn: (dt: number) => void, options?: CanvasFrameOptions): () => void;
-  /** Manually pause the render loop. */
+  /** Pause the render loop until a `resume()` from either side, or a new canvas. */
   pause(): void;
-  /** Manually resume the render loop. */
+  /** End a pause. In a hidden tab the loop runs again once the tab is shown. */
   resume(): void;
   /** Stop the loop and remove all listeners. */
   dispose(): void;

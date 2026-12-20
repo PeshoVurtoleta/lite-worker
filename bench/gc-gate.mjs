@@ -150,7 +150,7 @@ console.log("\n[3] spawn/destroy loop -- orphan check");
 console.log("\n[4] bundle guard");
 {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const BUDGET_KB = 128;   // raw file size, about two thirds of it comments and whitespace (D4, maintainer 2026-12-15)
+  const BUDGET_KB = 160;   // raw file size, about two thirds of it comments and whitespace (maintainer 2026-12-21; was 128 from 2026-12-15; LEDGER C3)
   const bytes = statSync(new URL("../Worker.js", import.meta.url)).size;
   console.log(`      Worker.js = ${(bytes / 1024).toFixed(1)} KiB (budget ${BUDGET_KB} KiB) | files[] = ${pkg.files.join(", ")}`);
   gate(`Worker.js stays under ${BUDGET_KB} KiB`, () => {

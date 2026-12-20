@@ -163,7 +163,7 @@ From `RESEARCH.md` section 3:
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 (`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
 `test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
-`test/boundary.test.js`, `test/readme.test.js`; 731 tests),
+`test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`; 793 tests),
 `npm run torture` (`node --expose-gc test/torture.mjs`, 24 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
@@ -199,8 +199,8 @@ M-12; design in decisions/0003:
   (`test/tools/import-audit.mjs`) must read CLEAN on `Worker.js`, with a
   must-fail control on every run (a copy with one added global write reads
   DIRTY). Node 24 / 26 / 27 only; NO-VERDICT is a FAIL.
-- Size: `npm run gate`, a script of its own, fails when `Worker.js` is over 128 KiB
-  as shipped (maintainer, 2026-12-15; it was 40 KiB, set before the mailbox). Hosted
+- Size: `npm run gate`, a script of its own, fails when `Worker.js` is over 160 KiB
+  as shipped (maintainer, 2026-12-21; it was 128 KiB from 2026-12-15, and 40 KiB before the mailbox). Hosted
   CI does not run it (LEDGER C3 says why).
 
 STATISTICAL tier: none. No timing claim is gated (maintainer, 2026-12-16, Q-T1). Measured

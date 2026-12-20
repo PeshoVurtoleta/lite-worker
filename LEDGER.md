@@ -45,6 +45,7 @@ wave 8 lane A's 248426c (Worker.js a91fa9d2, 2026-12-19 and 2026-12-20). A27 to 
 of 2026-12-20 (no code of their own). B31, A31, C24, D36, E20, the updates of E14 (d) and E15, Q-A3 and the F19 rows V05, V41 and
 V14 come from wave 8 lane E1's 5f02fe9 (Worker.js c176ce31). C25, the D22 update and the closing of F19's rows V17, V18, V19, V27 to
 V29, V32, V34 (README), V35 and V40 come from wave 8 lane C's 14a1aff (tests, typings and the README texts). Folded in by lane E2 (2026-12-20).
+B32, A32, A33, D39 to D41, E21, the closing of F19's nine canvas rows and V34's comment, and the rulings Q-E2-1, Q-E3-1 and Q-E4-1 come from the canvas fix of wave 8 lanes E2, E3 and E4 (Worker.js a33c42e0); folded in by lane E4.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -497,6 +498,30 @@ Built instead (B27): the `catch` takes the next buffer.
 **Evidence.** 2026-12-20: 51 of the 73 worse schedules of fz.mjs "shared prods"; one consumer, `count` 2, one frame in the overlap: 7 of 8 produce() refused (`w8/E1/classify/simple.mjs`); fov.mjs, one kept consumer: 80 to 125 dead of 3,000 a row, 0 with the answer (`w8/E1/CLASS.md`).
 **Reopen only if:** never: a mark that nobody answers is a lost buffer.
 
+### A32. Canvas: a late onCanvas() gets the last canvas even when another control took it
+
+**Tried.** 2026-12-20, c11c1b23 (lane E3, rule P of `w8/E3/PLAN-DELTA.md`): every control made after the first canvas replayed the last canvas in a microtask.
+**Evidence.** 2026-12-20, Chromium 151 and Firefox 153, one run each, `w8/E3/review-r1/b1.mjs` (repeated by main: `w8/E3/probe/out3/b1-*.txt`). Four programs that make one control per canvas work on c176ce31 and break:
+P1 (`next = () => new Promise((r) => ctx.onCanvas((c, k) => { k.dispose(); r(c); }))`, two layers) gets the same canvas twice and the second element stays empty; P2 (a callback that disposes, awaits 0 and calls onCanvas() again) hangs the worker in microtasks;
+P3 (the same in a timer) runs its callback 35 to 68 times, without end; P4 (a "scene" message, then its canvas) paints the second scene over the first canvas.
+**Verdict.** REFUSED. RULED Q-E3-1, maintainer, 2026-12-21: "Only an untaken one": the replay serves only a canvas that no control has taken; else the control waits for the next adoptCanvas(), as on c176ce31.
+It landed as rule O12b (`w8/E4/PLAN-DELTA.md`; cf007d30, then a33c42e0 after review r1). Same programs on a33c42e0, both browsers: P1 to P4 as on c176ce31 (`w8/E4/probe/out-b1-Worker-a33c42e0.txt` against `out-b1-Worker-c176ce31.txt`).
+**Q-E4-1, RULED 2026-12-21 ("Wait").** A control made while another holds the canvas, also inside a callback (early ones too), gets the next canvas. Why it came up: P5, `draw = (c, k) => { k.dispose(); ctx.onCanvas(draw); }` called inside the callback, got the same canvas at once and looped without end,
+50 of 50 capped calls on c176ce31, c11c1b23 and fixT 64f14d86 (`w8/E4/probe/out-b2-Worker-c176ce31.txt`, `-c11c1b23.txt`, `-64f14d86-fixT.txt`; both browsers, host QUIET). On a33c42e0: 1 call, then 2 after a second canvas (`out-b2-Worker-a33c42e0.txt`), W8-E4-5.
+**P6, found by the planner and run by main.** A waiting control took the old adoption's pause, and `held` carried it into the next canvas: 0 frames on fixT after the second canvas; c176ce31 and a33c42e0 run frames (37 and 19 in Chromium and Firefox on a33c42e0, 37 and 18 on c176ce31; the counts are timer counts, not a gate). W8-E4-6.
+**Cost, accepted with the rulings.** A splash control that disposes, then a main control, gets nothing until the next canvas; so does onCanvas() inside a callback; a waiting control does not take the pause of the old adoption.
+**Reopen only if:** a program that works on c176ce31 needs a late control on a canvas that another control has taken.
+
+### A33. Canvas: three ways for a late control to write the size (M, E, N)
+
+**Tried.** 2026-12-20, both browsers, one or two controls on one canvas, width, red pixel and transform read back, the old engine beside each (`w8/E3/probe/MATRIX.txt`, builds in `w8/E3/probe/builds/`).
+- M, one write per message whoever is first: two controls made before the canvas that both call scale(2,2) read 4 where c176ce31 reads 2, and a control that drew once and disposed itself loses its picture.
+- E, compare with `canvas.width` (the reviewer's fix of review r2): a control that sets its own width loses its picture.
+- N, a mark per message and a fresh-canvas flag: right on every row run, but a hole found by reading (planner): own width, the control disposed, then a late one.
+- And all three, with the parked 7fd47700: a late control alone on its canvas got no reset between its callback and its first onResize, so a relative scale() read 4. That is the plain V08 program. Two reviews had not seen it.
+**Verdict.** REFUSED; P (the last size the engine wrote, `kept.p` / `kept.q`, and a mark on the message) holds every row (`w8/E3/probe/out2/CELLS.txt`) and is what a33c42e0 has. P's replay of a taken canvas went with A32.
+**Reopen only if:** a row of `w8/E3/probe/MATRIX.txt` reads wrong on the engine.
+
 ---
 
 ## B. Engine defects found and fixed
@@ -922,6 +947,30 @@ HEAD beside a 1.4.0 end in one channel throws in 72 of 3,000 random schedules wh
 **Source.** `w8/E1/PLAN.md`, `w8/E1/CLASS.md`; decisions/0001 W8E-F1 to -F5.
 **Reopen only if:** V05, V06 or V41 fails, or a schedule of fov.mjs with one kept consumer is dead.
 
+### B32. The canvas: nine ways to lose the picture, the loop or a listener (F19's V07 to V09, V11 to V13, V15, V23, V24)
+
+**Found.** Audit 2026-12-15, all in 1.4.0 too. **Verdict.** FIXED (wave 8 lane E4, Worker.js a33c42e0, wave 8 lanes E2, E3 and E4). adoptCanvas() throws without a worker, before the transfer; the worker keeps the last canvas with its newest state for a late onCanvas();
+a second adoptCanvas() runs the callback again (Q-R4); a pause has its own message and flag (Q-R5); an adoption is live while the handle's `_cv` is its token, and terminate() ends it last, after its own teardown (law 8); a loop has an id; listeners sit in a Set.
+A late onCanvas() gets the canvas only if no control has used it; else it waits for the next adoptCanvas() (Q-E3-1, Q-E4-1: see A32).
+**Rulings.** Q-R4 (the callback runs again), Q-R5 (a pause reaches onVisibility()), Q-E2-1 (keep the picture of a late second onCanvas(), maintainer, 2026-12-20), Q-E3-1 ("Only an untaken one", 2026-12-21), Q-E4-1 ("Wait", 2026-12-21).
+**Evidence.** 2026-12-21, Node v26.8.2, Chromium 151 and Firefox 153, one run each, correctness only, host QUIET (`w8/E4/b2/gates-run/run.log`, files next to it): the nine case files HELD (`gates/V07.txt` and the eight next to it; VIOLATION on c176ce31, `w8/E2/base-run/`);
+WT-canvas.mjs 32 checks, 0 bad (`gates/WT.txt`); cv.mjs c1 to c7 (`gates/cv.txt`). Order of callback, onVisibility, onResize for a late onCanvas(): as for an early one, both browsers (`order.txt`). Tests: 232 in test/Worker.test.js (190 on 5f9cd95), `npm test` 793 (751 on 5f9cd95; the docs helper's run on a private copy, 2026-12-21),
+torture 24 tiers (`torture.log`), 70 mutants of the landed rules, 0 survived (`mutants-0.log` to `mutants-3.log`). Bytes per frame: step-alloc `raf` new 14.736 against base 14.735 (+0.5 allowed), `timer` new 14.611 against base 15.651; controls add 48.0 and 48.2 (`step-alloc.txt`); see D40 for what that probe cannot say.
+Programs: P1 to P4 as c176ce31 (`w8/E4/probe/out-b1-Worker-a33c42e0.txt`), P5 and P6 in A32.
+**Caught in review** (`w8/E2/review-r1/` (r1 and r2), `w8/E3/review-r1/`, `w8/E4/review-r1/`, `w8/E4/review-r2/`; four REJECTED rounds (E2 r1, E2 r2, E3 r1 on the design, E4 r1 with two LITERAL findings), then E4 r2 APPROVED). (1) E2 r1: a listener that takes itself off and registers again was walked without end by Set.forEach: the worker hung in both browsers, with lane R's probe build too, whose 32 cases had read OK (law 7 again). walk() bounds it.
+(2) E2 r2: a late second onCanvas() wrote the size again and erased a picture that survives on c176ce31: ruled "Keep the picture" (Q-E2-1). The first fix, a replay that writes a size only if it differs, still erased it at the next resize or second canvas, and with a control that sets its own width.
+Now a late control writes at a message only if no other control has written for it, and its replay writes only if the size differs from the last one the engine wrote (`w8/E3/PLAN-DELTA.md`, O9 to O11; A33).
+(3) E3 r1, DESIGN: the replay of a canvas that another control had taken broke P1 to P4 (A32); ruled Q-E3-1, built as O12b. (4) E4 r1, two LITERAL REJECTs of cf007d30. RETAIN: `skip` was cleared only in adopt(), so a waiting control that was disposed and kept by the caller held the canvas it waited out through every later adoption
+(shape 14 of `w8/E4/review-r1/shapes.mjs`: alive on cf007d30, freed on c176ce31); fixed (`dead = true; skip = null;`), gate W8-E4-14; it never shipped. GATE TEETH: the replay guard `if (late && !skip)` had been called equivalent by reading, and a mutant of it survived all 230 tests: the replay's tell(kept) gave a waiting control's onVisibility listener `true` and resumed its loop (D41); gate W8-E4-15.
+(5) E4 r2 of a33c42e0 with test/Worker.test.js fcf7cef3: APPROVED. Also in review: one mutant that removed two rules at once was killed for the second only, and nine mutants of the landed rules passed all 206 tests then: one mutant per rule.
+**Changed on purpose.** `ctl.visible` is the tab alone. resume() in a hidden tab waits for the tab. ctl.pause() before the first canvas, or inside the callback, holds: the first visibility message used to undo it. A late callback gets its first onVisibility and onResize calls (F6), and a late control alone on a canvas that draws only in its callback is cleared at its first onResize write, as an early one is (effect (c); `w8/E4/b2/gates-run/matrix.txt`, rows `early -, late cb` and `early cb, late -`; the W8-E3 tests).
+onCanvas() inside a callback waits for the next canvas (Q-E4-1) and no longer loops.
+**Tried for (2) and refused**, 2026-12-20: A33 (the matrix of one write per message, compare with `canvas.width`, a mark per message). **Tried and refused for A32:** the replay of a canvas that another control holds (A32). Law 7 again: put every candidate through one matrix, with the old engine beside it.
+**Limits.** Two controls on one canvas (two late ones made in one run, or an early one and a waiting one at the next): a relative transform adds up in the later one (use setTransform()); two early controls each clear it at every resize. A listener added after an `await` in the callback counts as added outside. A worker that failed to start still takes the canvas and loses it. The worker keeps its last canvas until it ends.
+Law 5, by the planner's reading, no test (`w8/E4/PLAN-DELTA.md` O12a): a setter that throws leaves `p` 0, so a late control replays and throws again (reported by fail), and no callback runs anywhere; a user who posts a reserved `lw:canvas` with `w` 0 breaks the "taken" test. By the reviewer's run: terminate() called from inside a ResizeObserver's own observe() or disconnect() leaves listeners (a stub or polyfill only; c176ce31 left more). walk(): E21.
+**Refused.** A29, A30, A32, A33. **Source.** `w8/R/PROPOSAL.md` section 4; `w8/E2/PLAN.md`, `w8/E3/PLAN-DELTA.md`, `w8/E4/PLAN-DELTA.md`.
+**Reopen only if:** one of the nine cases, WT-canvas.mjs or c1 to c7 fails.
+
 ---
 
 ## C. Gates given teeth
@@ -974,6 +1023,8 @@ has been red since the mailbox landed. The gate also has no mailbox lane, and `n
 **Verdict.** (1) FIXED in 73ee9e6. (2) RULED 2026-12-15 (maintainer), bd2134c: 128 KiB, the raw size of the file as
 shipped. Reason: about two thirds of it is comments and whitespace (110.3 KiB at ac52340; minified 29.0 KiB). On
 bd2134c's files the whole gate passes (2026-12-15, one run, correctness only).
+**Update, 2026-12-21 (maintainer, "Raise it", "160 KiB").** The limit is 160 KiB (163,840 bytes raw), for the canvas fix of
+wave 8 and the waves after it (F24, M5). The 128 KiB ruling above stays as history. Wave 8 lane E4 changed `bench/gc-gate.mjs`.
 **Not in hosted ci, on purpose (by reading).** Its two retention readings are 10,000 ops, read once. torture left that
 shape: one 256 KB page reads as 26 B/op (D9), and 1.16.0 gives no number when the heap shrank (D11), which fails here at
 once. T6 holds the same 8 B line there. So the size, the file list and the empty `dependencies` are checked only when
@@ -1750,6 +1801,31 @@ The derivation is `w7/Z/ledger/alloc.py` (parses the report; prints every cell).
 **Trap.** In fz.mjs's "acts" rows a handler that builds or disposes draws the next numbers. Two engines that deliver differently then keep different ends, and "worse" compares two different schedules: 16 of the 73 (65 of 93 in 30,000) ended with a strict "shared" producer and a "transfer" consumer on the new engine only, a pair no engine can serve.
 **Verdict.** Compare the ends that survive before counting a schedule as worse (`w8/E1/classify/final.mjs`). And classify from the state at the end and the attach log: the prose guess for all 73 was E14 (c) or E15, and it was right for 6.
 
+### D39. Every REJECT of the canvas unit came from a program with more than one control
+
+**Trap.** Engine REJECTs of one unit (wave 8, E2 r1 and r2, E3 r1, E4 r1), each found by a program that nobody had run: a listener that registers again (E2 r1), two controls on one canvas (E2 r2), one control per canvas over time (E3 r1), a waiting control that is disposed and kept (E4 r1, `w8/E4/review-r1/shapes.mjs` shapes 1, 10 and 14). The spec, its tests and the audit cases were written from
+one-control programs (the V rows). The later ones came from the same new path, the replay of a late onCanvas() (F6, V08): every widening of who may take a canvas broke a program shape that works today.
+**Verdict.** For a change to who owns a shared resource, the planner writes the lifecycle matrix first (controls x canvases x time: early, late, disposed, re-made) and every candidate runs it, old engine beside it, before the coder starts. Main's matrix did this for the write rule
+(A33) and caught three wrong candidates in one run; the reviewer's own program set (`w8/E3/review-r1/sim.mjs`, `meta.mjs`, `rnd.mjs`, `b1.mjs`) found A32. Both belong in the next canvas brief as gates.
+**Reopen only if:** a change to who owns the canvas passes its lifecycle matrix and still breaks a program that works on c176ce31.
+
+### D40. step-alloc's timer lane: the minimum over windows is not a stable statistic
+
+**Trap.** 2026-12-21, `w8/E2/probe/step-alloc.mjs` (min B/step over 6 windows of 200,000 steps, gate new <= base + 0.5). Main's run of cf007d30 read FAIL on the timer lane: base c176ce31 min 13.895
+in one window, new 15.655; every steady window read 16.016 on both builds (`w8/E4/b1/gates-run/step-alloc.txt`). The coder's run of the same pair HELD (`w8/E4/b1/step-alloc.txt`).
+**Control.** Reviewer's A/A (c176ce31 against a copy of itself), two runs: timer-lane minimum 14.804 vs 15.651, a spread of 0.85 B/step, above the 0.5 margin (`w8/E4/review-r1/aa/`). The run of a33c42e0 held (`w8/E4/b2/gates-run/step-alloc.txt`: 14.611 against 15.651), and the windows there ran from 14.611 to 32.108: the number is a fact of the window, not of the build.
+Cause (reviewer, by reading the probe): the minimum is taken over the sum of all heap spaces; a window that overlaps sweeping in another space reads below steady state.
+**Verdict.** The probe, not the build (the unit did not touch step / schedule / resumeLoop). Fix for the next canvas or loop unit: count new_space only, or gate on the median of windows 1..n-1,
+and add an A/A lane that must pass with the same margin. Law 6. A FILLERS item.
+**Reopen only if:** an A/A lane of the fixed probe fails its own margin.
+
+### D41. A mutant called "equivalent" by reading survived for a reason the reader did not trace
+
+**Trap.** 2026-12-21, lane E4 helper: the replay guard `if (late && !skip)` was marked EQUIVALENT, because adopt(kept) returns at its own skip check. The replay's forEach still calls
+tell(kept), which gives a waiting control's onVisibility listener `true` and resumes its loop. The mutant survived all 230 tests; review r1 caught it (`w8/E4/review-r1/shapes.mjs` shapes 1 and 10, cell R1-A).
+**Verdict.** An "equivalent" mutant needs a run that shows no observable difference over every step the mutated line guards, not a trace of the first one. Law 4, law 7. Gate: W8-E4-15.
+**Reopen only if:** W8-E4-15 passes with the replay guard mutated.
+
 ---
 
 ## E. Known limits
@@ -2003,6 +2079,12 @@ The handle and the worker's ctx only add to a Set. (b) With an ended consumer re
 **Verdict.** (a) accepted by the maintainer, 2026-12-20 ("Document it"); (b) and (c) from the same review.
 **Reopen only if:** a transport that a program uses re-enters like this, or the surplus passes one.
 
+### E21. walk(): a listener that registers itself again while another one adds a third, in one walk
+
+**Limit.** In one walk of a resize or visibility set, A that registers itself again and B that adds X give the calls A B A on the first message; c176ce31 is worse (the walk never ends if a listener keeps registering: E2 r1, B32). Not fixed in this unit (E4-O3, `w8/E4/PLAN-DELTA.md`): a separate small unit if room.
+**Evidence.** None of its own: the planner's reading of walk() in a33c42e0, not run. Tier: unproven. Wanted test: stamp the entries at the start of the walk, skip one added during the walk whose function already ran; log A B X.
+**Reopen only if:** a program needs each listener once per message.
+
 ---
 
 ## F. Open findings (not fixed after wave 3e)
@@ -2019,7 +2101,7 @@ Moved to B10 (41ea17a, 2026-12-14).
 
 | Finding | State at ba40d8d | Evidence | Full entry |
 |---|---|---|---|
-| F-04 gate red, no mailbox lane, no tsc | budget RULED 2026-12-15, 128 KiB raw (bd2134c), gate green; tsc: CLOSED (wave 6c); no mailbox lane in it: OPEN | run | C3 |
+| F-04 gate red, no mailbox lane, no tsc | budget RULED 2026-12-15, 128 KiB raw (bd2134c), raised to 160 KiB 2026-12-21, gate green; tsc: CLOSED (wave 6c); no mailbox lane in it: OPEN | run | C3 |
 | F-05 i32 / f64 lanes share feedback | DECLINED 2026-12-15: the branch costs drain() its inlining | run, two threads; inlining counts | A5 |
 | F-06 drain() check can be one compare | OPEN, optional | below | - |
 | F-07 gate blind to transient allocation | CLOSED by tier M9 (a24d22d) | run | D1 |
@@ -2166,15 +2248,15 @@ offer and an "auto" producer goes to the ring; see B31.
 
 | Row | What | Case file |
 |---|---|---|
-| V07 | adoptCanvas() before spawn(): the canvas is transferred and lost | V07-canvas-before-spawn.mjs |
-| V08 | onCanvas() called after an await never runs | V08-canvas-late-oncanvas.mjs |
-| V09 | a second adoptCanvas() loses the new canvas | V09-canvas-second.mjs |
-| V11 | a pause() is undone when the tab is hidden and shown | V11-canvas-manual-pause.mjs |
-| V12 | `fps` / `interval` given to onCanvas() are ignored | V12-canvas-fps-option.mjs |
-| V13 | the first `dt` of a loop can be negative (browsers only) | V13-canvas-negative-dt.mjs |
-| V15 | destroy() leaves the listeners of adoptCanvas() | V15-canvas-destroy-listeners.mjs |
-| V23 | a listener that removes itself skips the next one | V23-canvas-self-off.mjs |
-| V24 | an old stop function stops the new loop | V24-canvas-old-stop.mjs |
+| V07 | CLOSED, B32. adoptCanvas() before spawn(): the canvas is transferred and lost | V07-canvas-before-spawn.mjs |
+| V08 | CLOSED, B32. onCanvas() called after an await never runs | V08-canvas-late-oncanvas.mjs |
+| V09 | CLOSED, B32. a second adoptCanvas() loses the new canvas | V09-canvas-second.mjs |
+| V11 | CLOSED, B32. a pause() is undone when the tab is hidden and shown | V11-canvas-manual-pause.mjs |
+| V12 | CLOSED, B32. `fps` / `interval` given to onCanvas() are ignored | V12-canvas-fps-option.mjs |
+| V13 | CLOSED, B32. the first `dt` of a loop can be negative (browsers only) | V13-canvas-negative-dt.mjs |
+| V15 | CLOSED, B32. destroy() leaves the listeners of adoptCanvas() | V15-canvas-destroy-listeners.mjs |
+| V23 | CLOSED, B32. a listener that removes itself skips the next one | V23-canvas-self-off.mjs |
+| V24 | CLOSED, B32. an old stop function stops the new loop | V24-canvas-old-stop.mjs |
 | V17 | CLOSED. typings: `ctl.canvas` is null before the adoption | V17-types-ctl-canvas.mjs |
 | V28 | CLOSED. typings: WorkerHandle is declared as an exported class | V28-types-workerhandle.mjs |
 | V29 | CLOSED. typings: the README quick start does not compile under strict | V29-types-quickstart.mjs |
@@ -2183,7 +2265,7 @@ offer and an "auto" producer goes to the ring; see B31.
 | V19 | CLOSED. README: esbuild --keep-names breaks the worker helpers | V19-keep-names.mjs |
 | V27 | CLOSED. README: the quick start's snapshot works once | V27-snapshot-twice.mjs |
 | V32 | CLOSED. README: `dpr` is cut at 2 and the text does not say so | V32-canvas-dpr3.mjs |
-| V34 | README CLOSED, the comment in Worker.js OPEN. "timer-driven" in the README and a comment, where it is requestAnimationFrame | none, by reading |
+| V34 | CLOSED. "timer-driven" in the README and a comment, where it is requestAnimationFrame | none, by reading (README: wave 8 lane C; Worker.js: grep 2026-12-21, no "timer-driven" in a33c42e0, it was in c176ce31) |
 | V35 | CLOSED. README and llms.txt name a demo that is not in the package | none, by reading |
 | V41 | CLOSED. frameChannel: FRAMES wraps past 2^31 published frames (F-09); `hasNew` stays false, the wrap itself loses `dropped` | V41-frames-2p31.mjs |
 
@@ -2211,9 +2293,8 @@ V19 and V32 are texts: their case files still show the behaviour, as they should
 - V05 and V41: FIXED, B31. Gate: the two case files HELD, V06 HELD in both browsers.
 - V14 (a "shared" consumer reads a "transfer" producer's frames and does not throw): text (Q-R3), not a code change. The README says that `mode: "shared"` throws when THIS side cannot share and does not check the other end; read `mode` of a consumer after the first frame.
   A "shared" producer that only "transfer" consumers heard keeps `mode` `"shared"` and gets `false` from `produce()`.
-**State.** OPEN for the rows not marked CLOSED. The canvas rows (the first nine) are one unit, with V34's comment. Q-A4 is ruled (Q-R4, Q-R5, 2026-12-20: the
-onCanvas() callback runs again; a pause still reaches onVisibility(); A29, A30); the fix has not landed. The fixes tried for them, and the ones not tried, are in section 7 of VERDICTS.md. Law 7: four of that
-section's fixes for other rows were wrong or incomplete when tested (D22).
+**Closed, 2026-12-21** (wave 8 lane E4, Worker.js a33c42e0): the nine canvas rows (V07, V08, V09, V11, V12, V13, V15, V23, V24), by B32. Gates: their nine case files HELD (`w8/E4/b2/gates-run/gates/V07.txt` and the eight next to it), WT-canvas.mjs 32 checks, 0 bad (`WT.txt`), cv.mjs c1 to c7, and the W8-E2, W8-E3 and W8-E4 tests of test/Worker.test.js. V34's comment in Worker.js: closed by the same file.
+**State.** OPEN for the rows not marked CLOSED. No canvas row is OPEN any more. Q-A4 is closed by Q-R4 (the onCanvas() callback runs again; A29, A30, B32), Q-R5 holds (a pause reaches onVisibility()).
 **Source.** `.handoff/audit-w6b/verify/VERDICTS.md` sections 3, 5, 7 and 8.
 **Reopen only if:** a row is closed without its case, or a test after it, as the gate; for V05 that is both of its
 programs, with produce() in shared mode still at 0 allocations.
