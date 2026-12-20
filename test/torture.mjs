@@ -45,6 +45,7 @@
 // fail is decorative (W-01 was the limiting case -- a gate that never ran).
 
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { Worker as NodeWorker } from "node:worker_threads";
 import { PerformanceObserver, constants as perfConstants } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -64,7 +65,7 @@ import {
   NOOP_CLEANUP,
   nodeThreadTransport,
 } from "./torture/harness.mjs";
-import { mpTier } from "./torture/parity-trace.mjs";
+import { mpTier, splice, importText } from "./torture/parity-trace.mjs";
 import { m1Tier, m3Tier, m4Tier, mcTier } from "./torture/mailbox.mjs";
 import { m5Tier, m8Tier } from "./torture/mailbox-death.mjs";
 import { m6Tier } from "./torture/mb-stamp.mjs";
@@ -135,6 +136,7 @@ const GATES = [
   ["T6 transfer", "pass"],
   ["T6 shared", "pass"],
   ["U2 moved shared", "pass"],
+  ["U2 past 2^31 shared", "pass"],
   ["T9 read", "fail"],
   ["T9 Set", "fail"],
   ["T9 12 B/op", "fail"],
@@ -712,35 +714,48 @@ function t6Run(typed, mode) {
 // U2 (A8, A9): a consumer that has gone over to a second producer. Over a synchronous typed pair, shared mode: producer 1 publishes
 // and ends (its dispose() is the bye), producer 2 is built, and the consumer's offer handling moves it. Throws unless the consumer
 // really reads producer 2 (an engine without the move fails here, as a failed gate, not as a green one).
+// `seed`: FRAMES of producer 2's memory before the consumer attaches to it (this listener is called before the consumer's).
 const U2_LAYOUT = { stride: 8, capacity: 16 };
-function u2Moved() {
+const U2_PAST = 2147483632;                           // 2^31 - 16: W8-E1, the counter wraps to negative after 16 frames
+function u2Moved(seed = 0) {
   const [pt, ct] = syncPair(true);
   let first = null;                                   // the first memory, weakly: A9 asks whether it is collected
-  const offFirst = ct.on("lw:fc:sab", (m) => { if (m && m.sab && first === null) first = new WeakRef(m.sab); });
+  let second = false;
+  const offFirst = ct.on("lw:fc:sab", (m) => {
+    if (!m || !m.sab) return;
+    if (first === null) first = new WeakRef(m.sab);
+    if (second) new Int32Array(m.sab, 0, 4)[2] = seed;
+  });
   const p1 = frameChannel(pt, U2_LAYOUT, { role: "producer", mode: "shared", count: 2 });
   const cons = frameChannel(ct, U2_LAYOUT, { role: "consumer", mode: "shared", count: 2 });
-  offFirst();
   p1.produce((f) => { f[0] = 1; });
   if (cons.read()[0] !== 1) throw fail("U2: the consumer does not read producer 1");
   p1.dispose();
+  second = true;
   const p2 = frameChannel(pt, U2_LAYOUT, { role: "producer", mode: "shared", count: 2 });
+  offFirst();
   p2.produce((f) => { f[0] = 2; });
   if (cons.read()[0] !== 2) throw fail("U2: after producer 1 ended and producer 2 was built, the consumer reads " + cons.read()[0] + ", not 2 (no move)");
   return { p2, cons, first };
 }
 // A8, byte half (in the retention child): T6's limit holds after a move. The GC half is u2Gc() below: a synchronous
 // measureOps window delivers no gc entries (they arrive on a later turn), so it cannot count a minor or a major.
-function t6Moved() {
-  const { p2, cons } = u2Moved();
+function t6Moved(name, seed) {
+  const { p2, cons } = u2Moved(seed);
   const dst = new Float32Array(U2_LAYOUT.stride * U2_LAYOUT.capacity);
   let v = 2, seen = 0;
   const fill = (f) => { f[0] = v; };
   const op = () => { v++; p2.produce(fill); if (cons.hasNew) seen++; cons.read(); cons.readInto(dst); };
   const win = { ops: 1000000, warmup: 2000, stabilize: true };
   const { m, rep, n } = retention(op, win, T6_LIMITS);
-  log("    U2 moved shared: " + perOp(m.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n);
-  if (!passed(rep)) throw fail("U2 moved shared: retention gate " + rep.verdict + " (bytesPerOp=" + perOp(m.bytesPerOp) + ", n=" + n + ")");
-  if (seen === 0) throw fail("U2 moved shared: hasNew never true, the op did not run its path");
+  log("    " + name + ": " + perOp(m.bytesPerOp) + " B/op, verdict=" + rep.verdict + " n=" + n + ", published " + p2.published);
+  if (!passed(rep)) throw fail(name + ": retention gate " + rep.verdict + " (bytesPerOp=" + perOp(m.bytesPerOp) + ", n=" + n + ")");
+  // Every op published one frame and read it: hasNew each time, and the counters go on past 2^31, unsigned, with nothing dropped.
+  if (seen !== v - 2) throw fail(name + ": hasNew true in " + seen + " of " + (v - 2) + " ops");
+  const want = seed + v - 1;
+  if (p2.published !== want || cons.received !== want || cons.lastFrame !== want || cons.dropped !== 0) {
+    throw fail(name + ": published " + p2.published + ", received " + cons.received + ", lastFrame " + cons.lastFrame + ", not " + want + "; dropped " + cons.dropped + ", not 0");
+  }
   p2.dispose(); cons.dispose();
   return { m, rep };
 }
@@ -754,9 +769,10 @@ async function t6() {
   metrics.gcMaxMs = g.maxMs;
   gate("T6 shared");
   gate("U2 moved shared");   // A8
+  gate("U2 past 2^31 shared");   // W8-E1
 }
 
-// A8, GC half: 1,000,000 x produce + hasNew + read + readInto after a move, in chunks with a turn between them so that the
+// A8, GC half: 4,000,000 x produce + hasNew + read + readInto after a move (at 1,000,000 one boxed number per read() still read minor 0), in chunks with a turn between them so that the
 // observer's gc entries arrive: minor 0, major 0. Its control: an op that allocates one object must read minor > 0.
 // A turn of the event loop WITHOUT settle(): settle() forces a gc, which is a major entry of its own.
 const u2turn = () => new Promise((r) => setTimeout(r, 5));
@@ -773,24 +789,32 @@ async function u2GcCount(op, total, chunk, force) {
   } finally { obs.disconnect(); }
   return { minor, major };
 }
-async function u2Gc() {
-  const { p2, cons } = u2Moved();
+async function u2GcRow(seed) {
+  const { p2, cons } = u2Moved(seed);
   const dst = new Float32Array(U2_LAYOUT.stride * U2_LAYOUT.capacity);
-  let v = 2, kept = null;
+  let v = 2;
   const fill = (f) => { f[0] = v; };
   const op = () => { v++; p2.produce(fill); cons.hasNew; cons.read(); cons.readInto(dst); };
   for (let i = 0; i < 20000; i++) op();                      // warm up first, the JIT compiles here
   await u2turn();
-  const r = await u2GcCount(op, 1000000, 50000);
+  const r = await u2GcCount(op, 4000000, 50000), want = seed + v - 1;
+  if (p2.published !== want || cons.received !== want) throw fail("U2 A8: published " + p2.published + ", received " + cons.received + ", not " + want);
+  p2.dispose(); cons.dispose();
+  return r;
+}
+async function u2Gc() {
+  let v = 2, kept = null;
+  const r = await u2GcRow(0), past = await u2GcRow(U2_PAST);
   const ctl = await u2GcCount(() => { kept = { a: v, b: [v] }; }, 1000000, 50000);
-  log("    U2 A8: 1,000,000 ops after a move: minor=" + r.minor + " major=" + r.major + " | control (one object per op): minor=" + ctl.minor + " major=" + ctl.major);
+  log("    U2 A8: 4,000,000 ops after a move: minor=" + r.minor + " major=" + r.major + " | past 2^31: minor=" + past.minor + " major=" + past.major +
+    " | control (one object per op): minor=" + ctl.minor + " major=" + ctl.major);
   // Control for major: one forced gc() inside an observed window must read major >= 1 (settle() is not used between
   // chunks because it calls gc() itself: a major entry of its own, 22 of them, in the op's window and the control's).
   const forced = await u2GcCount(() => {}, 1, 1, true);
   if (forced.major < 1) throw fail("U2 A8: control decorative -- a forced gc() read major " + forced.major);
   if (ctl.minor === 0) throw fail("U2 A8: control decorative -- an allocating op read minor 0 (" + (kept && 1) + ")");
   if (r.minor !== 0 || r.major !== 0) throw fail("U2 A8: GC ran: minor " + r.minor + ", major " + r.major);
-  p2.dispose(); cons.dispose();
+  if (past.minor !== 0 || past.major !== 0) throw fail("U2 A8 past 2^31: GC ran: minor " + past.minor + ", major " + past.major);
 }
 
 // U2 (A9): 64 cycles of attach, move, dispose with the consumers HELD (alive until the end): the lite-leak tracker is empty
@@ -821,6 +845,62 @@ async function u2Cycles() {
   if (tracker.audit().length !== 0) throw fail("U2 A9: " + tracker.audit().length + " findings");
   if (leaks.length !== 0) throw fail("U2 A9: leaks " + leaks.join(", "));
   log("    U2 A9: " + U2_CYCLES + " cycles, first memories collected, tracker 0");
+}
+
+// W8-E1: 64 switches with every end HELD. An "auto" producer and consumer share a memory; a "transfer" consumer refuses it, so the
+// producer goes to the ring and the first consumer follows: both must let go of the memory. Frame 1 is sent again: both read it.
+// The counts of collected memories are judged by u2AllCollected(), and by two SPLICE controls of the live text: each must leave all 64 alive.
+const E1_PINS = [
+  ["own", "own = hdr = slots = sab = meta = null;", "hdr = slots = sab = meta = null;"],                            // the producer keeps it
+  ["sab", "hdr = null; slots = null; sab = null;\n    }\n    received++;", "hdr = null; slots = null;\n    }\n    received++;"],   // the consumer does
+];
+function e1Switch(channel) {
+  const [pt, ct] = syncPair(true);
+  for (const t of [pt, ct]) { const send = t.send; t.send = (b) => send.call(t, structuredClone(b, { transfer: [b] })); }   // as in the F23 chain
+  let first = null;
+  const offFirst = ct.on("lw:fc:sab", (m) => { if (m && m.sab && first === null) first = new WeakRef(m.sab); });
+  const end = (t, role, mode) => channel(t, U2_LAYOUT, { role, mode, count: 2 });
+  const prod = end(pt, "producer", "auto"), c1 = end(ct, "consumer", "auto");
+  offFirst();
+  prod.produce((f) => { f[0] = 1; });
+  if (c1.mode !== "shared" || c1.read()[0] !== 1) throw fail("W8-E1 switch: the auto pair is not on shared memory (mode " + c1.mode + ")");
+  const c2 = end(ct, "consumer", "transfer");
+  const got = [prod.mode, c1.mode, c2.mode, c1.hasNew && c1.read()[0], c2.hasNew && c2.read()[0], prod.free].join();
+  if (got !== "transfer,transfer,transfer,1,1,1") throw fail("W8-E1 switch: modes, frames read and free are " + got + ", not transfer,transfer,transfer,1,1,1");
+  return { prod, c1, c2, first };
+}
+async function e1Cycles() {
+  if (typeof globalThis.gc !== "function") throw fail("W8-E1 switch: needs --expose-gc (fail closed)");
+  const { tracker, leaks } = makeTracker();
+  const run = async (channel) => {
+    const held = [], firsts = [];
+    for (let i = 0; i < U2_CYCLES; i++) { const { first, ...ends } = e1Switch(channel); held.push(ends); firsts.push(first); }
+    await settle(); await settle(); globalThis.gc(); await settle();
+    return { held, firsts, alive: firsts.filter((r) => r.deref() !== undefined).length };
+  };
+  const live = await run(frameChannel);
+  if (!u2AllCollected(live.firsts)) throw fail("W8-E1 switch: " + live.alive + " of " + U2_CYCLES + " shared memories alive after the switch, the ends held");
+  const recs = [];
+  for (const h of live.held) for (const x of [h.prod, h.c1, h.c2]) recs.push(tracker.track(x, NOOP_CLEANUP, "channel"));
+  live.held.forEach(({ prod, c1, c2 }, i) => {           // also what keeps the ends alive until here
+    const ok = prod.produce((f) => { f[0] = 2; }), got = [ok, c1.read()[0], c2.read()[0], prod.published].join();
+    if (got !== "true,2,2,2" || !poolConservedOk(prod.free, 1, 2)) throw fail("W8-E1 switch: pair " + i + " after the switch: " + got + ", free " + prod.free, i);
+    prod.dispose(); c1.dispose(); c2.dispose();
+  });
+  for (const r of recs) tracker.untrack(r);
+  await settle(); await settle();
+  if (tracker.size() !== 0) throw fail("W8-E1 switch: tracker.size() " + tracker.size() + " after " + U2_CYCLES + " cycles");
+  if (tracker.audit().length !== 0) throw fail("W8-E1 switch: " + tracker.audit().length + " findings");
+  if (leaks.length !== 0) throw fail("W8-E1 switch: leaks " + leaks.join(", "));
+  // Spliced after the live run, so a broken engine is judged by the gate, not by an anchor.
+  const text = readFileSync(fileURLToPath(import.meta.resolve("../Worker.js")), "utf8"), ctl = [];
+  for (const [name, anchor, to] of E1_PINS) {
+    const { alive, held } = await run((await importText(splice(text, anchor, to))).frameChannel);
+    if (alive !== U2_CYCLES) throw fail("W8-E1 switch: control decorative -- with `" + name + "` kept, " + alive + " of " + held.length + " memories read as alive");
+    for (const { prod, c1, c2 } of held) { prod.dispose(); c1.dispose(); c2.dispose(); }
+    ctl.push(name + " kept: " + alive + " alive");
+  }
+  log("    W8-E1 switch: " + U2_CYCLES + " cycles, shared memories collected, tracker 0 | controls: " + ctl.join(", "));
 }
 
 // F23: 4096 ring consumers in a chain over one producer, each built while the one before it lives; then the old one is disposed.
@@ -930,6 +1010,7 @@ async function t7() {
   if (mockRegistry.liveWorkers() !== 0) throw fail("T7: " + mockRegistry.liveWorkers() + " workers left alive");
   if (mockRegistry.liveUrls() !== 0) throw fail("T7: " + mockRegistry.liveUrls() + " Blob URLs retained");
   await u2Cycles();   // U2 A9
+  await e1Cycles();   // W8-E1
   await w8Chain();    // F23
   await u2Gc();       // U2 A8, GC half
 }
@@ -1053,7 +1134,7 @@ async function t9() {
       [pinWhy(["--expose-gc", "--max-semi-space-size=16"]), "--max-semi-space-size=1 is not in process.execArgv"],
     ];
     for (const [mode, name, short, long, empty] of [
-      ["retention", "T6 shared", "7 of 8 gates reported, missing T6 shared", "9 of 8 gates reported, missing none",
+      ["retention", "T6 shared", "8 of 9 gates reported, missing T6 shared", "10 of 9 gates reported, missing none",
         "T6 shared reported '', not 'pass'"],
       ["gc", "M9 GC", "0 of 1 gates reported, missing M9 GC", "2 of 1 gates reported, missing none",
         "M9 GC reported '', not '18+4'"],
@@ -1448,7 +1529,8 @@ async function childMain(mode) {
       ["T3 T6-real shared", t3Real],
       ["T6 transfer", () => t6Run(false, "transfer")],
       ["T6 shared", () => t6Run(true, "shared")],
-      ["U2 moved shared", t6Moved],
+      ["U2 moved shared", () => t6Moved("U2 moved shared", 0)],
+      ["U2 past 2^31 shared", () => t6Moved("U2 past 2^31 shared", U2_PAST)],
       ["T9 read", t9Read],
       ["T9 Set", t9Set],
       ["T9 12 B/op", t9Twelve],

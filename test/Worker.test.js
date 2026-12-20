@@ -2229,11 +2229,11 @@ test("U2-f9. R9: an answer that carries another byteLength is not ours (the prod
   b.post("lw:fc:hello", { mark, held: 0, byteLength: 999 }); a.step();
   assert.equal(p.free, 1, "an answer of another size allocated buffers");
 });
-test("U2-f10. T7 / R3: a transfer consumer never takes shared memory (guard)", { skip: !SAB_OK }, () => {
+test("U2-f10. T7 / R3 / W8-E1: a transfer consumer never takes shared memory, and gets the frame on the ring (fill 7 -> reads 7)", { skip: !SAB_OK }, () => {
   const { a, b, pump } = u2bus();
   const c = frameChannel(b, U2L, u2o("consumer", "transfer")), p = frameChannel(a, U2L, u2o("producer", "auto"));
-  p.produce(() => {}); pump();
-  assert.equal(c.mode, "transfer"); assert.equal(u2val(c), null);
+  p.produce((s) => s.fill(7)); pump();
+  assert.equal(c.mode, "transfer"); assert.equal(u2val(c), 7);
 });
 test("U2-f11. T5 / R1: a throwing bye post stays inside dispose(); ENDED is set", { skip: !SAB_OK }, () => {
   const { a, b, pump } = u2bus();
@@ -2895,6 +2895,427 @@ test("W8-F23-11. the rules hold for a consumer in mode \"auto\" that runs on the
     cells++;
   }
   assert.equal(cells, 4);
+});
+
+// ===========================================================================
+// W8-E1 (wave 8, lane E1: E-1 + E-3): the two ends of a frameChannel may differ in `count` and `mode`; a "transfer" consumer
+// refuses shared memory and the producer goes to the ring; a consumer follows an ended producer and answers its mark; both ends
+// listen before they post; FRAMES is compared by `| 0` and shown unsigned. Expected values come from the E1 plan's ASSERTIONS
+// (W8-E1-1 .. 16) and the pool rule (count buffers, none lost), by hand, never from a run. Deterministic FIFO bus (u2bus) or the
+// synchronous bus e1sync(live) (a post() / send() reaches the other side's listeners at once; live = the listener Set is
+// iterated as it is, as WorkerHandle does, else over a copy). 16-byte frames (U2L). "(guard)" = also passes on the old engine.
+// ===========================================================================
+function e1sync(live) {
+  const mk = () => ({
+    posted: [], sent: 0, _r: new Set(), _t: new Map(), q: [], other: null, boom: null,
+    onRaw(fn) { this._r.add(fn); return () => this._r.delete(fn); },
+    send(buf) {
+      const ab = buf instanceof ArrayBuffer ? buf : buf.buffer; this.sent++;
+      const c = structuredClone(ab, { transfer: [ab] }), l = this.other._r;
+      (live ? l : [...l]).forEach((f) => f(c));
+    },
+    on(t, fn) { let s = this._t.get(t); if (!s) this._t.set(t, s = new Set()); s.add(fn); return () => s.delete(fn); },
+    post(t, d) {
+      if (this.boom && this.boom(t, d)) throw new Error("post boom");
+      this.posted.push(t);
+      const c = structuredClone(d), s = this.other._t.get(t);
+      if (s) (live ? s : [...s]).forEach((f) => f(c));
+    },
+    step() { return false; }
+  });
+  const a = mk(), b = mk(); a.other = b; b.other = a;
+  return { a, b, pump: () => 0 };
+}
+// the header of the first offer a transport hears (H[2] = FRAMES, H[3] = LIFE), caught before any producer is built
+function e1H(b) { const o = { H: null }; b.on("lw:fc:sab", (m) => { if (m && m.sab && !o.H) o.H = new Int32Array(m.sab, 0, 4); }); return o; }
+const e1held = (c) => (c.read() ? 1 : 0);
+const e1listeners = (t, type) => (t._t.get(type) ? t._t.get(type).size : 0);
+// every bus form: FIFO, and the synchronous one over a copy and over the live Set
+const E1BUS = [["fifo", () => u2bus()], ["sync", () => e1sync(false)], ["sync-live", () => e1sync(true)]];
+const E1SYNC = E1BUS.slice(1);
+const E1CAP = 300;   // a cap on every hand-made loop, so an endless exchange fails and does not hang
+
+test("W8-E1-1. a \"transfer\" consumer and an \"auto\" producer (both build orders, count 2 and 3, 0 / 1 / 3 frames before the first pump): both on the ring, the newest frame resent, 3 and 2 typed posts, 10 frames flow", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const order of ["c-first", "p-first"]) for (const count of [2, 3]) for (const k of [0, 1, 3]) {
+    const tag = order + ", count " + count + ", " + k + " frames before the pump";
+    const { a, b, pump } = u2bus(); let c, p;
+    if (order === "c-first") { c = frameChannel(b, U2L, u2o("consumer", "transfer", count)); p = frameChannel(a, U2L, u2o("producer", "auto", count)); }
+    else { p = frameChannel(a, U2L, u2o("producer", "auto", count)); c = frameChannel(b, U2L, u2o("consumer", "transfer", count)); }
+    for (let i = 1; i <= k; i++) assert.equal(u3try(p, i), true, tag + ": frame " + i + " before the pump");
+    pump();
+    assert.equal(p.mode, "transfer", tag + ": p.mode"); assert.equal(p.shared, false, tag + ": p.shared");
+    assert.equal(c.mode, "transfer", tag + ": c.mode"); assert.equal(p.published, k, tag + ": published after the pump");
+    assert.equal(a.posted.length, 3, tag + ": typed posts of the producer side"); assert.equal(b.posted.length, 2, tag + ": typed posts of the consumer side");
+    if (k > 0) {
+      assert.equal(c.received, 1, tag + ": the newest frame arrived once"); assert.equal(u2val(c), k, tag + ": c reads the newest frame");
+      assert.equal(p.free, count - 1, tag + ": free after the resend");
+    }
+    for (let i = 1; i <= 10; i++) {
+      assert.equal(u3try(p, 100 + i), true, tag + ": ring frame " + i); pump();
+      assert.equal(u2val(c), 100 + i, tag + ": ring frame " + i + " read");
+    }
+    assert.equal(p.published, k + 10, tag + ": published"); assert.equal(p.free + e1held(c), count, tag + ": free + held");
+    cells++;
+  }
+  assert.equal(cells, 12);
+});
+
+test("W8-E1-2. a strict \"shared\" producer with a \"transfer\" consumer never works and never storms; a shared consumer then takes the memory; two strict producers and one transfer consumer end after exactly 11 steps", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "transfer")), p = frameChannel(a, U2L, u2o("producer", "shared"));
+  pump();
+  for (let i = 0; i < 3; i++) assert.equal(u3try(p, 1 + i), false, "produce() " + i + " of a refused strict producer");
+  assert.equal(p.mode, "shared"); assert.equal(p.published, 0, "published");
+  const c2 = frameChannel(b, U2L, u2o("consumer", "shared")); pump();
+  assert.equal(u3try(p, 9), true, "produce() after a shared consumer took the memory"); pump();
+  assert.equal(u2val(c2), 9, "the shared consumer reads 9"); void c;
+  const w = u2bus();
+  const d = frameChannel(w.b, U2L, u2o("consumer", "transfer")), p1 = frameChannel(w.a, U2L, u2o("producer", "shared")), p2 = frameChannel(w.a, U2L, u2o("producer", "shared"));
+  assert.equal(w.pump(5000), 11, "steps of two strict producers and a transfer consumer (5000 = the cap, the refusal repeats)");
+  void d; void p1; void p2;
+});
+
+test("W8-E1-3. \"auto\" on both sides with different counts (c 2, p 3) and (c 3, p 2): the consumer takes the producer's count, runs shared, reads 10 of 10; after p.dispose() a ring producer is followed for 8 of 8", { skip: !SAB_OK }, () => {
+  for (const [cc, pc] of [[2, 3], [3, 2]]) {
+    const tag = "c " + cc + ", p " + pc, { a, b, pump } = u2bus();
+    const c = frameChannel(b, U2L, u2o("consumer", "auto", cc)), p = frameChannel(a, U2L, u2o("producer", "auto", pc)); pump();
+    assert.equal(c.count, pc, tag + ": c.count is the producer's"); assert.equal(c.mode, "shared", tag + ": c.mode");
+    let ok = 0;
+    for (let i = 1; i <= 10; i++) { u3try(p, i); pump(); if (u2val(c) === i) ok++; }
+    assert.equal(ok, 10, tag + ": shared frames read");
+    p.dispose(); const r = frameChannel(a, U2L, u2o("producer", "transfer", 2)); pump(); ok = 0;
+    for (let i = 1; i <= 8; i++) { const t = u3try(r, 50 + i); pump(); if (t === true && u2val(c) === 50 + i) ok++; }
+    assert.equal(ok, 8, tag + ": ring frames true and read after the follow"); assert.equal(c.mode, "transfer", tag + ": c.mode after the follow");
+  }
+});
+
+test("W8-E1-4. a shared producer replaced by a ring producer: the kept consumer follows, received 1, lastFrame 1, dropped 4 (2 + the 5 - 3 = 2 unread of the old one)", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, U2L, u2o("consumer", "auto")), p1 = frameChannel(a, U2L, u2o("producer", "auto")); pump();
+  for (let i = 1; i <= 3; i++) u3put(p1, i);
+  assert.equal(u2val(c), 3, "control: frame 3 read"); assert.equal(c.dropped, 2, "control: dropped 2");
+  u3put(p1, 4); u3put(p1, 5); p1.dispose();
+  const p2 = frameChannel(a, U2L, u2o("producer", "transfer")); u3put(p2, 6); pump();
+  assert.equal(c.mode, "transfer", "c.mode"); assert.equal(u2val(c), 6, "c reads 6"); assert.equal(c.received, 1, "received");
+  assert.equal(c.lastFrame, 1, "lastFrame"); assert.equal(c.dropped, 4, "dropped: 2 + (5 - 3), no RESENT bit to subtract");
+});
+
+test("W8-E1-5. a producer that SWITCHED to the ring (RESENT): a kept auto consumer subtracts the resent frame: (a) 4, 5 unread -> dropped 3, both read 5, free 1; (b) nothing unread -> hasNew, reads 3 again, dropped stays 2", { skip: !SAB_OK }, () => {
+  for (const unread of [true, false]) {
+    const tag = unread ? "(a) 4 and 5 unread" : "(b) nothing unread", { a, b, pump } = u2bus();
+    const c1 = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto")); pump();
+    for (let i = 1; i <= 3; i++) u3put(p, i);
+    assert.equal(u2val(c1), 3, tag + ": control read"); assert.equal(c1.dropped, 2, tag + ": control dropped");
+    if (unread) { u3put(p, 4); u3put(p, 5); }
+    const c2 = frameChannel(b, U2L, u2o("consumer", "transfer")); pump();
+    assert.equal(p.mode, "transfer", tag + ": p switched");
+    if (unread) {
+      assert.equal(u2val(c1), 5, tag + ": c1 reads 5"); assert.equal(u2val(c2), 5, tag + ": c2 reads 5");
+      assert.equal(c1.dropped, 3, tag + ": c1.dropped = 2 + (5 - 3 - 1)"); assert.equal(p.free, 1, tag + ": free");
+    } else {
+      assert.equal(c1.hasNew, true, tag + ": the resent frame is new"); assert.equal(u2val(c1), 3, tag + ": reads 3 again");
+      assert.equal(c1.dropped, 2, tag + ": dropped stays (3 - 3 - 1 < 0)");
+    }
+  }
+});
+
+test("W8-E1-6. overlap of a shared and a ring producer (count 2 and 3, 0 .. count ring frames): after the shared one's dispose() the exchange ends (< 50 steps), 8 of 8 frames flow, free === count - 1", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const count of [2, 3]) for (let k = 0; k <= count; k++) {
+    const tag = "count " + count + ", " + k + " ring frames", { a, b, pump } = u2bus();
+    const c = frameChannel(b, U2L, u2o("consumer", "auto", count)), p1 = frameChannel(a, U2L, u2o("producer", "auto", count)); pump();
+    u3put(p1, 1); assert.equal(u2val(c), 1, tag + ": control read");
+    const p2 = frameChannel(a, U2L, u2o("producer", "transfer", count));
+    for (let i = 0; i < k; i++) u3try(p2, 10 + i);
+    pump(); p1.dispose();
+    const n = pump(5000); assert.ok(n < 50, tag + ": steps after dispose(): " + n + " (5000 = the cap, a storm)");
+    let ok = 0;
+    for (let i = 1; i <= 8; i++) { const t = u3try(p2, 100 + i); pump(); if (t === true && u2val(c) === 100 + i) ok++; }
+    assert.equal(ok, 8, tag + ": frames true and read"); assert.equal(p2.free, count - 1, tag + ": free at rest");
+    cells++;
+  }
+  assert.equal(cells, 7);
+});
+
+test("W8-E1-7. synchronous transport: (a) consumer first, then producer: the producer is on the ring when its constructor returns; (b) frame 5 produced, then the consumer: it has the frame when its constructor returns", { skip: !SAB_OK }, () => {
+  for (const [name, mkbus] of E1SYNC) {
+    { const { a, b } = mkbus();
+      const c = frameChannel(b, U2L, u2o("consumer", "transfer")), p = frameChannel(a, U2L, u2o("producer", "auto"));
+      assert.equal(p.mode, "transfer", name + " (a): p.mode right after the constructor");
+      assert.equal(u3try(p, 1), true, name + " (a): produce"); assert.equal(u2val(c), 1, name + " (a): frame 1 read"); }
+    { const { a, b } = mkbus();
+      const p = frameChannel(a, U2L, u2o("producer", "auto")); assert.equal(u3try(p, 5), true, name + " (b): produce(5)");
+      const c = frameChannel(b, U2L, u2o("consumer", "transfer"));
+      assert.equal(c.hasNew, true, name + " (b): hasNew right after the constructor"); assert.equal(u2val(c), 5, name + " (b): reads 5");
+      assert.equal(c.received, 1, name + " (b): received"); assert.equal(p.free, 1, name + " (b): free"); }
+  }
+});
+
+test("W8-E1-8. synchronous: a transfer and an auto consumer, then an auto producer: free 2, produce(7) is read by both, the auto one is on the ring", { skip: !SAB_OK }, () => {
+  for (const [name, mkbus] of E1SYNC) {
+    const { a, b } = mkbus();
+    const c1 = frameChannel(b, U2L, u2o("consumer", "transfer")), c2 = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto"));
+    assert.equal(p.free, 2, name + ": free"); assert.equal(u3try(p, 7), true, name + ": produce(7)");
+    assert.equal(u2val(c1), 7, name + ": c1 reads 7"); assert.equal(u2val(c2), 7, name + ": c2 reads 7"); assert.equal(c2.mode, "transfer", name + ": c2.mode");
+  }
+});
+
+test("W8-E1-9. a transfer consumer built INSIDE fill() of an auto producer: produce() is true, the frame being filled goes out on the ring (reads 7, received 2, dropped 1, published 2, free 1); as the first frame received 1 / published 1; a throwing fill after the switch: that error, published 1, next produce true", { skip: !SAB_OK }, () => {
+  for (const [name, mkbus] of E1BUS) {
+    { const { a, b, pump } = mkbus(); let c = null;
+      const p = frameChannel(a, U2L, u2o("producer", "auto")); u3put(p, 5);
+      const r = p.produce((s) => { s.fill(6); c = frameChannel(b, U2L, u2o("consumer", "transfer")); pump(); s.fill(7); });
+      pump();
+      assert.equal(r, true, name + ": produce() inside the switch"); assert.equal(u2val(c), 7, name + ": c reads 7"); assert.equal(c.received, 2, name + ": received");
+      assert.equal(c.dropped, 1, name + ": dropped"); assert.equal(p.published, 2, name + ": published"); assert.equal(p.free, 1, name + ": free"); assert.equal(p.mode, "transfer", name + ": mode"); }
+    { const { a, b, pump } = mkbus(); let c = null;
+      const p = frameChannel(a, U2L, u2o("producer", "auto"));
+      const r = p.produce((s) => { s.fill(6); c = frameChannel(b, U2L, u2o("consumer", "transfer")); pump(); s.fill(7); }); pump();
+      assert.equal(r, true, name + " first: produce()"); assert.equal(c.received, 1, name + " first: received"); assert.equal(p.published, 1, name + " first: published"); assert.equal(u2val(c), 7, name + " first: reads 7"); }
+    { const { a, b, pump } = mkbus(); let c = null;
+      const p = frameChannel(a, U2L, u2o("producer", "auto")); u3put(p, 5);
+      assert.throws(() => p.produce((s) => { s.fill(6); c = frameChannel(b, U2L, u2o("consumer", "transfer")); pump(); throw new Error("user"); }), /user/, name + ": the user's error comes out");
+      pump(); assert.equal(p.published, 1, name + " throw: published"); assert.equal(u3try(p, 8), true, name + " throw: the next produce()"); void c; }
+  }
+});
+
+test("W8-E1-10. the same with a strict \"shared\" producer: produce() is false, no throw, published 0; an auto consumer then takes it (produce(8) true, read); produce(() => p.dispose()) on an attached pair is false with no throw", { skip: !SAB_OK }, () => {
+  for (const [name, mkbus] of E1BUS) {
+    { const { a, b, pump } = mkbus(); let c = null;
+      const p = frameChannel(a, U2L, u2o("producer", "shared")); let r;
+      assert.doesNotThrow(() => { r = p.produce((s) => { s.fill(6); c = frameChannel(b, U2L, u2o("consumer", "transfer")); pump(); s.fill(7); }); }, name + ": no throw");
+      pump(); assert.equal(r, false, name + ": produce()"); assert.equal(p.published, 0, name + ": published");
+      const c2 = frameChannel(b, U2L, u2o("consumer", "auto")); pump();
+      assert.equal(u3try(p, 8), true, name + ": produce(8)"); pump(); assert.equal(u2val(c2), 8, name + ": read 8"); void c; }
+    { const { a, b, pump } = mkbus();
+      const c = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); u3put(p, 1);
+      let r; assert.doesNotThrow(() => { r = p.produce(() => p.dispose()); }, name + ": dispose() inside fill() throws");
+      assert.equal(r, false, name + ": produce() of a producer disposed inside fill()"); void c; }
+  }
+});
+
+test("W8-E1-11. a throw at the switch leaves the state the plan's table says: (a) bye, (b) off() of the hello, (c) the resend, (d) pool allocation", { skip: !SAB_OK }, () => {
+  const fresh = (extra) => { const B = u2bus(), h = e1H(B.b); const c0 = extra ? frameChannel(B.b, U2L, u2o("consumer", "auto")) : null;
+    const p = frameChannel(B.a, U2L, u2o("producer", "auto")); B.pump(); u3put(p, 5); return { ...B, h, c0, p }; };
+  const trap = (pump) => { const e = []; for (let i = 0; i < E1CAP; i++) { try { pump(); break; } catch (x) { e.push(x); } } return e; };
+  { // (a) the bye throws, c0 attached first
+    const { a, b, pump, h, c0, p } = fresh(true); let once = true; a.boom = (t, d) => (once && t === "lw:fc:sab" && d.sab === null && d.mark === undefined ? (once = false, true) : false);
+    const c = frameChannel(b, U2L, u2o("consumer", "transfer")); const e = trap(pump);
+    assert.equal(e.length, 0, "(a) throws out of the pump: " + e.length); assert.equal(h.H[3] & 1, 1, "(a) ENDED"); assert.equal(u2val(c), 5, "(a) c reads 5"); assert.equal(p.mode, "transfer", "(a) mode");
+    b.post("lw:fc:hello", null); pump(); assert.equal(u3try(p, 6), true, "(a) frame 6"); pump();
+    assert.equal(u2val(c), 6, "(a) c reads 6"); assert.equal(u2val(c0), 6, "(a) c0 reads 6"); assert.ok(p.free <= 2, "(a) free " + p.free + " > count 2");
+  }
+  { // (b) off() of the hello listener throws E and keeps the listener
+    const B = u2bus(), E = new Error("E-off"), on0 = B.a.on; B.a.on = function (t, f) { const off = on0.call(this, t, f); return t === "lw:fc:hello" ? () => { throw E; } : off; };
+    const p = frameChannel(B.a, U2L, u2o("producer", "auto")); B.pump(); u3put(p, 5);
+    const c = frameChannel(B.b, U2L, u2o("consumer", "transfer")); const e = trap(B.pump);
+    assert.equal(e.length, 1, "(b) E comes out once: " + e.length); assert.equal(e[0], E, "(b) it is E");
+    assert.equal(u2val(c), 5, "(b) c reads 5"); assert.equal(p.published, 1, "(b) published"); assert.equal(p.mode, "transfer", "(b) mode");
+    B.b.post("lw:fc:hello", null); assert.equal(trap(B.pump).length, 0, "(b) the next hello throws nothing"); assert.equal(p.mode, "transfer", "(b) mode after");
+    let ok = 0; for (let i = 1; i <= 10; i++) { const t = u3try(p, 20 + i); B.pump(); if (t === true && u2val(c) === 20 + i) ok++; }
+    assert.equal(ok, 10, "(b) 10 frames");
+  }
+  { // (c) the resend's send() throws E once
+    const { a, b, pump, p } = fresh(false), E = new Error("E-send"), s0 = a.send; let once = true;
+    a.send = function (x) { if (once) { once = false; throw E; } return s0.call(this, x); };
+    const c = frameChannel(b, U2L, u2o("consumer", "transfer")); const e = trap(pump);
+    assert.equal(e.length, 1, "(c) E comes out once: " + e.length); assert.equal(e[0], E, "(c) it is E");
+    assert.equal(p.mode, "transfer", "(c) mode"); assert.equal(p.free, 1, "(c) free: the buffer of the lost send is out");
+    assert.equal(u3try(p, 6), true, "(c) produce(6)"); pump(); assert.equal(u2val(c), 6, "(c) c reads 6");
+    b.post("lw:fc:hello", null); pump(); assert.equal(p.free + e1held(c), 2, "(c) free + held after a plain hello");
+  }
+  { // (d) a pool allocation throws
+    const { a, b, pump, p } = fresh(false), c3 = frameChannel(b, U2L, u2o("consumer", "transfer")), N = globalThis.ArrayBuffer; let e;
+    globalThis.ArrayBuffer = new Proxy(N, { construct() { throw new RangeError("e1-pool"); } });
+    try { pump(); } catch (x) { e = x; } finally { globalThis.ArrayBuffer = N; }
+    assert.ok(e instanceof RangeError, "(d) the RangeError comes out of the pump"); assert.equal(p.mode, "shared", "(d) mode"); assert.equal(u3try(p, 7), false, "(d) produce()");
+    assert.equal(p.published, 1, "(d) published"); assert.equal(a._r.size, 0, "(d) raw listeners on the producer side");
+    b.post("lw:fc:hello", null); pump(); assert.equal(p.mode, "transfer", "(d) mode after a plain hello"); assert.equal(u2val(c3), 5, "(d) c reads 5");
+  }
+});
+
+test("W8-E1-12. a constructor that throws leaves nothing: (a) the first offer throws, (b) the producer's off() throws on a synchronous bus, (c) the consumer's hello throws", { skip: !SAB_OK }, () => {
+  { const { a } = u2bus(); a.boom = () => true;
+    assert.throws(() => frameChannel(a, U2L, u2o("producer", "auto")), /post boom/, "(a)"); assert.equal(e1listeners(a, "lw:fc:hello"), 0, "(a) hello listeners left"); }
+  for (const live of [false, true]) {
+    const { a, b } = e1sync(live), E = new Error("E-off"), on0 = a.on;
+    a.on = function (t, f) { const off = on0.call(this, t, f); return t === "lw:fc:hello" ? () => { off(); throw E; } : off; };
+    const c = frameChannel(b, U2L, u2o("consumer", "transfer"));
+    assert.throws(() => frameChannel(a, U2L, u2o("producer", "auto")), (x) => x === E, "(b) live " + live + ": the constructor throws E");
+    assert.equal(a._r.size, 0, "(b) live " + live + ": raw listeners on a"); assert.equal(e1listeners(a, "lw:fc:hello"), 0, "(b) live " + live + ": hello listeners on a"); void c;
+  }
+  for (const mode of ["transfer", "auto"]) {
+    const { b } = u2bus(); b.boom = () => true;
+    assert.throws(() => frameChannel(b, U2L, u2o("consumer", mode)), /post boom/, "(c) " + mode);
+    assert.equal(b._r.size, 0, "(c) " + mode + ": raw listeners on b"); assert.equal(e1listeners(b, "lw:fc:sab"), 0, "(c) " + mode + ": sab listeners on b");
+  }
+});
+
+test("W8-E1-13. FRAMES near 2^31: the counters go on unsigned past it, dropped counts by | 0 differences, a switch subtracts its resent frame, FRAMES -1 reads null for one frame", { skip: !SAB_OK }, () => {
+  { // 6 frames from 2^31 - 4
+    const { a, b, pump } = u2bus(), h = e1H(b), p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); h.H[2] = 2147483644;
+    const c = frameChannel(b, U2L, u2o("consumer", "auto")); pump();
+    for (let i = 1; i <= 6; i++) u3put(p, i);
+    assert.equal(p.published, 2147483650, "published"); assert.equal(c.hasNew, true, "hasNew"); assert.equal(u2val(c), 6, "read() gives 6");
+    assert.equal(c.received, 2147483650, "received"); assert.equal(c.lastFrame, 2147483650, "lastFrame"); assert.equal(c.dropped, 5, "dropped"); assert.equal(c.hasNew, false, "hasNew after the read");
+    u3put(p, 7); const dst = new Float32Array(4); assert.equal(c.readInto(dst), true, "readInto"); assert.equal(dst[0], 7, "readInto value");
+    assert.equal(p.published, 2147483651, "published after one more"); assert.equal(c.dropped, 5, "dropped after readInto");
+  }
+  for (const how of ["a", "b", "c"]) { // 4 unread frames from 2^31 - 2, then a move
+    const { a, b, pump } = u2bus(), h = e1H(b); let p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); h.H[2] = 2147483646;
+    const c = frameChannel(b, U2L, u2o("consumer", "auto")); pump(); let c2 = null;
+    for (let i = 1; i <= 4; i++) u3put(p, i);
+    if (how === "a") { p.dispose(); p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); assert.equal(c.dropped, 4, "(a) dropped"); }
+    if (how === "b") { p.dispose(); const r = frameChannel(a, U2L, u2o("producer", "transfer")); u3put(r, 9); pump(); assert.equal(c.dropped, 4, "(b) dropped"); assert.equal(u2val(c), 9, "(b) reads 9"); }
+    if (how === "c") { c2 = frameChannel(b, U2L, u2o("consumer", "transfer")); pump(); assert.equal(c.dropped, 3, "(c) dropped"); assert.equal(p.published, 2147483650, "(c) published");
+      u3put(p, 5); pump(); assert.equal(p.published, 2147483651, "(c) published after one more"); }
+    void c2;
+  }
+  { // FRAMES -1
+    const { a, b, pump } = u2bus(), h = e1H(b), p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); h.H[2] = -1;
+    const c = frameChannel(b, U2L, u2o("consumer", "auto")); pump();
+    u3put(p, 1); assert.equal(p.published, 0, "published at frame 1"); assert.equal(u2val(c), null, "read() at frame 1");
+    u3put(p, 2); assert.equal(u2val(c), 2, "frame 2 read"); assert.equal(c.dropped, 1, "dropped");
+  }
+});
+
+test("W8-E1-14. WorkerHandle: a kept auto consumer follows a respawn to a ring producer; a transfer consumer reads before and after a respawn; destroy() leaves no raw listener", { skip: !SAB_OK }, () => withMock(async () => {
+  { const h = u1spawn(U2_FN), c = u2cons(h, "auto");
+    try {
+      await h.call("mk", { k: 1, mode: "auto" }); assert.ok(await u2drive(h, c, 1, 1), "control: the first producer is read");
+      h.terminate(); h.spawn(); await h.call("mk", { k: 1, mode: "transfer" });
+      assert.ok(await u2drive(h, c, 1, 2), "frame 2 of the ring producer is read; mode " + c.mode); assert.equal(c.mode, "transfer", "c.mode");
+    } finally { c.dispose(); h.destroy(); } }
+  { const h = u1spawn(U2_FN), c = u2cons(h, "transfer");
+    try {
+      await h.call("mk", { k: 1, mode: "auto" }); assert.ok(await u2drive(h, c, 1, 1), "transfer consumer reads an auto producer");
+      h.terminate(); h.spawn(); await h.call("mk", { k: 1, mode: "auto" }); assert.ok(await u2drive(h, c, 1, 2), "and after the respawn");
+    } finally { c.dispose(); h.destroy(); } }
+  { const h = u1spawn(U2_FN), c = u2cons(h, "auto");
+    await h.call("mk", { k: 1, mode: "auto" }); assert.ok(await u2drive(h, c, 1, 1), "control: attached");
+    h.destroy(); assert.equal(h._raw.size, 0, "raw listeners left after destroy()"); }
+}));
+
+test("W8-E1-15. a worker that died before its hello left: the refusal bit stays, so the next transfer consumer takes the ring at once and reads the newest frame", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(), p = frameChannel(a, U2L, u2o("producer", "auto")); u3put(p, 4); u3put(p, 5);
+  const c1 = frameChannel(b, U2L, u2o("consumer", "transfer")); b.step(); a.q.length = 0; c1.dispose(); a.q.length = 0;
+  const c2 = frameChannel(b, U2L, u2o("consumer", "transfer")); pump();
+  assert.equal(p.mode, "transfer", "p.mode"); assert.equal(u2val(c2), 5, "c2 reads the newest frame");
+});
+
+test("W8-E1-16. (guard) with SharedArrayBuffer gone a transfer consumer offered a plain ArrayBuffer does not throw and stays on the ring", { skip: !SAB_OK }, () => {
+  const S = globalThis.SharedArrayBuffer, t = fcStub();
+  const c = frameChannel(t, { bytes: FC_BL }, { role: "consumer", count: 2, mode: "transfer" });
+  try {
+    delete globalThis.SharedArrayBuffer;
+    assert.doesNotThrow(() => t.ons["lw:fc:sab"]({ sab: new ArrayBuffer(80), byteLength: 32, count: 2 }), "the offer");
+    assert.equal(c.mode, "transfer");
+  } finally { globalThis.SharedArrayBuffer = S; }
+});
+
+// W8-E1-17 .. 27 (fix round B4): rules the first block did not pin, each one proved against a mutant of the engine.
+// e1tap(t): every foreign call of a transport goes through h.fn(op) before it runs; ops "on T", "off T", "onRaw", "offRaw",
+// "post offer" / "post bye" / "post mark" / "post hello" / "post answer"; h.n counts them.
+function e1tap(t) {
+  const h = { fn: null, n: {} }, call = (op) => { h.n[op] = (h.n[op] || 0) + 1; if (h.fn) h.fn(op); };
+  const on = t.on, onRaw = t.onRaw, post = t.post;
+  t.on = function (ty, f) { call("on " + ty); const o = on.call(this, ty, f); return () => { call("off " + ty); return o(); }; };
+  t.onRaw = function (f) { call("onRaw"); const o = onRaw.call(this, f); return () => { call("offRaw"); return o(); }; };
+  t.post = function (ty, d) { call("post " + (ty === "lw:fc:hello" ? (d ? "answer" : "hello") : d.sab ? "offer" : d.mark !== undefined ? "mark" : "bye")); return post.call(this, ty, d); };
+  return h;
+}
+const e1all = (t) => t._r.size + [...t._t.values()].reduce((s, m) => s + m.size, 0);
+
+test("W8-E1-17. (guard) a consumer attached to LIVE shared memory is silent (3 buses): a hello, a ring producer's mark and another shared producer's bye make no answer, no hello, leave no raw listener; it keeps reading the shared frame", { skip: !SAB_OK }, () => {
+  for (const [kind, mk] of E1BUS) {
+    const { a, b, pump } = mk(), h = e1tap(b), c = frameChannel(b, U2L, u2o("consumer", "auto")), p1 = frameChannel(a, U2L, u2o("producer", "auto")); pump(); u3put(p1, 1);
+    const p2 = frameChannel(a, U2L, u2o("producer", "transfer")); u3put(p2, 9); pump();
+    b.post("lw:fc:hello", null); pump(); assert.equal(h.n["post answer"] || 0, 0, kind + ": an answer to a mark"); h.n = {};
+    const p3 = frameChannel(a, U2L, u2o("producer", "auto")); pump(); p3.dispose(); pump();
+    assert.equal(h.n["post hello"] || 0, 0, kind + ": a hello at a bye"); assert.equal(h.n["post answer"] || 0, 0, kind + ": an answer"); assert.equal(b._r.size, 0, kind + ": raw listeners");
+    assert.equal(c.mode, "shared", kind + ": mode"); assert.equal(u2val(c), 1, kind + ": frame");
+  }
+});
+
+test("W8-E1-18. (guard) a live attachment whose off() of the raw listener failed does not move on a raw ring frame", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(), h = e1tap(b), E = new Error("off"); h.fn = (op) => { if (op === "offRaw") throw E; };
+  const c = frameChannel(b, U2L, u2o("consumer", "auto")), p1 = frameChannel(a, U2L, u2o("producer", "auto")); let e = null;
+  try { pump(); } catch (x) { e = x; }
+  h.fn = null; assert.equal(e, E, "control: the off() threw"); pump(); u3put(p1, 1);
+  const p2 = frameChannel(a, U2L, u2o("producer", "transfer")); u3put(p2, 9); pump();
+  assert.equal(c.mode, "shared", "mode"); assert.equal(u2val(c), 1, "frame");
+});
+
+test("W8-E1-19. (guard) an offer with count 0, 1 or -1 is ignored: the consumer stays on the ring with its own count and the memory is not marked TAKEN", { skip: !SAB_OK }, () => {
+  for (const n of [0, 1, -1]) {
+    const { b, pump } = u2bus(), c = frameChannel(b, U2L, u2o("consumer", "auto")), m = new SharedArrayBuffer(80);
+    b.q.push({ t: "lw:fc:sab", d: { sab: m, byteLength: 16, count: n } }); pump();
+    assert.equal(c.mode, "transfer", "count " + n); assert.equal(c.count, 2, "own count " + n); assert.equal(new Int32Array(m, 0, 4)[3], 0, "LIFE of the memory " + n);
+  }
+});
+
+test("W8-E1-20. a transport that keeps its raw listeners in a list gets one listener, not two, after a bye and a mark (listen() checks its own off)", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(), list = [];
+  b.onRaw = (f) => { list.push(f); return () => { const i = list.indexOf(f); if (i >= 0) list.splice(i, 1); }; };
+  b._r = { [Symbol.iterator]: () => list[Symbol.iterator](), get size() { return list.length; } };
+  const c = frameChannel(b, U2L, u2o("consumer", "auto")), p1 = frameChannel(a, U2L, u2o("producer", "auto")); pump(); u3put(p1, 1); p1.dispose();
+  const p2 = frameChannel(a, U2L, u2o("producer", "transfer")); u3put(p2, 2); pump(); b.post("lw:fc:hello", null); pump();
+  const p3 = frameChannel(a, U2L, u2o("producer", "auto")); p3.dispose(); pump();
+  assert.ok(list.length <= 1, "raw listeners " + list.length); u3put(p2, 3); pump(); assert.equal(u2val(c), 3, "reads the newest ring frame");
+});
+
+test("W8-E1-21. dispose() called inside off() of the hello, or inside the bye, of a switch (3 buses): produce() is false and no listener is left on the producer's side", { skip: !SAB_OK }, () => {
+  for (const [kind, mk] of E1BUS) for (const at of ["off lw:fc:hello", "post bye"]) {
+    const { a, b, pump } = mk(), h = e1tap(a), p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); u3put(p, 1);
+    let once = true; h.fn = (op) => { if (once && op === at) { once = false; p.dispose(); } };
+    frameChannel(b, U2L, u2o("consumer", "transfer")); pump();
+    assert.equal(once, false, kind + " " + at + ": control, the hook ran"); assert.equal(p.produce(() => {}), false, kind + " " + at + ": produce()"); assert.equal(e1all(a), 0, kind + " " + at + ": listeners");
+  }
+});
+
+test("W8-E1-22. (guard) a producer whose memory ended (dispose()) gets no hello from a transfer consumer built before it: ENDED memory gets the refusal bit, but no hello", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(); frameChannel(b, U2L, u2o("consumer", "transfer")); const p = frameChannel(a, U2L, u2o("producer", "auto")); p.dispose();
+  const h = e1tap(b); pump(); assert.equal(h.n["post hello"] || 0, 0, "hellos at the ended memory");
+});
+
+test("W8-E1-23. a constructor that fails twice throws the FIRST error (the offer's or the hello's), never the one from its own clean-up (producer; consumer with offRaw or off(sab) failing)", { skip: !SAB_OK }, () => {
+  const E1 = new Error("first"), E2 = new Error("second");
+  { const { a } = u2bus(), h = e1tap(a); h.fn = (op) => { if (op === "post offer") throw E1; if (op.startsWith("off")) throw E2; };
+    assert.throws(() => frameChannel(a, U2L, u2o("producer", "auto")), (e) => e === E1, "producer"); }
+  for (const w of ["offRaw", "off lw:fc:sab"]) {
+    const { b } = u2bus(), h = e1tap(b); h.fn = (op) => { if (op === "post hello") throw E1; if (op === w) throw E2; };
+    assert.throws(() => frameChannel(b, U2L, u2o("consumer", "auto")), (e) => e === E1, "consumer " + w);
+  }
+});
+
+test("W8-E1-24. (guard) published is 0 after dispose() of a producer that had switched to the ring", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(), p = frameChannel(a, U2L, u2o("producer", "auto")); u3put(p, 1); frameChannel(b, U2L, u2o("consumer", "transfer")); pump();
+  assert.equal(p.published, 1, "control: published after the switch"); p.dispose(); assert.equal(p.published, 0, "published after dispose()");
+});
+
+test("W8-E1-25. the bye still goes out when off() of the hello throws at the switch: the kept consumer follows the ring and reads the newest frame", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(), h = e1tap(a), c0 = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); u3put(p, 5);
+  h.fn = (op) => { if (op === "off lw:fc:hello") throw new Error("off"); }; frameChannel(b, U2L, u2o("consumer", "transfer"));
+  try { pump(); } catch { }
+  h.fn = null; pump(); assert.equal(c0.mode, "transfer", "mode"); assert.equal(u2val(c0), 5, "frame");
+});
+
+test("W8-E1-26. readInto() over 2^31 with 4 unread frames: dropped 3 (the | 0 difference, as read())", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(), h = e1H(b), p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); h.H[2] = 2147483646;
+  const c = frameChannel(b, U2L, u2o("consumer", "auto")); pump();
+  for (let i = 1; i <= 4; i++) u3put(p, i);
+  const dst = new Float32Array(4); assert.equal(c.readInto(dst), true); assert.equal(dst[0], 4); assert.equal(c.dropped, 3, "dropped");
+});
+
+test("W8-E1-27. the new producer ends between the consumer's check and its TAKEN: the consumer listens, and follows a ring producer", { skip: !SAB_OK }, () => {
+  const { a, b, pump } = u2bus(), h = e1H(b), p1 = frameChannel(a, U2L, u2o("producer", "auto")), c = frameChannel(b, U2L, u2o("consumer", "auto")); pump();
+  assert.equal(b._r.size, 0, "control: attached"); h.H[3] |= 1;                       // p1's worker is dead, no bye
+  const p2 = frameChannel(a, U2L, u2o("producer", "auto")), or = Atomics.or; let hits = 0;
+  Atomics.or = (i32, i, v) => { if (i === 3 && v === 2) { hits++; or(i32, 3, 1); } return or(i32, i, v); };
+  try { pump(); } finally { Atomics.or = or; }
+  assert.equal(hits, 1, "control: one attach"); assert.equal(b._r.size, 1, "raw listeners of the consumer");
+  const r = frameChannel(a, U2L, u2o("producer", "transfer")); u3put(r, 9); pump(); assert.equal(u2val(c), 9, "reads the ring frame"); void p1; void p2;
 });
 
 // ===========================================================================

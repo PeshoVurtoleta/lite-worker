@@ -97,6 +97,7 @@ Audit rows V02, V04, V21, V22. No new message type and no new public surface.
   *Refused:* a random token in the offer. With two channels of one size the consumer of the first goes over to the second's producer (audit, main's M4).
 - **W6C-F2, the bye.** `dispose()` of a shared producer sets ENDED, clears its fields, removes its listener, then posts `lw:fc:sab` with `sab: null`. A consumer
   whose producer has ended answers with a hello, and the live producers offer again. 1.4.0 ignores the message.
+  (Since W8E-F3 a "transfer" producer is followed too, and the consumer answers its mark.)
 - **W6C-F3, lost buffers.** On a hello the ring producer posts a mark (`sab: null`, an id, the byte length) behind the frames already sent. Messages keep their
   order, so when the answer comes, every one of those frames is back, held by the consumer, or lost. Only the lost ones are allocated anew. `produce()` posts
   nothing for this; it did not change in 72136e0 (it did later, W6C-F3b).
@@ -136,6 +137,35 @@ Limits, each shown by a run:
   replacement while it runs fast (43 buffers for `count` 3 after 20). 1.4.0 and the build before do the same. Ruled a documented limit, 2026-12-16. The same
   `count` + 1 can come from a consumer built inside `fill()` in mode "transfer" on a transport that delivers synchronously, which a Worker does not.
 - **A kept consumer that stays behind.** Producer 2 was disposed before its offer was handled (the next one is taken); or another consumer took producer 2 while
-  producer 1 lived, TAKEN is never cleared; or producer 2 has mode "transfer". The cure is to build the consumer again.
+  producer 1 lived, TAKEN is never cleared. The cure is to build the consumer again. (Until 2026-12-20 also when producer 2 has mode "transfer": the consumer now follows it, W8E-F3.)
 - The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17; W8A-F1 on 82727701 (the same `frameChannel` code as a91fa9d2), 2026-12-19, LEDGER E15; the overlap fix (W6C-F3b) on 6e2f80b2, LEDGER B27. No browser has run these limits; the overlap fix ran in Chromium 151.0.7922.34 and Firefox 153.0 (4 of 24 cells and 204 / 203 of 300 schedules dead on ca947a41, 0 on 6e2f80b2).
-- Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT; `test/Worker.test.js` U3-1 to U3-8 for W6C-F3b (7 fail on ca947a41, U3-6 is a guard); W8-F23-1 to W8-F23-11 for W8A-F1 (10 fail on 9ee37b9a, W8-F23-7 is a guard), torture T7 (F23 chain).
+- Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT; `test/Worker.test.js` U3-1 to U3-8 for W6C-F3b (7 fail on ca947a41, U3-6 is a guard); W8-F23-1 to W8-F23-11 for W8A-F1 (10 fail on 9ee37b9a, W8-F23-7 is a guard), torture T7 (F23 chain); for W8E-F1 to F5 see the next amendment.
+
+## Amendment, 2026-12-20 -- the two ends may differ in `count` and `mode`
+
+Audit rows V05 and V41 (LEDGER B31, Worker.js c176ce31). No new message type and no new public surface. `mode` and `shared` of an "auto" producer, and `count` of a consumer, can now change.
+
+- **LIFE** gains two bits: 8 REFUSED (a "transfer" consumer cannot use this memory) and 16 RESENT (with ENDED: the producer went to the ring and sends its newest frame there again).
+- **W8E-F1, count.** The consumer takes the producer's `count` from the offer; only the byte length must match. *Refused alone:* a consumer that attaches but cannot follow a later ring producer (LEDGER A27).
+- **W8E-F2, refusal.** A "transfer" consumer sets REFUSED, once per memory, then says hello. An "auto" producer that hears a hello and finds the bit goes to the ring for good, in this order: it builds the pool, sets ENDED and RESENT,
+  lets go of the memory, stops listening, posts the bye, and sends its newest frame again if it has one. A "shared" producer offers again, and `produce()` is `false` until a consumer has TAKEN the memory; after that it is `true`.
+  *Refused:* clearing the bit (LEDGER A28). It also speaks for a worker that died before its hello left.
+- **W8E-F3, follow.** A consumer whose producer has ended listens on the raw stream again, and the first ring frame of its size puts it on the ring. What it did not read of the old memory joins `dropped`, less the frame that is sent again (RESENT).
+  It answers a mark with data (held 0), never with a plain hello. *Refused:* to follow without that answer: the frames sent while it was attached are never replaced (LEDGER A31). A consumer whose producer lives answers nothing and does not move.
+- **W8E-F4, listen before you post.** Both ends do, because the answer can come inside the `post()`. A switch inside `fill()` sends the frame being filled on the ring; a `dispose()` there makes that `produce()` `false`.
+- **W8E-F5, counters.** FRAMES is compared by `| 0` differences and shown unsigned; `published` goes on over a switch. At 2^32 it starts again at 0, and for that one frame `read()` gives `null` and `readInto()` `false`.
+- **When a call of the transport throws.** A bye: swallowed, ENDED is set, and an attached consumer follows at the next bye or mark. `off()` of the hello listener, or `send()` of the newest frame: the producer is on the ring and the error comes out; after the `send()` that buffer is out until
+  the next hello. The pool cannot be allocated: the error comes out, the producer is still shared, and the next hello tries again. The first offer, or the consumer's first hello: the constructor removes its listeners and throws that error, also when `off()` throws there too.
+
+Limits:
+- Two channels of one byte length, one "auto" and one "transfer", no longer work side by side (LEDGER E15).
+- A strict "shared" producer and a "transfer" consumer alone never work: `produce()` is `false`.
+- After a switch no frame is kept for a consumer built later: it reads `null` until the next `produce()`.
+- An "auto" consumer beside a "transfer" one gets the producer's last frame again, and its `received` and `lastFrame` start again.
+- E14 (c) stays (TAKEN, "a kept consumer that stays behind" above). It can now be met where the counts differ: before, such a consumer never attached.
+- A transport whose own `on()` or `onRaw()` delivers a hello, or calls the producer's `dispose()`, while the pool is built at the switch: the hello handler throws a TypeError
+  ("null is not an integer typed array") and two listeners (one hello, one raw) stay on the producer's side after its `dispose()`. After a nested hello they belong to a second ring that nothing owns; frames go on over the first. `WorkerHandle` and the worker's `ctx` do not do that.
+- An ended consumer registered before a ring consumer that holds the frame: one buffer more than `count` is built, and it stays. Never more than one.
+- `dropped` can count one frame that was read: the consumer reads, the producer switches, the next frame arrives before the next read.
+
+Gates: `test/Worker.test.js` W8-E1-1 to W8-E1-27 and U2-f10 (22 of the 28 fail on a91fa9d2; W8-E1-16, 17, 18, 19, 22 and 24 are guards); torture T6 and T7 past 2^31 ("U2 past 2^31 shared" and the second row of "U2 A8"), T7 ("W8-E1 switch", with two controls that keep the memory alive).
