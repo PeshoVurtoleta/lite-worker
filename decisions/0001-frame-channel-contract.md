@@ -153,15 +153,15 @@ Audit rows V05 and V41 (LEDGER B31, Worker.js c176ce31). No new message type and
 - **W8E-F3, follow.** A consumer whose producer has ended listens on the raw stream again, and the first ring frame of its size puts it on the ring. What it did not read of the old memory joins `dropped`, less the frame that is sent again (RESENT).
   It answers a mark with data (held 0), never with a plain hello. *Refused:* to follow without that answer: the frames sent while it was attached are never replaced (LEDGER A31). A consumer whose producer lives answers nothing and does not move.
 - **W8E-F4, listen before you post.** Both ends do, because the answer can come inside the `post()`. A switch inside `fill()` sends the frame being filled on the ring; a `dispose()` there makes that `produce()` `false`.
-- **W8E-F5, counters.** FRAMES is compared by `| 0` differences and shown unsigned; `published` goes on over a switch. At 2^32 it starts again at 0, and for that one frame `read()` gives `null` and `readInto()` `false`.
+- **W8E-F5, counters.** FRAMES is compared by `| 0` differences and shown unsigned; `published` goes on over a switch. At 2^32 it starts again at 0, and for that one frame `read()` gives `null` and `readInto()` `false`; `hasNew` is true then, so `while (c.hasNew) c.read()` spins until the next frame.
 - **When a call of the transport throws.** A bye: swallowed, ENDED is set, and an attached consumer follows at the next bye or mark. `off()` of the hello listener, or `send()` of the newest frame: the producer is on the ring and the error comes out; after the `send()` that buffer is out until
   the next hello. The pool cannot be allocated: the error comes out, the producer is still shared, and the next hello tries again. The first offer, or the consumer's first hello: the constructor removes its listeners and throws that error, also when `off()` throws there too.
 
 Limits:
-- Two channels of one byte length, one "auto" and one "transfer", no longer work side by side (LEDGER E15).
+- Two channels of one byte length, one "auto" and one "transfer", in the same direction no longer work side by side (LEDGER E15).
 - A strict "shared" producer and a "transfer" consumer alone never work: `produce()` is `false`.
 - After a switch no frame is kept for a consumer built later: it reads `null` until the next `produce()`.
-- An "auto" consumer beside a "transfer" one gets the producer's last frame again, and its `received` and `lastFrame` start again.
+- An "auto" consumer beside a "transfer" one gets the producer's last frame again, and its `received` and `lastFrame` then count its ring frames.
 - E14 (c) stays (TAKEN, "a kept consumer that stays behind" above). It can now be met where the counts differ: before, such a consumer never attached.
 - A transport whose own `on()` or `onRaw()` delivers a hello, or calls the producer's `dispose()`, while the pool is built at the switch: the hello handler throws a TypeError
   ("null is not an integer typed array") and two listeners (one hello, one raw) stay on the producer's side after its `dispose()`. After a nested hello they belong to a second ring that nothing owns; frames go on over the first. `WorkerHandle` and the worker's `ctx` do not do that.

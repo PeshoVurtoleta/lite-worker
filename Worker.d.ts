@@ -177,6 +177,7 @@ export interface WorkerHandle {
    * See {@link frameChannel}. One frame channel owns the raw stream -- do not also
    * use {@link WorkerHandle.send}/{@link WorkerHandle.onRaw} directly while it is
    * live. For a producer channel here, call {@link WorkerHandle.spawn} first.
+   * Throws after {@link WorkerHandle.destroy}.
    */
   frameChannel(
     layout: Exclude<FrameLayout, number>,
@@ -230,8 +231,8 @@ export interface WorkerHandle {
   terminate(): this;
   /**
    * Idempotent full teardown: terminate, drop all handlers, and mark the handle
-   * dead. Safe to call multiple times. After this, spawn() and mailbox() throw and
-   * call() rejects.
+   * dead. Safe to call multiple times. After this, spawn(), mailbox() and frameChannel()
+   * throw and call() rejects.
    */
   destroy(): void;
 }
@@ -264,9 +265,13 @@ export interface FrameChannelOptions {
    *  - `"shared"` (alias `"sab"`) -- require the shared path; throws when it
    *    isn't available rather than silently degrading.
    *  - `"transfer"` -- always use the transferable ring.
+   *
+   * The ends may differ in `mode`. A `"transfer"` consumer refuses shared memory, and
+   * an `"auto"` producer then goes to the ring. `"shared"` throws when THIS side cannot
+   * share; it does not check the other end.
    */
   mode?: "auto" | "shared" | "sab" | "transfer";
-  /** Pool size -- the number of buffers that ping-pong (or shared slots). Default 2, minimum 2. Both ends must pass the same one. */
+  /** Pool size -- the number of buffers that ping-pong (or shared slots). Default 2, minimum 2. The producer's count is the one that counts: a consumer takes it over in shared mode. */
   count?: number;
   /** Instance capacity, required when `layout` is a bare stride number. */
   capacity?: number;
@@ -291,7 +296,11 @@ type NeedsCapacity<L, O> =
 
 interface FrameChannelBase {
   readonly role: "producer" | "consumer";
-  /** Which transport this endpoint settled on. */
+  /**
+   * Which transport this endpoint settled on. Can change from "shared" to "transfer" once on
+   * a producer with `mode: "auto"`, when a consumer refuses shared memory. A consumer's follows
+   * the producer it reads, and can change each time; read it after the first frame.
+   */
   readonly mode: "shared" | "transfer";
   /** True when running on the SharedArrayBuffer fast path. */
   readonly shared: boolean;
@@ -303,12 +312,12 @@ interface FrameChannelBase {
   readonly capacity: number;
   /** Byte length of each pooled buffer. */
   readonly byteLength: number;
-  /** Number of pooled buffers. */
+  /** Number of pooled buffers. A consumer's is its own option until it attaches to shared memory, then that producer's. */
   readonly count: number;
   /**
    * Detach from the transport and release references. Idempotent. After a producer's
    * dispose(), a shared consumer you keep goes over to the next producer of the same
-   * layout, `count` and `mode` on the same transport, built before or after this call.
+   * byte length on the same transport, built before or after this call.
    */
   dispose(): void;
 }
@@ -321,9 +330,12 @@ export interface ProducerFrameChannel extends FrameChannelBase {
    * transferable mode this transfers the buffer and returns `false` when no
    * buffer is free -- the frame is dropped (latest-wins) and your loop advances.
    * Buffers lost with a disposed or terminated consumer are replaced when the next one
-   * is built; a transport without `post` / `on` cannot do that.
-   * In shared mode the writer always has a slot, so it returns `true` and an
-   * unread frame is simply superseded in place. Either way nothing queues.
+   * is built, or at its dispose() if another one is still there; a transport without
+   * `post` / `on` cannot do that.
+   * In shared mode the writer always has a slot, so it returns `true` and an unread frame is
+   * simply superseded in place. Either way nothing queues. In shared mode it returns `false`
+   * only after dispose(), or with `mode: "shared"` once a `mode: "transfer"` consumer has refused the
+   * memory, until some consumer has taken it.
    */
   produce(fill: (view: Float32Array | Uint8Array, buffer: ArrayBuffer | SharedArrayBuffer) => void): boolean;
   /**
@@ -332,7 +344,10 @@ export interface ProducerFrameChannel extends FrameChannelBase {
    * after that one's dispose(): go by what `produce()` returns.
    */
   readonly free: number;
-  /** Shared mode only: total frames published. */
+  /**
+   * Only on a producer built in shared mode: total frames published. Goes on over a switch
+   * to the ring. Unsigned: starts again at 0 after 2^32 frames.
+   */
   readonly published?: number;
 }
 
@@ -376,9 +391,9 @@ export interface ConsumerFrameChannel extends FrameChannelBase {
   readonly dropped: number;
   /** Shared mode only: `readInto()` tries a publish landed in, plus `read()` calls that met one in progress. */
   readonly torn: number;
-  /** transfer: frames arrived on the ring; shared: frames seen at last read (read-driven, not publish-driven; starts again at a new producer). 0 before any activity. */
+  /** transfer: frames this consumer has got on the ring (time spent in shared mode does not reset it); shared: frames seen at last read (read-driven, not publish-driven; starts again at a new producer). Unsigned in shared mode: after 2^32 frames it starts again at 1. 0 before any activity. */
   readonly received: number;
-  /** shared: FRAMES seq value at the last read; transfer: mirrors `received`. -1 before the first, and again at a new producer (shared). */
+  /** shared: FRAMES seq value at the last read; transfer: mirrors `received`. -1 before the first, and again at a new producer (shared). Unsigned in shared mode: after 2^32 frames it starts again at 1. */
   readonly lastFrame: number;
 }
 
@@ -399,13 +414,10 @@ export type FrameChannel = ProducerFrameChannel | ConsumerFrameChannel;
  * ring producer built for a consumer you keep also takes in the old one's buffers:
  * `count` + 1 at rest, up to `count` more per replacement while it runs fast.
  *
- * On the ring, dispose() the old consumer BEFORE you build the next. With both alive the new
- * one throws an uncaught error in its message handler from its second frame on and stays on
- * its first frame, detached, while `produce()` still returns `true`. After the old one's
- * dispose() `produce()` soon returns `false` and the channel stays stopped; with `count` 2
- * also when no frame arrived while both lived, and then with no error. To recover, dispose()
- * both, then build another (needs `post` and `on`). A consumer whose `mode` reads "shared" is
- * not affected. A known defect, to be fixed in the next release.
+ * Two ring consumers may overlap: both read every frame, and either can be disposed first. A
+ * disposed one that had a frame posts one message, so that the producer can replace the buffer
+ * (needs `post` and `on`). Never transfer a frame's buffer yourself: it is lost until the next
+ * consumer is built, or one of two (one that had a frame) is disposed.
  *
  * Two channels on one transport need different byte lengths: messages carry no channel
  * name, so two of one size take each other's frames. See "Replacing an end" in README.md
@@ -698,6 +710,9 @@ export interface ContextMailbox extends MailboxCodes {
  * through messages with a credit window of `capacity` records where it is not.
  * Uses reserved `lw:mb:*` typed messages; the raw stream stays free, so it can run
  * beside a `frameChannel` on the same worker.
+ *
+ * A consumer that can use shared memory allocates 384 bytes when it is built, and throws a
+ * RangeError if it cannot.
  */
 export declare const mailbox: MailboxCodes & {
   (transport: MailboxTransport, layout: MailboxLayout, options: MailboxProducerOptions): MailboxProducer;

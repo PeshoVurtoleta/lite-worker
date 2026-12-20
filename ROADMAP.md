@@ -162,7 +162,8 @@ From `RESEARCH.md` section 3:
 
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 (`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
-`test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`; 656 tests),
+`test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
+`test/boundary.test.js`, `test/readme.test.js`; 731 tests),
 `npm run torture` (`node --expose-gc test/torture.mjs`, 24 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:

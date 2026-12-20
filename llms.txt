@@ -50,8 +50,8 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
   - `terminate(): this` -- stop the worker, reject pending calls, retire the mailbox lanes
     built on the handle; handle stays re-spawnable. A frameChannel consumer kept on the
     handle then reads the next worker's producer.
-  - `destroy()` -- idempotent full teardown. Afterwards spawn() and mailbox() throw and
-    call() rejects.
+  - `destroy()` -- idempotent full teardown. Afterwards spawn(), mailbox() and frameChannel() throw
+    and call() rejects.
   - `spawned`, `destroyed` -- booleans.
 
 ## Worker-side context (`ctx`)
@@ -101,17 +101,28 @@ of queueing, so a slow consumer cannot make memory grow.
   channel of `{ stride, capacity }` holds a `Float32Array(capacity*stride)`, so a
   projected instance field crosses the boundary unmodified (same `i*stride` indexing).
 - `options`: `{ role: "producer" | "consumer" (required), mode?, count?=2 (min 2,
-  pool size), capacity?, onFrame? }`.
+  pool size), capacity?, onFrame? }`. The producer's `count` is the one that counts: a
+  consumer takes it over in shared mode. The ends may differ in `mode`. A consumer with
+  mode "transfer" refuses shared memory; a producer with mode "auto" then goes to the ring
+  for good and sends its newest frame again, so its `mode` and `shared` can change. A mode
+  "shared" producer does not give way: after the refusal produce() returns false until some
+  consumer has taken the memory. A shared consumer beside a "transfer" one goes to the ring
+  too: it gets the newest frame again, onFrame starts to fire, produce() can return false,
+  `received` and `lastFrame` then count its ring frames, and the producer keeps no frame for a consumer
+  built later (null until the next produce()).
 - `options.mode`: "auto" (default) | "shared" (alias "sab") | "transfer".
   * "auto"     -> use the SharedArrayBuffer path when SAB exists AND the page is
                   cross-origin isolated AND the transport has post()/on(); else ring.
   * "shared"   -> require it; THROWS instead of degrading.
   * "transfer" -> always the transferable ring.
   Read `channel.mode` ("shared" | "transfer") / `channel.shared` to see what it got.
+  "shared" throws when THIS side cannot share; it does not check the other end. On a
+  consumer, read `mode` after the first frame.
 - Producer: `produce(fill) -> boolean` (fill(view, buffer); in transfer mode returns
   false when the pool is momentarily empty = frame dropped, sim just advances; in
-  shared mode the writer always has a slot so it returns true and an unread frame is
-  superseded in place), `free`, `published` (shared), `dispose()`.
+  shared mode the writer always has a slot so it returns true (false only after
+  dispose(), or from a mode "shared" producer that was refused) and an unread frame is superseded in place), `free`, `published` (shared; goes on over a switch to the ring; unsigned, starts again at 0
+  after 2^32 frames), `dispose()`.
 - Consumer: `read() -> Float32Array | Uint8Array | null` (non-destructive, views cached
   so it is allocation-free per rAF; see the live-view boundary below), `readInto(dst) ->
   boolean` (copies the newest frame and re-checks the seqlock, up to 4 tries; `false` =
@@ -129,7 +140,9 @@ of queueing, so a slow consumer cannot make memory grow.
   frames published -- it is not a delivery or drift counter (use the producer's
   `published`, or `dropped`, for that). `lastFrame` is the `FRAMES` seqlock value at the
   last read (`-1` before the first). In SHARED mode both start again at a new
-  producer; on the ring they go on. Both fail closed: `0`/`-1` before any activity,
+  producer. On the ring they count the ring frames this consumer has got, also after a switch
+  from shared mode (from 1, or on from where they were). In shared mode
+  both are unsigned: after 2^32 frames they start again at 1. Both fail closed: `0`/`-1` before any activity,
   never `null`.
 - Layout `{ bytes }` alignment: a byte channel uses `Uint8Array` views, which need no
   alignment, so ANY positive byte length is legal -- including odd, non-multiple-of-4
@@ -150,19 +163,21 @@ of queueing, so a slow consumer cannot make memory grow.
   `readInto()` does not.
 - Replacing an end, on the same transport:
   * consumer: dispose() it, build the next. On the ring the buffer it held is lost, and so
-    are the frames on their way unless the next one is built before they arrive; building it
-    makes the producer replace exactly the lost buffers. Until then produce() returns false once none is free. On a bare
+    are the frames on their way unless the next one is built before they arrive;
+    the producer replaces exactly the lost buffers when the next consumer is built, or at the
+    dispose() if another one is still there. Until then produce() returns false once none is free. On a bare
     `{ send, onRaw }` build the consumer before the producer's first frame; each replaced
     consumer costs at least one buffer there, until no frame arrives.
-  * NEVER two consumers of one channel at once on the ring (known defect, fix planned for the
-    next release): dispose() the old one BEFORE building the next. While both live, both send
-    each buffer back: from its second frame on the new one throws an uncaught error in its
-    message handler (in a worker that also rejects pending call()s) and stays on its first
-    frame, detached; produce() still returns true and the old one reads on. After the old
-    one's dispose() produce() soon returns false and the channel stays stopped. With count 2
-    also when no frame arrived while both lived, and then with no error. Cure: dispose() both,
-    then build another (needs `post` and `on`; on a bare transport a new producer too). A
-    consumer whose `mode` reads "shared" is not affected.
+  * Two consumers at once are allowed: build the next one before you dispose() the old
+    one. While both live, both read every frame, either can go first. A ring consumer that
+    had a frame posts one small message at dispose(), and the producer replaces that
+    buffer if no other consumer holds it (needs `post` and `on`; on a bare transport a
+    disposed consumer still costs the buffer it held). If an onFrame throws, the consumers
+    built after it miss the frame. 1.5.0 and before: the channel could stop.
+  * Do NOT transfer a frame's buffer yourself: it belongs to the channel; copy with
+    readInto(). A buffer you send away is lost until the next consumer is built, or one of
+    two (one that had a frame) is disposed: after `count` of them produce() returns false,
+    with no error.
   * producer: dispose() the old one, before or after building the next, or terminate() +
     spawn(). A kept consumer then reads the new one. Shared mode: read() gives the old last
     frame until the new producer is attached, then null until its first frame; `received`
@@ -171,12 +186,16 @@ of queueing, so a slow consumer cannot make memory grow.
     terminate() reaches only consumers built on the handle itself, not on a wrapper of it.
   * memory is `count` buffers, but a ring producer built for a kept consumer also takes in
     the old one's: `count` + 1 at rest, up to `count` more per replacement while it runs fast.
-  * a kept shared consumer stays on its last frame if the new producer has mode "transfer",
-    was disposed before its offer arrived (the one after that is taken), or was taken by
-    another consumer while the old one was live: dispose() the consumer, build it again.
+  * a kept shared consumer stays on its last frame if the new producer was disposed before
+    its offer arrived (the one after that is taken), or was taken by another consumer while
+    the old one was live: dispose() the consumer, build it again. It follows a ring producer
+    at its first frame.
 - Two channels on one transport need DIFFERENT byte lengths: messages carry no channel name.
   Two rings of one size take each other's buffers, in the same or in opposite directions
-  (frames astray, send() throws, or messages without end). Shared mode, one
+  (frames astray, send() throws, or messages without end). One "auto" and one "transfer"
+  channel of one size, in the same direction, no longer work side by side: the second refuses the first one's memory,
+  the first one's producer goes to the ring, and its consumer reads the other channel's
+  frames while produce() returns true, with no error. Shared mode, one
   size: a new consumer can attach to the other channel's producer, a kept one whose producer
   ended takes the next producer of its size, two rebuilt in the other order are swapped.
 - Both expose `role`, `kind` ("f32"|"bytes"), `stride`, `capacity`, `byteLength`, `count`.
@@ -198,14 +217,16 @@ the published one, Atomics.add(SEQ,1) -> odd, Atomics.store(PUB, slot),
 Atomics.add(FRAMES,1), Atomics.add(SEQ,1) -> even. A reader that sees an odd or
 changed SEQ knows it raced. LIFE is written only when an end attaches, moves or ends:
 bits 1 ENDED, 2 TAKEN (a consumer attached), 4 MOVED (its consumers go to the next
-producer).
+producer), 8 REFUSED (by a mode "transfer" consumer, never cleared), 16 RESENT (with ENDED:
+the producer sends its newest frame again, on the ring).
 
 - Zero postMessage traffic on the data path in steady state.
 - Handshake rides reserved typed messages `lw:fc:sab` (producer -> consumer, carries
   the SAB + layout) and `lw:fc:hello` (consumer -> producer, "re-send, I was late").
   With no SAB, `lw:fc:sab` says that a shared producer ended, or asks a ring consumer what
   it holds, and `lw:fc:hello` with data is the answer. So a mode "transfer" consumer also
-  posts one hello when it is built.
+  posts a hello without data when it is built, and another one, after setting REFUSED, when
+  it refuses shared memory. A ring consumer that had a frame posts one when it is disposed.
   `lw:fc:*` is a reserved namespace -- don't send those types yourself. The consumer
   fails closed: a `lw:fc:sab` whose `sab` is not a real SharedArrayBuffer is rejected
   and the consumer stays on the transferable ring.
@@ -301,6 +322,8 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   events in 4,000,000 calls, Node). On the fallback each push is one typed array and one
   message. watch() allocates per wait (a waitAsync result and its promise); on the fallback it
   sends about one ack message per record. For the least garbage call drain() from your loop.
+  A consumer that can use shared memory allocates 384 bytes when it is built; if it cannot,
+  mailbox() throws a RangeError and nothing is registered.
 
 ## adoptCanvas (v1.2.0) -- OffscreenCanvas with resize + visibility handled
 

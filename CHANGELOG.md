@@ -13,9 +13,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until the canvas arrives. The control that the callback gets is unchanged. Code that
   stores the returned one as a `CanvasControl` has to name the new type, which accepts both. Code that reads `canvas` from the returned
   one, also inside the callback, has to use the callback's control or check for `null`.
+- `dispose()` of a ring `frameChannel` consumer that had a frame posts one `lw:fc:hello`.
+- A `frameChannel` consumer whose user transfers a frame's buffer away no longer throws at
+  the next frame. The buffer is lost: after `count` of them `produce()` returns `false`
+  until the next consumer is built, or one of two (one that had a frame) is disposed.
+- `mailbox()` throws a `RangeError` for a consumer that can use shared memory when its
+  384 bytes cannot be allocated. Nothing is registered or posted.
+- Two ring channels of one byte length in opposite directions on one transport, which the
+  README rules out: in some cases that ended in uncaught errors, and buffers now go back and
+  forth without end.
+- A `frameChannel` producer with `mode: "shared"` whose only consumers have `mode:
+  "transfer"` returns `false` from `produce()`; it returned `true`.
+- `count` of a consumer is its own until it attaches to shared memory, then that producer's; `mode`
+  and `shared` of an `"auto"` producer can change once. A consumer's `mode` follows the
+  producer it reads, and can change each time.
+- Two `frameChannel`s of one byte length in the same direction on one transport, one `"auto"` and one
+  `"transfer"`, worked side by side in shared memory and on the ring, and no longer do: the
+  `"auto"` channel's consumer then reads the other channel's frames, while `produce()`
+  returns `true` and there is no error. The README already asks for a byte length of its own
+  for every channel.
 
 ### Fixed
 
+- `frameChannel` ring: two consumers of one channel alive at once no longer stop it. The
+  second one threw an uncaught error from its second frame on, and after the old one's
+  `dispose()` `produce()` soon returned `false` for good. Now both read every frame. (A
+  known defect of 1.5.0 and 1.4.0.)
+- `frameChannel()` on a destroyed handle throws, as `spawn()` and `mailbox()` do. It
+  returned a channel that could never carry a frame.
+- `terminate()` and `destroy()` no longer stop half way when memory runs out: a mailbox
+  consumer allocates its 384-byte copy of the positions when it is built, not when it is
+  ended.
+- `frameChannel`: ends that differ in `count` or `mode` work, except a `mode: "shared"`
+  producer whose only consumers have `mode: "transfer"` (see Changed). A producer could
+  settle on shared memory alone: `produce()` returned `true` and no frame ever arrived, with
+  no error (1.4.0 and 1.5.0). The consumer now takes the producer's `count`; a `mode:
+  "transfer"` consumer refuses shared memory, and an `"auto"` producer then goes to the ring
+  and sends its newest frame again.
+- `frameChannel`: a shared consumer whose producer has ended follows a ring producer, also
+  one that was built and used before the old one's `dispose()`.
+- `frameChannel`: `published`, `received`, `lastFrame`, `dropped` and `hasNew` are right past
+  2^31 frames in shared mode. `published` and `lastFrame` went negative, `received` read 0,
+  `hasNew` stayed `false`, and `dropped` missed the frames at the wrap.
+- `frameChannel`: `dispose()` inside a shared `fill()` makes that `produce()` return
+  `false`; it threw a `TypeError`.
 - **Typings.** `frameChannel(8, { role })` with no `capacity` no longer compiles; it always
   threw. Options whose type declares `capacity` as optional still compile. With a
   stride number, three kinds of generic helper need a change: one generic over the options
@@ -33,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   return `SLAB_EXHAUSTED`; a producer's `dispose()` with a throwing `off()` lets go of its
   buffers; 11 boundary cases of overlapping ring consumers, destroyed handles and mailbox
   positions; the README's quick start, run as printed.
+- 51 more tests hold the `frameChannel`, `mailbox()` and `terminate()` changes above. `npm test` runs 731 tests.
 - `npm run check` compiles the README's quick start, and most of its other snippets, as TypeScript.
 
 ### Documentation
@@ -43,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README and `llms.txt`: leave esbuild's `keepNames` off, `adoptCanvas()` cuts the pixel
   ratio at `maxDpr` (2 by default), and the demo is in the repository, not in the package.
   The README no longer calls the canvas loop timer-driven.
+- README and `llms.txt`: the `frameChannel` sections describe overlapping consumers, ends
+  that differ in `count` or `mode`, and the 384-byte mailbox consumer; they no longer call
+  the two-consumer stop a known defect. The `npm test` line lists the README quick start.
 
 ## [1.5.0] - 2026-12-18
 
