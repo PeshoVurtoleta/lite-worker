@@ -1,10 +1,14 @@
 # @zakkster/lite-worker
 
-> Zero-GC per-frame Web Worker channel. Define a worker inline from a function,
+> Per-frame Web Worker channel. Define a worker inline from a function,
 > message it with transferable ArrayBuffers, and keep the main thread clean at
 > 60fps. Zero dependencies, single file, full TypeScript types. It is NOT a
 > Comlink-style RPC proxy: the point is a clean main thread for rendering while a
-> simulation ticks off-thread, with nothing allocating in steady state. One
+> simulation ticks off-thread. Shared mode allocates nothing in steady state and the
+> send path reuses its transfer list and envelope (a worker post() with no transfer
+> list makes an empty array); raw and typed messages, and so the ring, leave
+> short-lived garbage per message (receipt ~104 B on the main thread, 168 B in the
+> worker, Node 26.8.2, measured 2026-12-21, plus a view header per ring hop). One
 > worker = one extra core; cross-core parallelism is deferred to lite-worker-pool
 > (v2.0.0). v1.1.0 adds frameChannel: a bounded, latest-wins frame channel over a
 > fixed transfer pool, with lite-gl LAYOUT-compatible strides. v1.2.0 adds
@@ -18,11 +22,13 @@
 ## Mental model
 
 There is ONE Worker with TWO transports, discriminated on receipt by a single
-`instanceof ArrayBuffer || ArrayBuffer.isView()` check (no allocation to route):
+`instanceof ArrayBuffer || ArrayBuffer.isView()` check (the check itself allocates nothing):
 
-- raw (zero-GC hot path): the ArrayBuffer *is* the message, no envelope. Moved
+- raw (hot path): the ArrayBuffer *is* the message, no envelope. Moved
   via transfer, never structured-cloned. Use for 60fps traffic (sim frames,
-  audio sample blocks, pixel buffers).
+  audio sample blocks, pixel buffers). Receipt is not free: the library's dispatch of one
+  message allocates ~104 B on the main thread, ~168 B in the worker (Node 26.8.2, measured
+  2026-12-21); a reply envelope ~48 B on the main thread (its id matched no pending call()).
 - typed (control plane): `{t,i,d}` envelope. Use for init/config/request-response.
   `call()` allocates a Promise + a pending-map entry, so it is NOT for per-frame use.
 
@@ -113,7 +119,7 @@ of queueing, so a slow consumer cannot make memory grow.
   pool size), capacity?, onFrame? }`. The producer's `count` is the one that counts: a
   consumer takes it over in shared mode. The ends may differ in `mode`. A consumer with
   mode "transfer" refuses shared memory; a producer with mode "auto" then goes to the ring
-  for good and sends its newest frame again, so its `mode` and `shared` can change. A mode
+  for good and sends its newest frame again (not at exactly 2^32 published frames: nothing is sent then), so its `mode` and `shared` can change. A mode
   "shared" producer does not give way: after the refusal produce() returns false until some
   consumer has taken the memory. A shared consumer beside a "transfer" one goes to the ring
   too: it gets the newest frame again, onFrame starts to fire, produce() can return false,
@@ -167,7 +173,9 @@ of queueing, so a slow consumer cannot make memory grow.
   In both modes do NOT hold the view across a yield; use readInto(dst) for data you keep
   or compare.
 - `dropped`: shared mode counts, at each read, the frames published since this consumer
-  attached that it never saw; the ring counts frames replaced before they were read.
+  attached that it never saw; the ring counts frames replaced before they were read. On the
+  move from the ring to shared memory, a ring frame never read is not counted. A consumer
+  that has not read for 2^31 or more frames adds nothing to it.
   A `read()` that meets a publish can leave `hasNew` true for the frame it just gave;
   `readInto()` does not.
 - Replacing an end, on the same transport:
@@ -182,7 +190,8 @@ of queueing, so a slow consumer cannot make memory grow.
     had a frame posts one small message at dispose(), and the producer replaces that
     buffer if no other consumer holds it (needs `post` and `on`; on a bare transport a
     disposed consumer still costs the buffer it held). If an onFrame throws, the consumers
-    built after it miss the frame. 1.5.0 and before: the channel could stop.
+    built after it miss the frame and lose the frame they hold until the next one: read() gives
+    an empty view, readInto() throws a TypeError. 1.5.0 and before: the channel could stop.
   * Do NOT transfer a frame's buffer yourself: it belongs to the channel; copy with
     readInto(). A buffer you send away is lost until the next consumer is built, or one of
     two (one that had a frame) is disposed: after `count` of them produce() returns false,
@@ -353,15 +362,25 @@ gets, with the OffscreenCanvas and a control `ctl`:
   (exposed on the worker global alongside OffscreenCanvas; vsync-paced), falling back
   to a timer when it's absent or when a rate is given. AUTO-PAUSES when the owning tab
   is hidden. `fn` gets a delta time (ms), never negative. Without a rate it takes the one
-  given to onCanvas(). Returns a stop fn, which ends this loop only, not a later one.
+  given to onCanvas(). A new frame() cancels the old loop's pending frame or timer first.
+  Returns a stop fn, which ends this loop only, not a later one. On a disposed control
+  frame() starts nothing and returns a stop fn that does nothing.
 - `ctl.pause()`, `ctl.resume()`, `ctl.dispose()`.
+- A control made while the tab is hidden, after a canvas came, starts with `ctl.visible`
+  false (its loop waits for the tab; before the first canvas it reads true); so does the callback of a canvas adopted in a hidden tab, the first one too.
+- A resize or visibility message calls the listeners there at its start and those they add
+  (one level); what an added one adds, and a function that takes itself off and registers
+  again, wait for the next message; one that another listener re-registers runs again in
+  that walk (listeners [P, Q], Q takes P off and registers it again: P1 Q1 P1 Q2 P2). A throw ends the walk.
 
 Rules:
 - A pause (from either side) holds through hide / show until a resume() from either side or
   a new canvas. resume() in a hidden tab waits until the tab is shown.
 - A second adoptCanvas() on a live worker ends the first adoption and runs `cb` again with
-  the new canvas. Listeners added inside `cb` are dropped first; those added outside, or
-  after an await in it, stay. A running loop goes on until frame() is called again. Put
+  the new canvas. Listeners added inside `cb` are dropped first; so are those `cb` added on
+  ANOTHER control, when `cb` runs again (dispose() of the adding control does not remove them:
+  use the off fn they returned; added inside a resize or visibility listener, or after an
+  await in `cb`, they stay); those added outside `cb`, or after an await in it, stay. A running loop goes on until frame() is called again. Put
   ctx.on() outside `cb`.
 - onCanvas() called after the canvas came (after an await), on a canvas no control has used:
   `cb` runs right after it returns, with the newest size, visibility and pause, then its
@@ -375,12 +394,16 @@ Rules:
 - Each resize (and adoption.resize()) clears the bitmap and resets a 2D context, also at an
   equal size; the first comes right after the adoption. Draw static content in onResize.
   A late onCanvas() on a canvas that no control has used gets the same two steps: its first
-  resize clears what the callback drew. Two controls made before the canvas each clear it at
-  every resize: draw from the one made last. With two controls on one canvas use setTransform(): a
+  resize clears what the callback drew. Two controls made before the first canvas each clear it at
+  every resize: draw from the one made last; of two that wait for a later canvas only the
+  first clears it. With two controls on one canvas use setTransform(): a
   relative scale() adds up.
 - If the old adoption's teardown throws, the new canvas is wired anyway (unless that teardown
   itself called terminate(), destroy() or adoptCanvas()) and the error then comes out of
   adoptCanvas() (the wiring's error wins if both throw).
+- An error thrown in `cb` arrives in h.on("error", ({ message }) => ...); also the rejection of a
+  native promise it returns (once, also for a late control; thrown again in the worker as an
+  unhandled rejection; the then() of another thenable is not called).
 - terminate() / destroy() end the adoption. An element can be transferred once: the next
   worker needs a new <canvas>. adoption.dispose() stops the automatic forwarding only;
   its resize(), pause() and resume() still work.

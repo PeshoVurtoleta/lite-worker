@@ -3801,7 +3801,7 @@ test("W8-E2-13. listeners walk live: self-removal, A removes B, same function tw
   await fire(R, a); assert.equal(L.join(""), "A", "ctl.dispose() inside a listener ends the walk");
 }));
 
-test("W8-E2-14. a stop function ends only its own loop; frame() after dispose() still runs (guard)", () => e2run(async (E) => {
+test("W8-E2-14. a stop function ends only its own loop; frame() after dispose() runs nothing (Q-V5 a)", () => e2run(async (E) => {
   const R = E.rig(), X = R.X, ctl = X.ctx.onCanvas(() => {});
   await e2adopt(R, e2fake());
   const stop1 = ctl.frame(() => X.log.push("f1")), stop2 = ctl.frame(() => X.log.push("f2"));
@@ -3809,7 +3809,7 @@ test("W8-E2-14. a stop function ends only its own loop; frame() after dispose() 
   X.log.length = 0; stop1(); E.tick(); assert.equal(X.log.join(), "f2", "the OLD stop function must leave the new loop running");
   X.log.length = 0; stop2(); E.tick(); E.tick(); assert.equal(X.log.length, 0, "its own stop function ends the loop");
   X.log.length = 0; ctl.dispose(); ctl.frame(() => X.log.push("g")); E.tick();
-  assert.equal(X.log.join(), "g", "frame() after dispose() runs, as before (no ruling)");
+  assert.equal(X.log.join(), "", "frame() after dispose() runs nothing (Q-V5 a, R11)");
 }));
 
 test("W8-E2-15. width writes: early 1 before the callback and 1 per size message (also when equal); a fresh late control the same as an early one (2 in all, 1 before the callback); a second control on a canvas in use waits (0 callbacks, 0 writes) and gets the next canvas; vis/hold 0", () => e2run(async (E) => {
@@ -3900,10 +3900,170 @@ test("W8-E2-18. the rest of the rules: visibility listeners of the callback, a h
   assert.equal(n, 0, "after ctl.dispose() no pause, size or visibility message reaches the control");
   R = E.rig(); const c2 = R.X.ctx.onCanvas(() => {}, { interval: 40 }); await e2adopt(R, e2fake());
   const r0 = E.rafN; E.delays.length = 0; c2.frame(() => {}); c2.frame(() => {}, { interval: 70 }); E.tmTick(); c2.frame(() => {}); E.tmTick();
-  assert.deepEqual([E.delays, E.rafN - r0], [[40, 70, 40], 0], "interval: 40 from onCanvas(), 70 for its own frame(), then 40 again; no rAF");
+  assert.deepEqual([E.delays, E.rafN - r0], [[40, 70, 70, 40, 40], 0], "interval: 40 from onCanvas(), 70 for its own frame(), then 40 again; no rAF");
   R = E.rig(); const old = await e2adopt(R, e2fake()); R.h.terminate(); R.h.spawn(); const w = e2wire(R.h);
   old.resize(); old.pause(); old.resume();
   assert.deepEqual(w, [], "after terminate() + spawn(), before a new adoption: the old controller posts nothing");
+}));
+
+// ===========================================================================
+// W8-E6-2* (wave 8, lane E6, unit E-2): the canvas control rows R2 R4 R5 R6 R7 R10 R11 of the audit
+// (.handoff/audit-w8/verify/VERDICTS.md section 3, cases V102 N125 V104 V105 V106 V116 V107 V110 V111 and E21's scene).
+// Rulings: Q-V3 X2c (R2: the walk runs the entries at its start and what THEY add, one level; not a function that
+// registers itself again), Q-V4 (a) (R7: a listener put on control B by control A's callback is dropped when that
+// callback runs again, at A's next canvas), Q-V5 (a) (R11: frame() on a disposed control starts nothing and returns a stop function), Q-E5-2 (the
+// remount edge [P, Q] is ruled and documented). R4 X3, R5 X4, R6 X5, R10 X10. Expected values come from the audit's cases
+// and these rulings, not from a run. Every test is red on the frozen build 3f837e6f (each says where).
+// ===========================================================================
+test("W8-E6-2a. R2 walk (X2c): a chain of additions ends after 2 calls (resize, visibility); a single additive registration 1 call; E21's scene 'A B X'", () => e2run(async (E) => {
+  for (const on of ["onResize", "onVisibility"]) {   // V102: frozen 31 calls (the cap of 30 + 1)
+    const R = E.rig(), ctl = R.X.ctx.onCanvas(() => {}), a = await e2adopt(R, e2fake());
+    let calls = 0, chain = 0;
+    const link = () => () => { calls++; if (chain < 30) { chain++; ctl[on](link()); } };
+    ctl[on](link());
+    if (on === "onResize") a.resize(); else E.setHidden(true);
+    await e2flush(); E.hidden = false;
+    assert.equal(calls, 2, on + ": one message, one listener at its start: it and the one it added run, the one THAT added waits (frozen: 31)");
+    assert.equal(chain, 2, on + ": two registrations in the message");
+  }
+  { // N125: one listener adds a listener once; a second one starts a self-feeding chain. Frozen addChain 500 (cap).
+    const R = E.rig(), ctl = R.X.ctx.onCanvas(() => {}), a = await e2adopt(R, e2fake());
+    let dispatches = 0, addChain = 0, ranB = false;
+    ctl.onResize(() => { dispatches++; if (dispatches === 1) ctl.onResize(() => { if (dispatches === 1) ranB = true; }); });
+    ctl.onResize(() => { if (addChain === 0) { const sn = () => { addChain++; if (addChain < 500) ctl.onResize(sn); }; ctl.onResize(sn); } });
+    a.resize(); await e2flush();
+    assert.equal(dispatches, 1, "N125: one resize message");
+    assert.equal(ranB, true, "N125: a listener added in the walk runs in it (W8-E2-13's 'AN' rule)");
+    assert.equal(addChain, 1, "N125: the self-feeding chain runs once in the message (frozen 500)");
+  }
+  { // E21: A takes itself off and registers again, B adds X once: message 1 is 'A B X'. Frozen 'A B A' (A runs twice).
+    const R = E.rig(), ctl = R.X.ctx.onCanvas(() => {}), a = await e2adopt(R, e2fake()), log = [];
+    let msgs = 0, offA = null, added = false;
+    ctl.onResize(() => { msgs++; log.push("|" + msgs); });
+    const A = () => { log.push("A"); offA(); offA = ctl.onResize(A); };
+    offA = ctl.onResize(A);
+    ctl.onResize(() => { log.push("B"); if (!added) { added = true; ctl.onResize(() => log.push("X")); } });
+    a.resize(); await e2flush();
+    assert.equal(log.join(" "), "|1 A B X", "E21 message 1: A once, B once, X (added by B) once");
+  }
+}));
+
+test("W8-E6-2b. R2 ruled edge (Q-E5-2, documented): listeners [P, Q], Q takes P off and registers it again: P1 Q1 P1 Q2 P2", () => e2run(async (E) => {
+  // The RULED edge: P, taken off and registered again by Q, was added in the walk by a function other than itself, so it runs
+  // again in message 1 (one level of additions). Message 2 is the plain [Q, P] order. Pinned on purpose; README / LEDGER E21 say so.
+  const R = E.rig(), ctl = R.X.ctx.onCanvas(() => {}), a = await e2adopt(R, e2fake()), log = [];
+  let msgs = 0, offP = null, once = false;
+  ctl.onResize(() => { msgs++; });
+  const P = () => log.push("P" + msgs);
+  offP = ctl.onResize(P);
+  ctl.onResize(() => { log.push("Q" + msgs); if (!once) { once = true; offP(); offP = ctl.onResize(P); } });
+  a.resize(); await e2flush(); a.resize(); await e2flush();
+  assert.equal(log.join(" "), "P1 Q1 P1 Q2 P2", "ruled order P1 Q1 P1 Q2 P2 (frozen: P1 Q1 Q2 P2, the re-registered P waits for message 2)");
+}));
+
+test("W8-E6-2c. R4: a waiting control made while the tab is hidden starts not visible: no loop tick while hidden, ticks once shown", () => e2run(async (E) => {
+  // V104 / F121 / N123: frozen B.visible true, every tick runs in the hidden tab.
+  const R = E.rig(), X = R.X, A = X.ctx.onCanvas(() => {});
+  await e2adopt(R, e2fake());
+  E.setHidden(true); await e2flush();
+  assert.equal(A.visible, false, "setup: the control holding the canvas saw the hide");
+  const B = X.ctx.onCanvas(() => {});                // a canvas in use: B waits
+  await e2flush();
+  assert.equal(B.visible, false, "a control made in a hidden tab reads visible false (frozen: true)");
+  let ticks = 0; B.frame(() => { ticks++; }, { interval: 5 });
+  for (let i = 0; i < 5; i++) { E.tmTick(); E.tick(); }
+  assert.equal(ticks, 0, "no loop tick while the tab is hidden (frozen: every tick)");
+  E.setHidden(false); await e2flush();
+  assert.equal(B.visible, true, "control: shown again, visible true");
+  E.tmTick(); E.tick();
+  assert.ok(ticks >= 1, "control: the loop runs once the tab is shown");
+}));
+
+test("W8-E6-2d. R5: the first canvas adopted while the tab is hidden: ctl.visible is false inside the callback (first and second canvas)", () => e2run(async (E) => {
+  // V105 / F126 / N122: frozen true inside the callback at canvas 1 and 2, false right after.
+  const R = E.rig(), X = R.X, seen = [];
+  const ctl = X.ctx.onCanvas((c, k) => { seen.push(k.visible); });
+  E.hidden = true;                                   // hidden before the first adoption (no message: the tab was hidden at load)
+  await e2adopt(R, e2fake());
+  assert.deepEqual(seen, [false], "canvas 1: ctl.visible inside the callback is false (frozen: true)");
+  assert.equal(ctl.visible, false, "and false after the callback");
+  await e2adopt(R, e2fake());
+  assert.deepEqual(seen, [false, false], "canvas 2, still hidden: false inside the callback");
+  E.hidden = false; await e2adopt(R, e2fake());
+  assert.deepEqual(seen, [false, false, true], "control: a visible tab gives true inside the callback");
+}));
+
+test("W8-E6-2e. R6: frame() replacing a loop cancels the old loop's pending frame (timer replaced by timer, rAF replaced from outside by a timer)", () => e2run(async (E) => {
+  // V106 / F122 / N121 (frozen: the new loop waits for the old 1500 ms timer) and V116 / F127 (rAF replaced from a message: frozen the old rAF stays queued).
+  let R = E.rig(), X = R.X, ctl = X.ctx.onCanvas(() => {});
+  await e2adopt(R, e2fake());
+  E.delays.length = 0;
+  ctl.frame(() => X.log.push("old"), { interval: 1500 });
+  ctl.frame(() => X.log.push("new"), { interval: 20 });
+  assert.deepEqual(E.delays, [1500, 20], "the new loop arms its own first frame at once (frozen: [1500], it waits for the old timer)");
+  assert.equal(E.tm.length, 1, "the old loop's pending timer is cancelled: one timer left");
+  E.tmTick();
+  assert.deepEqual(X.log, ["new"], "the first frame that comes is the new loop's, once");
+  R = E.rig(); X = R.X; ctl = X.ctx.onCanvas(() => {});
+  await e2adopt(R, e2fake());
+  ctl.frame(() => X.log.push("raf")); E.tick(); E.tick();   // a running rAF loop, a frame pending
+  assert.equal(E.rafQ.length, 1, "setup: one rAF pending");
+  const c0 = E.cafN; E.delays.length = 0; X.log.length = 0;
+  ctl.frame(() => X.log.push("slow"), { interval: 600 });   // from outside the loop's own callback
+  assert.equal(E.rafQ.length, 0, "the old loop's pending rAF is cancelled (frozen: still queued, it ticks the new function at once)");
+  assert.ok(E.cafN > c0, "cancelAnimationFrame was called");
+  assert.deepEqual(E.delays, [600], "the new loop's first frame is a 600 ms timer");
+  E.tick(); assert.equal(X.log.length, 0, "no frame at the old rAF tick");
+}));
+
+test("W8-E6-2f. R7 (Q-V4 a): a listener control A's callback puts on control B is dropped when that callback runs again (A's next canvas): 1 call per resize after 3 canvases", () => e2run(async (E) => {
+  // V107 / F123: frozen 3 calls of the listener on B per resize after 3 canvases (one piled up per canvas).
+  const R = E.rig(), X = R.X, n = { cbs: 0, own: 0, other: 0, sizes: 0 };
+  const B = X.ctx.onCanvas(() => {});
+  B.onResize(() => { n.sizes++; });                  // outside any callback: stays
+  X.ctx.onCanvas((c, k) => { n.cbs++; k.onResize(() => { n.own++; }); B.onResize(() => { n.other++; }); });
+  let a = null;
+  for (let i = 0; i < 3; i++) a = await e2adopt(R, e2fake());
+  assert.equal(n.cbs, 3, "setup: the callback ran for each of the 3 canvases");
+  n.own = 0; n.other = 0; n.sizes = 0;
+  a.resize(); await e2flush();
+  assert.equal(n.sizes, 1, "setup: one resize message reaches B's own listener once");
+  assert.equal(n.own, 1, "the callback's listener on its own control: 1 call");
+  assert.equal(n.other, 1, "the callback's listener on the OTHER control: 1 call, not 3 (frozen 3)");
+}));
+
+test("W8-E6-2g. R10: an async callback that rejects reaches h.on('error') as { message }, once, not onError (before the first await, after it, a late control, a waiting control)", () => u1quiet(async (seen) => e2run(async (E) => {
+  // V110 / N124: frozen nothing arrives on h.on("error") in any of the four. The rejection also stays unhandled (like a post handler's), u1quiet absorbs it.
+  let onErr = 0;
+  for (const mode of ["sync-part", "after-await", "late", "waiting"]) {
+    const R = E.rig({ onError: () => { onErr++; } }), X = R.X, msg = "e6-" + mode;
+    const mk = () => X.ctx.onCanvas(mode === "after-await" ? async () => { await Promise.resolve(); throw new Error(msg); } : async () => { throw new Error(msg); });
+    if (mode === "late") { await e2adopt(R, e2fake()); mk(); }
+    else if (mode === "waiting") { X.ctx.onCanvas(() => {}); await e2adopt(R, e2fake()); mk(); await e2adopt(R, e2fake()); }   // waits on a taken canvas, runs at the next one
+    else { mk(); await e2adopt(R, e2fake()); }
+    await e2flush(); await e2flush();
+    assert.deepEqual(X.errs, [{ message: msg }], mode + ": the async callback's rejection arrives once in h.on('error')");
+  }
+  await new Promise((r) => E2_ST(r, 30));
+  assert.equal(seen.length, 4, "each rejection is also thrown again in the worker (unhandled), as a post handler's: one per mode");
+  { const R = E.rig(), X = R.X; let called = 0; X.ctx.onCanvas(() => ({ then() { called++; } })); await e2adopt(R, e2fake()); await e2flush();
+    assert.equal(called, 0, "a thenable that is not a native promise: its then() is not called"); }
+  assert.equal(onErr, 0, "onError must not run for a callback's rejection");
+})));
+
+test("W8-E6-2h. R11 (Q-V5 a): frame() on a disposed control starts nothing (0 ticks, no timer, no rAF) and returns a function", () => e2run(async (E) => {
+  // V111 / N126: frozen 20 of 20 ticks while hidden and after pause; here frozen: the loop runs.
+  const R = E.rig(), X = R.X, ctl = X.ctx.onCanvas(() => {});
+  await e2adopt(R, e2fake());
+  ctl.dispose();
+  const r0 = E.rafN, t0 = E.delays.length;
+  const s1 = ctl.frame(() => X.log.push("raf")), s2 = ctl.frame(() => X.log.push("timer"), { interval: 5 });
+  for (let i = 0; i < 3; i++) { E.tick(); E.tmTick(); }
+  assert.equal(X.log.length, 0, "no tick of a loop started on a disposed control (frozen: runs)");
+  assert.deepEqual([E.rafN - r0, E.delays.length - t0], [0, 0], "no rAF and no timer armed");
+  assert.equal(typeof s1, "function", "frame() still returns a stop function");
+  assert.equal(typeof s2, "function", "also with an interval");
+  s1(); s2();                                        // a no-op, does not throw
 }));
 
 // ===========================================================================

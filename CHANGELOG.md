@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Typings.** `ctx.onCanvas()` returns a `PendingCanvasControl`, whose `canvas` is `null`
   until the canvas arrives. The control that the callback gets is unchanged. Code that
-  stores the returned one as a `CanvasControl` has to name the new type, which accepts both. Code that reads `canvas` from the returned
+  stores the returned one as a `CanvasControl` has to name the new type, which accepts
+  both. Code that reads `canvas` from the returned
   one, also inside the callback, has to use the callback's control or check for `null`.
 - `dispose()` of a ring `frameChannel` consumer that had a frame posts one `lw:fc:hello`.
 - A `frameChannel` consumer whose user transfers a frame's buffer away no longer throws at
@@ -34,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for every channel.
 - A second `adoptCanvas()` on a live worker runs the `onCanvas()` callback again, so the
   callback runs once for each canvas. `onResize` and `onVisibility` listeners added inside
-  it are dropped first.
+  it are dropped first. The first adoption ends: its `pause()`, `resume()` and `resize()`
+  no longer reach the worker.
 - `adoptCanvas()` with no live worker throws.
 - A control made while another holds the canvas (also one disposed since), or inside an
   `onCanvas()` callback, early ones too, waits for the next `adoptCanvas()`: a splash control
@@ -52,19 +54,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A handler that took itself off and registered again inside its own call was called again
-  for the same message, without end, and the thread it ran on hung. This hit `ctx.on()`, `ctx.onRaw()`,
-  `handle.on()`, `handle.onRaw()` and `handle.on("error")`. A message now calls at most as many
-  handlers as there were when it started, each one still registered when its turn comes
-  runs once, in registration order; one added meanwhile waits for the next message, except that it
-  runs in the place of a handler that had not run yet and was removed meanwhile.
+  for the same message, without end, and the thread it ran on hung. This hit `ctx.on()`,
+  `ctx.onRaw()`, `handle.on()`, `handle.onRaw()` and `handle.on("error")`. A message now
+  calls at most as many handlers as there were when it started, each one still registered
+  when its turn comes runs once, in registration order; one added meanwhile waits for the
+  next message, except that it runs in the place of a handler that had not run yet and was
+  removed meanwhile.
 - `destroy()` and `adoptCanvas()` with a canvas adoption whose teardown throws (a foreign
   `removeEventListener` or `ResizeObserver.disconnect`). `destroy()` marks the handle dead
   first, so it stays destroyed and `spawn()` throws, even inside that foreign code; it then
   clears its `on()` / `onRaw()` handlers and `frameChannel` ends, and the error comes out of
   it. An adoption's teardown runs all three removals when one throws; its error comes out
-  (when more than one throws, the last one's). A second `adoptCanvas()` runs the old teardown first, then wires the new canvas
-  anyway, unless that teardown already ended the new adoption (`terminate()`, `destroy()` or
-  a newer `adoptCanvas()` called from inside it); then the foreign error comes out of
+  (when more than one throws, the last one's). A second `adoptCanvas()` runs the old
+  teardown first, then wires the new canvas anyway, unless that teardown already ended the
+  new adoption (`terminate()`, `destroy()` or a newer `adoptCanvas()` called from inside
+  it); then the foreign error comes out of
   `adoptCanvas()`. If the old teardown and the new wiring both throw, the wiring's error
   comes out. Before, a throw left handlers, channels and listeners behind.
 - `frameChannel` ring: two consumers of one channel alive at once no longer stop it. The
@@ -81,12 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settle on shared memory alone: `produce()` returned `true` and no frame ever arrived, with
   no error (1.4.0 and 1.5.0). The consumer now takes the producer's `count`; a `mode:
   "transfer"` consumer refuses shared memory, and an `"auto"` producer then goes to the ring
-  and sends its newest frame again.
+  and sends its newest frame again (not at exactly 2^32 published frames: nothing is sent then).
 - `frameChannel`: a shared consumer whose producer has ended follows a ring producer, also
   one that was built and used before the old one's `dispose()`.
 - `frameChannel`: `published`, `received`, `lastFrame`, `dropped` and `hasNew` are right past
   2^31 frames in shared mode. `published` and `lastFrame` went negative, `received` read 0,
-  `hasNew` stayed `false`, and `dropped` missed the frames at the wrap.
+  `hasNew` stayed `false`, and `dropped` missed the frames at the wrap. Not for a consumer
+  that has not read for 2^31 or more frames: it adds nothing to `dropped`.
 - `frameChannel`: `dispose()` inside a shared `fill()` makes that `produce()` return
   `false`; it threw a `TypeError`.
 - `adoptCanvas()` before `spawn()` transferred the canvas and lost it. It throws before the
@@ -115,6 +120,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the options (give the spread value a concrete type, or name each option instead).
 - **Typings.** `WorkerHandle` is an interface. It was declared as a class that the package
   never exported, so `instanceof WorkerHandle` compiled and failed at run time.
+- A resize or visibility message called the listeners there at its start, and also those
+  that they added, and those added by those, without end when each added one more (31
+  calls in one walk, at the cap). It now calls the ones there at its start and those they
+  add, one level; what an added one adds, and a function that takes itself off and registers
+  again, wait for the next message. A throw ends the walk. With listeners `[P, Q]` where `Q`
+  takes `P` off and registers it again, two messages give P1 Q1 P1 Q2 P2.
+- A control made while the tab is hidden, after a canvas came, read `ctl.visible` true and
+  its loop ticked in the hidden tab. It starts not visible, and its loop waits until the
+  tab is shown.
+- `ctl.visible` was true in the `onCanvas()` callback when the canvas was adopted in a hidden
+  tab, also for the first canvas. It is false.
+- `ctl.frame()` left the pending frame or timer of the old loop alone, so a new loop with a
+  short interval could start late (a 20 ms loop after a 1500 ms one: first frame at about
+  1.5 s). It cancels the old one's first.
+- A listener that an `onCanvas()` callback adds on another control is dropped when that
+  callback runs again (its own control's next canvas), so those do not pile up: one more per
+  canvas was left. This completes the second-`adoptCanvas()` drop above. `dispose()` of the
+  control that added it does not remove it from the other control (call the off function it
+  returned); a listener added inside a resize or visibility listener, or after an `await` in
+  the callback, stays, as before.
+- An `onCanvas()` callback that returns a native promise which rejects: the error reaches
+  `h.on("error", ({ message }) => ...)`, once, also for a late control. It is also thrown
+  again in the worker as an unhandled rejection, as a post handler's is. The `then()` of
+  another thenable is not called. Before, only an error thrown synchronously arrived.
+- `ctl.frame()` on a disposed control starts nothing and returns a stop function that does
+  nothing. It started a loop that ticked, also in a hidden tab or when paused (a call after
+  `dispose()` no longer starts a loop).
 
 ### Tests
 
@@ -125,7 +157,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffers; 11 boundary cases of overlapping ring consumers, destroyed handles and mailbox
   positions; the README's quick start, run as printed.
 - 51 more tests hold the `frameChannel`, `mailbox()` and `terminate()` changes above.
-- 42 more tests in `test/Worker.test.js` hold the canvas changes above (a late `onCanvas()`, a second canvas, a pause, a waiting control, a listener that registers again, the loop, retention). `npm test` runs 793 tests.
+- 42 more tests in `test/Worker.test.js` hold the canvas changes above (a late `onCanvas()`, a second canvas, a pause, a waiting control, a listener that registers again, the loop, retention). `npm test` runs 820 tests.
 - `npm run check` compiles the README's quick start, and most of its other snippets, as TypeScript.
 - `npm run gate`: the size guard allows `Worker.js` 160 KiB (was 128), the raw file as shipped.
 

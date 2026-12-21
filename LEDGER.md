@@ -46,6 +46,7 @@ of 2026-12-20 (no code of their own). B31, A31, C24, D36, E20, the updates of E1
 V14 come from wave 8 lane E1's 5f02fe9 (Worker.js c176ce31). C25, the D22 update and the closing of F19's rows V17, V18, V19, V27 to
 V29, V32, V34 (README), V35 and V40 come from wave 8 lane C's 14a1aff (tests, typings and the README texts). Folded in by lane E2 (2026-12-20).
 B32, A32, A33, D39 to D41, E21, the closing of F19's nine canvas rows and V34's comment, and the rulings Q-E2-1, Q-E3-1 and Q-E4-1 come from the canvas fix of wave 8 lanes E2, E3 and E4 (Worker.js a33c42e0); folded in by lane E4.
+A34, B33, B34 come from lane E5's aa3d5bc (R1, R12; DRAFTS.md), F25 to F28 from the audit-w8 verdicts of rows R8, R9, R13 and R15 (not fixed, Q-V1 / Q-V6 / Q-V7); B35, E22 and the correction of E21 come from the E-2 unit of lane E6 (Worker.js 80f542ed); folded in by lane E6.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -522,6 +523,18 @@ It landed as rule O12b (`w8/E4/PLAN-DELTA.md`; cf007d30, then a33c42e0 after rev
 **Verdict.** REFUSED; P (the last size the engine wrote, `kept.p` / `kept.q`, and a mark on the message) holds every row (`w8/E3/probe/out2/CELLS.txt`) and is what a33c42e0 has. P's replay of a taken canvas went with A32.
 **Reopen only if:** a row of `w8/E3/probe/MATRIX.txt` reads wrong on the engine.
 
+### A34. Dispatch: an exact "only the handlers there at the start" (a stamp per handler), and a snapshot
+
+**Tried.** None built. The review of E-1 (`w8/E5/review-e1/`, r1) showed X1 is a count bound, not a set: a handler that removes one not yet
+run and adds another gives the added one the same message (S3), a self re-register that also removes an unvisited one runs twice (S5),
+and a view of two handlers that remounts itself from its first handler gives A1 B1 (frozen a33c42e0: A1 B1 B2). Two exact designs were
+named: a snapshot of the Set (one array per message: refused, hot path) and a stamp per handler (Set -> Map fn -> gen in `__h`, `__raw`,
+`_h`, `_raw`; a wrap policy at 2^30).
+**Verdict.** Q-E5-1 RULED 2026-12-21 "(i) Keep X1, document it": the exact rule is in README "Dispatch rule", llms.txt and Worker.d.ts on().
+Cost of X1: +8 B per message on Node 26.8.2 (one context slot; `w8/E5/review-e1/run1.log`, the reviewer's allocation probe, min over
+windows 1 to 5), every message including replies.
+**Reopen only if:** a program needs "present at the start" exactly, and the stamp's cost per on() and per message is measured.
+
 ---
 
 ## B. Engine defects found and fixed
@@ -970,6 +983,36 @@ onCanvas() inside a callback waits for the next canvas (Q-E4-1) and no longer lo
 Law 5, by the planner's reading, no test (`w8/E4/PLAN-DELTA.md` O12a): a setter that throws leaves `p` 0, so a late control replays and throws again (reported by fail), and no callback runs anywhere; a user who posts a reserved `lw:canvas` with `w` 0 breaks the "taken" test. By the reviewer's run: terminate() called from inside a ResizeObserver's own observe() or disconnect() leaves listeners (a stub or polyfill only; c176ce31 left more). walk(): E21.
 **Refused.** A29, A30, A32, A33. **Source.** `w8/R/PROPOSAL.md` section 4; `w8/E2/PLAN.md`, `w8/E3/PLAN-DELTA.md`, `w8/E4/PLAN-DELTA.md`.
 **Reopen only if:** one of the nine cases, WT-canvas.mjs or c1 to c7 fails.
+
+### B33. R1: a handler that registers itself again was called without end for one message (fixed, E-1)
+
+**Found.** Audit-w8 R1 (fable FA-1; MEDIUM, as old as 1.5.0): Set.forEach visits an entry deleted and added again, so `off(); on(fn)`
+inside fn loops; the worker hangs (V17: no answer in 3 s). Six sites: worker raw, worker typed (call and post branch), handle raw,
+handle typed, handle on("error") (`_onErr`).
+**Verdict.** FIXED, aa3d5bc: X1 as a countdown `left = set.size` (Q-V2 (a), Q-E5-1 (i); A34 for what it does not do).
+**Evidence.** Gates: handlers.test.js W8-E5-1a to 1h, 1c2, 1g (14 rows; 10 red on a33c42e0). Caught in review r1: `_onErr` had no gate (1g)
+and `open++` before the guard survived (1c2): law 4 again.
+**Reopen only if:** a handler site is added with no row of handlers.test.js.
+
+### B34. R12: destroy() and the adoption teardown stopped half way on a foreign throw (fixed, E-3)
+
+**Found.** Audit-w8 R12 (neon N-09; LOW, new in this release). destroy() called terminate() before `_dead = true`; me.end() had no
+try/finally; a second adoptCanvas() whose old.end() threw never wired the new adoption.
+**Verdict.** FIXED, aa3d5bc: X12b (Q-V8 (a)) and a guard found in review r1 (`w8/E5/review-e3/`): the new wiring runs only
+`if (this._cv === me)`, because a foreign teardown that calls terminate(), destroy() or adoptCanvas() before it throws has already ended
+the new adoption (without the guard: 1/1/1 listeners left that nothing removes; RETAIN).
+**Evidence.** Gates: Worker.test.js W8-E5-3a to 3d, 3c2 (mutants A3, B2, C2 each killed by one row). Law 8 held: terminate() and what it
+calls never read `_dead` (review-e3 r1, law-7 check). Not gated: mutant A2 (the clears before terminate()) may be equivalent (no producer
+comes back on a destroyed handle); unproven.
+**Reopen only if:** a foreign throw in destroy() or an adoption teardown leaves a listener, a handler or a channel behind.
+
+### B35. The canvas control rows R2 R4 R5 R6 R7 R10 R11 (fixed, E-2)
+
+**Found.** Audit-w8 (`audit-w8/verify/VERDICTS.md` section 3): R2 (N-01) a walk of resize or visibility listeners followed a chain of additions to the cap (31 calls, V102); R4 (FA-3 a, N-05) a control made in a hidden tab read visible, and its loop ticked (V104); R5 (FA-3 b, N-06) `ctl.visible` true in the callback of a canvas adopted in a hidden tab, also the first (V105); R6 (FA-4, N-03) a new `frame()` left the old loop's pending frame or timer (V106, V116); R7 (FA-5, new in this release) a listener that B's callback puts on control A piled up, one per canvas (V107); R10 (N-04, MEDIUM) a rejected native promise from the callback never reached `h.on("error")` (V110); R11 (N-08) `frame()` on a disposed control ran a loop (V111). R2, R4, R5, R6, R10, R11 are as old as 1.5.0 (R5: for the first canvas); R7 is of this release.
+**Verdict.** FIXED, Worker.js 80f542ed (frozen before: 3f837e6f): X2c (E21, E22), X3 (`visible = kept.visible !== false`), X4 (lw:canvas carries `visible`), X5 (`pauseLoop()` first), X7 (add() pushes its off function to the list of the control whose callback runs; adopt() runs and empties it), X10 (a native promise gets a `.then` that calls `fail` and throws again; the replay the same), X6 (Q-V5 a: a disposed control's frame() returns a no-op). Q-V4 (a) engine for R7.
+**Limits of R7 (reviewer-verified, documented).** (1) `dispose()` of the control that added the listener does NOT remove it from the other control: `mine` is emptied, not called; the off function it returned does. (2) A listener added inside a resize or visibility listener, or after an `await` in the callback, is permanent, as in 1.5.0 (`kept.cur` is the list only while the callback runs, and `inCb` is false after it).
+**Evidence.** Gates: Worker.test.js W8-E6-2a to 2h (R2, R2 edge, R4, R5, R6, R7, R10, R11), W8-E2-14 (its last line now reads: frame() after dispose() runs nothing, Q-V5 a) and W8-E2-18 (interval line [40, 70, 70, 40, 40]). Review `w8/E6/review-e2` r1 REJECTED one blocker: X10's rethrow (M10) and native-only check (M18) survived; closed by 2g's added asserts; r2 APPROVED. Docs: README canvas bullets, Worker.d.ts, llms.txt, CHANGELOG Fixed (lane E6).
+**Reopen only if:** a control row has no row of Worker.test.js, or R7's limits (1) or (2) bite a program.
 
 ---
 
@@ -2081,9 +2124,17 @@ The handle and the worker's ctx only add to a Set. (b) With an ended consumer re
 
 ### E21. walk(): a listener that registers itself again while another one adds a third, in one walk
 
-**Limit.** In one walk of a resize or visibility set, A that registers itself again and B that adds X give the calls A B A on the first message; c176ce31 is worse (the walk never ends if a listener keeps registering: E2 r1, B32). Not fixed in this unit (E4-O3, `w8/E4/PLAN-DELTA.md`): a separate small unit if room.
-**Evidence.** None of its own: the planner's reading of walk() in a33c42e0, not run. Tier: unproven. Wanted test: stamp the entries at the start of the walk, skip one added during the walk whose function already ran; log A B X.
+**Limit (as first written, wrong in part).** In one walk of a resize or visibility set, A that registers itself again and B that adds X gave the calls A B A on the first message. The first text said that a33c42e0's walk ended on a chain of additions; it did not: audit V102 counted 31 calls in one walk at the cap (N125: 500 calls on a chain of 500), so a33c42e0 and c176ce31 both have it (E2 r1, B32).
+**Verdict.** FIXED in lane E6 (E-2, X2c, Q-V3; Worker.js 80f542ed): a walk calls the entries there at its start and those they add, one level; what an added one adds, and a function that takes itself off and registers again, wait for the next message. A throw ends the walk. Gates: Worker.test.js W8-E6-2a (a chain ends after 2 calls, resize and visibility; one additive registration 1 call; E21's scene is now "A B X") and W8-E6-2b (the ruled edge, E22); B35.
+**Evidence.** Reading of walk() in a33c42e0 was wrong about the chain; V102 / N125 run on the frozen build (`w8/E6/e2/`), 31 calls and 500 calls. Fixed build: 2 calls and 1 call (E22).
 **Reopen only if:** a program needs each listener once per message.
+
+### E22. walk(): a listener that takes another one off and registers it again runs twice in one walk (the ruled edge of X2c)
+
+**Limit.** Listeners `[P, Q]` where Q takes P off and registers it again: two messages give P1 Q1 P1 Q2 P2 (letter and message number): the new P entry was added by Q during the walk, so it is called once more in that walk. The frozen a33c42e0 gave P1 Q1 Q2 P2. A function that takes itself off and registers again waits for the next message; only one that another listener re-registers is called twice. It is documented in README (canvas, Visibility), Worker.d.ts (`onResize`) and llms.txt.
+**Evidence.** Worker.test.js W8-E6-2b (pins the order). On a copy, step 0 of lane E5 (`w8/E5/e2/Worker.X2c.js` 8e7e63bc: W8-E2-13 and -17 green, Worker.test 235/235; V102 31 -> 2 calls, N125 500 -> 1 on Chromium 151 and Firefox 153, host QUIET; F104 c3 {f:1}). Then Worker.js 80f542ed (E-2 unit); gates W8-E6-2a to 2h; review `w8/E6/review-e2`: r1 REJECTED one blocker, a LITERAL gate-teeth one (X10's rethrow, mutant M10, and its native-only check, M18, survived), closed by 2g's added asserts; r2 APPROVED.
+**Verdict.** Q-E5-2 RULED 2026-12-21 "Yes, document it".
+**Reopen only if:** a program needs the re-registered P to wait for the next message.
 
 ---
 
@@ -2352,3 +2403,49 @@ It also comes without a patched constructor, when the offer is handled near the 
 **Evidence.** Node v26.8.2, one run each: `w8/A/qa/slabview.mjs`, `w8/A/qa/slabview-a91fa9d2.log`, `w8/A/qa/slabview-9ee37b9a.log`. No browser was run.
 **State.** OPEN, fix in the next wave (RULED by the maintainer, 2026-12-20).
 **Gate of a fix.** slabview.mjs: no null view in either row, and no ack that says attached.
+
+### F25. frameChannel ring: dispose() inside fill() still sends the frame, and a throw after it keeps a buffer (R8, N-07)
+
+**Found.** 2026-12-21, audit-w8 round 3 (R8, VERY LOW; "transfer" the same in 1.5.0). decisions/0001 W8E-F4 and Worker.d.ts said a dispose() inside fill()
+makes that produce() false. The ring producer's produce() sends after fill() without reading `disposed`, and its catch puts the buffer
+back into the emptied pool. A shared producer returns false (F024 HELD).
+**Evidence.** `.handoff/audit-w8/verify/cases/V08-ring-dispose-in-fill.mjs`, `N021-fc-ring-dispose-in-fill-reduced.mjs`: a "transfer" producer and an "auto" one that
+went to the ring: produce() true and the consumer gets the frame after dispose() inside fill(); dispose() then a throw: the disposed producer keeps 1 buffer. 3 of 3 Node versions
+(VERDICTS.md section 3, R8).
+**State.** OPEN, ships as a limit (Q-V6, "Leave for next wave", 2026-12-21); written in decisions/0001 W8E-F4 and Worker.d.ts producer dispose().
+**Gate of a fix.** V08 / N021: produce() false and no frame after dispose(); no buffer kept on a throw. Candidate X8 in `.handoff/audit-w8/verify/fix/mkfix.py`
+(`if (disposed) return false;` before the send, the catch rethrows without keeping the buffer when disposed); tested in Worker.fixall.js: V08 and N021 HELD.
+**Reopen only if:** a program disposes a producer from inside its own fill().
+
+### F26. frameChannel ring: a consumer built after one whose onFrame throws loses the frame it holds (R9, N-02)
+
+**Found.** 2026-12-21, audit-w8 round 3 (R9, LOW; 1.5.0 is worse: DataCloneError, no recovery). The first consumer's take() recycles the shared buffer before its onFrame
+throws and the throw ends the dispatch, so the next consumer keeps a detached buffer: read() has length 0 and readInto() throws a TypeError until the next frame.
+**Evidence.** `V09-overlap-onframe-throw.mjs` (a transport that stops the walk at a throw, as WorkerHandle._onMessage does), 3 of 3 Node versions;
+N128 shows it over a real Worker in both browsers, so it is not the transport; frame 3 reaches both again (VERDICTS.md section 3, R9).
+**State.** OPEN, ships as a limit (Q-V6, "Leave for next wave"); written in README (Replacing an end, two consumers at once) and llms.txt.
+**Gate of a fix.** V09 / N022 readInto: false, no TypeError. Candidate X9 in `.handoff/audit-w8/verify/fix/mkfix.py`
+(`if (display === null || display.byteLength === 0) return false;` in readInto()); tested in Worker.fixall.js: V09 and N022 HELD. read() would still return an empty view.
+**Reopen only if:** a program lets an onFrame throw with two consumers of one channel.
+
+### F27. frameChannel counters: the switch to the ring at exactly 2^32 frames, and a lag of 2^31 or more (R13, N-10)
+
+**Found.** 2026-12-21, audit-w8 round 3 (R13, VERY LOW), by simulation: FRAMES set through the offered memory, then only engine code. (a) toRing() takes "a frame was
+published" as `sent !== 0` with sent = FRAMES: at exactly 2^32 frames nothing is sent again, yet RESENT is set, so a shared consumer that follows counts one dropped frame too few
+(N023: dropDelta 2 for 3 missed). (b) read() and readInto() take `(f - base) | 0`: a consumer that has not read for 2^31 or more frames adds nothing to `dropped`.
+**Evidence.** `V13-frames-2p32.mjs`: control (1 frame) and 2^31 resend, 2^32 does not; dropped 0 for a lag of 2^31 + 2. `N023-fc-2p32-toRing-and-lag-reduced.mjs` (VERDICTS.md section 3, R13).
+Reach: 2^31 frames unread, 36 min at 1 M frames per second.
+**State.** OPEN, ships as a limit (Q-V6 / Q-V7, "Leave for next wave"); written in decisions/0001 W8E-F5, README and CHANGELOG.
+**Gate of a fix.** V13's lag line (dropped 0 for 2^31 + 2), N023. Candidate X13 in `.handoff/audit-w8/verify/fix/mkfix.py` (`(f - base) >>> 0` in both reads; `letGo(sent !== 0 ? 17 : 1)`);
+tested in Worker.fixall.js: frame-switch 20 of 20, boundary 11 of 11. X13 does not make a switch at exactly 2^32 frames send the frame: FRAMES is 0 then.
+**Reopen only if:** a channel publishes 2^31 or more frames with a consumer that does not read.
+
+### F28. frameChannel: a ring frame never read is not counted in `dropped` at the move to shared memory (R15, N-12)
+
+**Found.** 2026-12-21, audit-w8 round 3 (R15, VERY LOW; 1.5.0 the same). On the move from the ring to shared memory the consumer drops `display` without counting it when it was
+never read; the shared-to-shared move and the shared-to-ring follow do count.
+**Evidence.** `V15-ring-unread-to-shared.mjs`, `N024-fc-ring-unread-to-shared.mjs`: dropped 0, want 1 (VERDICTS.md section 3, R15).
+**State.** OPEN, ships as a limit (Q-V7, "Leave for next wave"); written in README (dropped) and Worker.d.ts `dropped`.
+**Gate of a fix.** V15 / N024. Candidate X15 in `.handoff/audit-w8/verify/fix/mkfix.py` (before `display = null` at the move to shared: `if (was === null && display !== null && !readSinceSwap) dropped++;`);
+tested in Worker.fixall.js: V15 and N024 HELD. N025's count moves 3 -> 4 (correct, x15 run).
+**Reopen only if:** a program reads `dropped` across the ring-to-shared move and needs the count exact.

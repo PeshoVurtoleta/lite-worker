@@ -109,15 +109,18 @@ export interface WorkerContext {
    * {@link WorkerHandle.adoptCanvas}. The callback runs once per canvas it gets, with the
    * transferred OffscreenCanvas and a {@link CanvasControl} that surfaces forwarded
    * resize and visibility and offers an auto-pausing render loop. At a second canvas
-   * the listeners that the callback added are dropped first; those added outside it,
-   * or after an `await` in it, stay, and a running loop goes on until the next
+   * the listeners that the callback added are dropped first, and so are those it added
+   * on another control (not by that control's `dispose()`: use the off function); those
+   * added outside it, or after an `await` in it, stay, and a running loop goes on until the next
    * {@link CanvasControl.frame}. The same control is returned at once, before there is
    * a canvas: see {@link PendingCanvasControl}. If the canvas came before this call and no
    * control has used it, the callback runs right after it returns, with its first
    * visibility and resize calls; if a control has used it (also one disposed), or the
    * call is made inside an `onCanvas()` callback, it waits for the next
    * {@link WorkerHandle.adoptCanvas}. An error thrown in the callback arrives
-   * in `handle.on("error")`. `options` is the rate of each `frame()` that has none.
+   * in `handle.on("error")`, also the rejection of a native promise that it returns (once,
+   * also for a late control; thrown again in the worker as an unhandled rejection; the
+   * `then()` of another thenable is not called). `options` is the rate of each `frame()` that has none.
    */
   onCanvas(
     cb: (canvas: OffscreenCanvas, control: CanvasControl) => void,
@@ -332,7 +335,10 @@ interface FrameChannelBase {
   /**
    * Detach from the transport and release references. Idempotent. After a producer's
    * dispose(), a shared consumer you keep goes over to the next producer of the same
-   * byte length on the same transport, built before or after this call.
+   * byte length on the same transport, built before or after this call. Inside `fill()`,
+   * it makes that `produce()` return `false` for a shared producer only: a ring producer
+   * (`"transfer"`, or `"auto"` that went to the ring) still returns `true` and sends that
+   * frame, and a `dispose()` followed by a throw keeps one buffer.
    */
   dispose(): void;
 }
@@ -401,7 +407,8 @@ export interface ConsumerFrameChannel extends FrameChannelBase {
   /**
    * Frames this consumer never saw (latest-wins). transfer: frames superseded before they were
    * read. shared: counted at each read, from the attach; it goes on at a new producer and takes
-   * in the old one's unread frames.
+   * in the old one's unread frames. On the move from the ring to shared memory, a ring frame
+   * that was never read is not counted.
    */
   readonly dropped: number;
   /** Shared mode only: `readInto()` tries a publish landed in, plus `read()` calls that met one in progress. */
@@ -780,18 +787,35 @@ export interface CanvasControl {
   readonly height: number;
   /** Current devicePixelRatio forwarded from the main thread. */
   readonly dpr: number;
-  /** Whether the owning tab is currently visible. A pause does not change it. */
+  /**
+   * Whether the owning tab is currently visible. A pause does not change it. False in
+   * the callback when the canvas is adopted in a hidden tab, and for a control made while
+   * the tab is hidden after a canvas came (before the first canvas it reads true).
+   */
   readonly visible: boolean;
-  /** Register a resize listener, fired after `canvas.width`/`height` is applied (that clears the bitmap, also at an equal size). Returns an off function. */
+  /**
+   * Register a resize listener, fired after `canvas.width`/`height` is applied (that clears the bitmap, also at an equal size). Returns an off function.
+   * A message calls the listeners there at its start and those they add (one level); what an
+   * added one adds, and a function that takes itself off and registers again, wait for the next
+   * message. A throw ends the walk. Added inside the callback, it is dropped at the next canvas;
+   * on ANOTHER control, it is dropped when the adding callback runs again, not by the adding
+   * control's `dispose()`. Added inside a resize or visibility listener, or after an `await`
+   * in the callback, it stays.
+   */
   onResize(fn: (width: number, height: number, dpr: number) => void): () => void;
-  /** Register a visibility listener: true when the tab is visible and the adoption is not paused. Returns an off function. */
+  /**
+   * Register a visibility listener: true when the tab is visible and the adoption is not paused. Returns an off function.
+   * The same walk and drop rules as {@link CanvasControl.onResize}.
+   */
   onVisibility(fn: (visible: boolean) => void): () => void;
   /**
    * Start a render loop that auto-pauses when the owning tab is hidden. Prefers
    * `requestAnimationFrame` (exposed on the worker global alongside OffscreenCanvas)
    * for vsync pacing, falling back to a timer where it's absent or when `fps`/
    * `interval` is given here or to {@link WorkerContext.onCanvas}. The callback
-   * receives the delta time in ms, never negative. A new loop replaces the old one.
+   * receives the delta time in ms, never negative. A new loop replaces the old one:
+   * the old one's pending frame or timer is cancelled first. On a disposed control it
+   * starts nothing and returns a stop function that does nothing.
    * Returns a stop function, which ends this loop only.
    */
   frame(fn: (dt: number) => void, options?: CanvasFrameOptions): () => void;
@@ -799,7 +823,7 @@ export interface CanvasControl {
   pause(): void;
   /** End a pause. In a hidden tab the loop runs again once the tab is shown. */
   resume(): void;
-  /** Stop the loop and remove all listeners. */
+  /** Stop the loop and remove all listeners; a later `frame()` starts nothing. A listener this control's callback added on another control stays there (use its off function). */
   dispose(): void;
 }
 

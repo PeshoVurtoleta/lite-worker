@@ -1773,7 +1773,7 @@ function defineMailboxCodes(fn) {
 // which owns transferControlToOffscreen + resize/visibility forwarding.
 //
 // Protocol (reserved "lw:canvas*" typed messages, main -> worker):
-//   lw:canvas       { canvas, w, h, dpr, hold, p }  each adoption (transferred)
+//   lw:canvas       { canvas, w, h, dpr, hold, p, visible }  each adoption (transferred)
 //   lw:canvas:size  { w, h, dpr }          a resize (canvas.width/height applied)
 //   lw:canvas:vis   { visible }            tab visibility, also after each adoption
 //   lw:canvas:hold  { hold }               pause() / resume() of the adoption
@@ -1781,8 +1781,8 @@ function defineMailboxCodes(fn) {
 function makeCanvasControl(ctx, cb, options, kept, fail) {
   var opt = options || {};
   // skip: the canvas held by a control when this one was made
-  var canvas = null, dpr = 1, visible = true, held = false, dead = false, late = !!kept.canvas, skip = kept.p ? kept.canvas : null;
-  var resizeCbs = new Set(), visCbs = new Set(), inCb = false;
+  var canvas = null, dpr = 1, visible = kept.visible !== false, held = false, dead = false, late = !!kept.canvas, skip = kept.p ? kept.canvas : null;
+  var mine = [], resizeCbs = new Set(), visCbs = new Set(), inCb = false, gen = 0, depth = 0, cur = null;
   var loopFn = null, loopInterval = 0, loopId = 0;
   var loopUseRaf = false, loopHandle = 0, loopIsRaf = false, loopLast = 0, loopStopped = true;
   var now = function () { return typeof performance !== "undefined" ? performance.now() : Date.now(); };
@@ -1815,10 +1815,21 @@ function makeCanvasControl(ctx, cb, options, kept, fail) {
   }
   function stop() { loopStopped = true; pauseLoop(); loopFn = null; }
 
-  // k: added inside the callback, so dropped at the next canvas.
-  function add(set, fn) { var e = { f: fn, k: inCb }; set.add(e); return function () { set.delete(e); }; }
+  // k: added inside the callback, so dropped at the next canvas. kept.cur: the list of the control
+  // whose callback is running (mine), which drops it at its next canvas, on any control.
+  function add(set, fn) { var e = { f: fn, k: inCb, g: gen, a: fn === cur ? 0 : depth }; set.add(e); var off = function () { set.delete(e); }; if (kept.cur) kept.cur.push(off); return off; }
   function drop(e, k, set) { if (e.k) set.delete(e); }
-  function walk(set, call) { var i = 0, n = set.size; set.forEach(function (e) { if (i++ < n || i <= set.size) call(e.f); }); }   // ends when one re-registers
+  // walk: the entries there at its start, and those THEY add (one level: what an added one adds waits
+  // for the next message; a function that registers itself again waits too). A throw ends the walk.
+  function walk(set, call) {
+    var g = ++gen;
+    set.forEach(function (e) {
+      if (e.g < g || e.a === g) {
+        var d = depth, c = cur; depth = e.g < g ? g : 0; cur = e.f;
+        try { call(e.f); } finally { depth = d; cur = c; }
+      }
+    });
+  }
 
   var ctl = {
     get canvas() { return canvas; },
@@ -1833,6 +1844,8 @@ function makeCanvasControl(ctx, cb, options, kept, fail) {
     // Start a render loop, paused while the tab is hidden: requestAnimationFrame if
     // there is one and no rate is given, else a timer. Returns a stop function.
     frame: function (fn, o) {
+      if (dead) return function () {};   // disposed: starts nothing
+      pauseLoop();   // the old loop's pending frame
       loopFn = fn;
       var id = ++loopId;
       var r = o && (o.fps || o.interval) ? o : opt;
@@ -1857,8 +1870,11 @@ function makeCanvasControl(ctx, cb, options, kept, fail) {
     visible = d.visible !== false;
     canvas = d.canvas; dpr = d.dpr || 1; fit(d);
     resizeCbs.forEach(drop); visCbs.forEach(drop);
-    inCb = true;
-    try { cb(canvas, ctl); } finally { inCb = false; }
+    for (var i = 0; i < mine.length; i++) mine[i](); mine.length = 0;
+    var was = kept.cur; kept.cur = mine; inCb = true;
+    var r; try { r = cb(canvas, ctl); } finally { inCb = false; kept.cur = was; }
+    // A rejected native promise reaches fail(), as a post handler's does (thrown again, too).
+    if (r instanceof Promise && r.then === Promise.prototype.then) r.then(undefined, function (e) { try { fail(e); } finally { throw e; } });
   }
   function size(d) {
     if (!canvas) return;
@@ -1887,7 +1903,7 @@ function makeCanvasControl(ctx, cb, options, kept, fail) {
   ctl.dispose = function () {
     dead = true; skip = null; stop();
     offCanvas(); offSize(); offVis(); offHold();
-    resizeCbs.clear(); visCbs.clear();
+    resizeCbs.clear(); visCbs.clear(); mine.length = 0;
   };
   return ctl;
 }
@@ -2101,7 +2117,7 @@ class WorkerHandle {
     const d0 = dims();
     const off = canvasEl.transferControlToOffscreen();
     off.width = d0.w; off.height = d0.h;
-    this.post("lw:canvas", { canvas: off, w: d0.w, h: d0.h, dpr: d0.dpr, hold: false, p: 0 }, [off]);
+    this.post("lw:canvas", { canvas: off, w: d0.w, h: d0.h, dpr: d0.dpr, hold: false, p: 0, visible: !(doc && doc.hidden) }, [off]);
 
     const me = { end: null }, old = this._cv;
     const push = (type, d) => { if (this._cv === me) this.post(type, d); };
