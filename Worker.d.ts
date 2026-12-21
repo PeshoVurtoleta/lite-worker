@@ -3,7 +3,7 @@
  * @copyright Zahary Shinikchiev
  */
 
-/** Package version (1.5.0). Kept in three-place sync with package.json and CHANGELOG.md. */
+/** Package version (1.6.0). Kept in three-place sync with package.json and CHANGELOG.md. */
 export declare const VERSION: string;
 
 /** Options passed to {@link defineWorker}. */
@@ -797,7 +797,9 @@ export interface CanvasControl {
    * Register a resize listener, fired after `canvas.width`/`height` is applied (that clears the bitmap, also at an equal size). Returns an off function.
    * A message calls the listeners there at its start and those they add (one level); what an
    * added one adds, and a function that takes itself off and registers again, wait for the next
-   * message. A throw ends the walk. Added inside the callback, it is dropped at the next canvas;
+   * message. One that another listener takes off and registers again is called in that same walk
+   * (a second time if it had run already): with listeners `[P, Q]`, where `Q` takes `P` off and
+   * registers it again, two messages give P1 Q1 P1 Q2 P2. A throw ends the walk. Added inside the callback, it is dropped at the next canvas;
    * on ANOTHER control, it is dropped when the adding callback runs again, not by the adding
    * control's `dispose()`. Added inside a resize or visibility listener, or after an `await`
    * in the callback, it stays.
@@ -806,6 +808,9 @@ export interface CanvasControl {
   /**
    * Register a visibility listener: true when the tab is visible and the adoption is not paused. Returns an off function.
    * The same walk and drop rules as {@link CanvasControl.onResize}.
+   * While the adoption or the control is paused, the value is false at every call, though the tab
+   * is visible (`ctl.visible` is the tab alone); `adoption.pause()` and `resume()` call the
+   * listeners, `ctl.pause()` itself does not.
    */
   onVisibility(fn: (visible: boolean) => void): () => void;
   /**

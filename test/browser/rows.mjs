@@ -3,6 +3,8 @@
 // A row is { name, on, run(t) }; on: "both" pages, or only the "isolated" (COOP / COEP) or the "plain" one. Nothing here is
 // timed: the frame rows count round trips (a message sent before an answer is here when the answer is), the mailbox rows
 // wait for a record count and give up only when it stands still for STALL_MS.
+// The canvas rows order events against worker timer steps or animation frames, or count calls; none compares a clock.
+// A hidden tab is the page-level override the wave 8 audit used: document.hidden and a visibilitychange event.
 // frameEnds() and laneEnd() are the two worker bodies, so they use nothing from outside. Each also runs on the page, over the
 // handle: a row can then put either end on either thread.
 
@@ -81,6 +83,9 @@ function bench(lw, isolated) {
     lw, isolated, problems, notes, checks: 0, shared: isolated ? "shared" : "transfer",
     check(ok, what) { t.checks++; if (ok !== true) problems.push(what); return ok === true; },
     end() { for (const h of handles) h.destroy(); },
+    keep(h) { handles.push(h); return h; },  // a handle made without t.worker(), destroyed at the end too
+    // Until f() is true; false: it stayed false for STALL_MS.
+    waitFor: (f) => t.until(async () => ({ done: await f(), at: 0 })),
 
     worker(body) {
       const h = lw.defineWorker(body, { onError: (e) => problems.push("uncaught in the worker: " + e.message) }).spawn();
@@ -323,8 +328,260 @@ export const rows = [
         }
       }
     }
+  },
+
+  // canvas: one adopted canvas and its control in the worker. V13, V23: lane G (wave 8); the others: the wave 8 audit's cases,
+  // rows R4-R12 of its VERDICTS.md.
+
+  // requestAnimationFrame's time can lie before the now() that started the loop. 25 canvases, four resume() each, because one start does not always show it:
+  // Chromium mostly does for a frame() called at once, Firefox for a resume() at some moment between two frames.
+  {
+    name: "canvas: no frame() delta is below 0", on: "both",
+    async run(t) {
+      const N = 25, first = [], resumed = [], later = [];
+      for (let i = 0; i < N; i++) {
+        const canvas = canvasEl();
+        const h = t.worker((ctx) => {
+          let dts = [], ctl = null;
+          ctx.onCanvas((c, k) => { ctl = k; ctl.frame((dt) => { dts.push(dt); }); });
+          ctx.on("dts", () => dts);
+          ctx.on("again", (ms, reply) => { ctl.pause(); dts = []; setTimeout(() => { ctl.resume(); reply(1); }, ms); });
+        });
+        h.adoptCanvas(canvas);
+        for (let k = 0; k < 5; k++) {
+          if (k > 0) await h.call("again", (i + 3 * k) % 13);
+          let dts = [];
+          if (!await t.until(async () => { dts = await h.call("dts"); return { done: dts.length >= 4, at: dts.length }; })) { t.check(false, "the loop stood still after " + dts.length + " frames"); return; }
+          (k === 0 ? first : resumed).push(dts[0]); later.push(...dts.slice(1));
+        }
+        h.destroy(); canvas.remove();
+      }
+      for (const [dts, what] of [[first, "the first delta"], [resumed, "the first delta after resume()"], [later, "a later delta"]]) {
+        const low = dts.filter((d) => !(d >= 0));
+        t.check(low.length === 0, what + " is below 0 in " + low.length + " of " + dts.length + ", lowest " + Math.min(...dts));
+      }
+    }
+  },
+
+  // Each log gets "|" from a listener before the two, so it shows which message reached which of them.
+  {
+    name: "canvas: a listener that removes itself does not hide the next one", on: "both",
+    async run(t) {
+      const canvas = canvasEl();
+      const h = t.worker((ctx) => {
+        const log = { onResize: "", onVisibility: "" };
+        ctx.onCanvas((c, ctl) => {
+          for (const on of Object.keys(log)) {
+            ctl[on](() => { log[on] += "|"; });
+            const off = ctl[on](() => { log[on] += "A"; off(); });
+            ctl[on](() => { log[on] += "B"; });
+          }
+        });
+        ctx.on("log", () => log);
+      });
+      const adoption = h.adoptCanvas(canvas);
+      adoption.resize(); adoption.pause(); adoption.resume();     // one message each at least; the answer comes behind them
+      const log = await h.call("log");
+      for (const on of Object.keys(log)) t.check(/^\|AB(\|B)*$/.test(log[on]), on + ": the log is " + (log[on] || "empty") + ", not |AB|B...");
+      canvas.remove();
+    }
+  },
+
+  // R4 (V104). A count, not a time: a 5 ms loop armed before 20 worker timer steps of 5 ms ticks about 20 times in them if it runs.
+  {
+    name: "canvas: a control made in a hidden tab starts hidden", on: "both",
+    async run(t) {
+      const hide = hiding();
+      const h = t.worker((ctx) => {
+        let got = 0, ticks = 0;
+        const A = ctx.onCanvas(() => { got++; });
+        ctx.on("got", () => got);
+        ctx.on("aVis", () => A.visible);
+        ctx.on("makeB", () => { const B = ctx.onCanvas(() => {}), v = B.visible; B.frame(() => { ticks++; }, { interval: 5 }); return v; });
+        ctx.on("window", () => new Promise((r) => { const t0 = ticks; let n = 0; const s = () => { if (++n >= 20) r(ticks - t0); else setTimeout(s, 5); }; setTimeout(s, 5); }));
+      });
+      h.adoptCanvas(canvasEl());
+      if (!t.check(await t.waitFor(async () => await h.call("got") >= 1), "setup: the canvas did not come")) return;
+      hide(true);
+      if (!t.check(await t.waitFor(async () => await h.call("aVis") === false), "setup: the first control never saw the tab hidden")) return;
+      const v = await h.call("makeB"), ticks = await h.call("window");
+      t.check(v === false, "a control made in a hidden tab, while another holds the canvas, reads visible " + v);
+      t.check(ticks === 0, "its 5 ms loop ticked " + ticks + " times in 20 timer steps of a hidden tab");
+      hide(false);
+    }
+  },
+
+  // R5 (V105).
+  {
+    name: "canvas: ctl.visible in the callback of a canvas adopted in a hidden tab", on: "both",
+    async run(t) {
+      const hide = hiding();
+      const h = t.worker((ctx) => { const seen = []; ctx.onCanvas((c, k) => { seen.push(k.visible); }); ctx.on("seen", () => seen); });
+      hide(true);
+      for (let i = 1; i <= 2; i++) {
+        h.adoptCanvas(canvasEl());
+        let seen = [];
+        if (!t.check(await t.waitFor(async () => (seen = await h.call("seen")).length >= i), "setup: canvas " + i + " did not come")) return;
+        t.check(seen[i - 1] === false, "canvas " + i + ": inside the callback ctl.visible is " + seen[i - 1] + " in a hidden tab");
+      }
+      hide(false);
+    }
+  },
+
+  // R6 (V106, V116). Order, not time. (1) A 20 ms loop that replaces one of 100 s must tick before 50 worker timer steps of
+  // 20 ms end: it is armed before them, and the old loop's next tick is 100 s away (100x the window). (2) A 100 s loop that
+  // replaces a running rAF loop from a message must not tick before the worker's own third animation frame after the call:
+  // the old loop's frame, asked for before, would come at the first.
+  {
+    name: "canvas: a new frame() drops the old loop's pending frame", on: "both",
+    async run(t) {
+      const h = t.worker((ctx) => {
+        let got = 0, n = 0;
+        const A = ctx.onCanvas(() => { got++; });
+        ctx.on("got", () => got);
+        ctx.on("raf", () => typeof requestAnimationFrame === "function");
+        ctx.on("slowToFast", () => new Promise((r) => {
+          let fast = 0, i = 0;
+          A.frame(() => {}, { interval: 100000 });
+          const stop = A.frame(() => { fast++; }, { interval: 20 });
+          const s = () => { if (++i >= 50) { stop(); r(fast); } else setTimeout(s, 20); };
+          setTimeout(s, 20);
+        }));
+        ctx.on("start", () => { A.frame(() => { n++; }); return 1; });
+        ctx.on("n", () => n);
+        ctx.on("replace", () => new Promise((r) => {
+          let slow = 0, i = 0;
+          A.frame(() => { slow++; }, { interval: 100000 });
+          const s = () => { if (++i >= 3) r(slow); else requestAnimationFrame(s); };
+          requestAnimationFrame(s);
+        }));
+      });
+      h.adoptCanvas(canvasEl());
+      if (!t.check(await t.waitFor(async () => await h.call("got") >= 1), "setup: the canvas did not come")) return;
+      const fast = await h.call("slowToFast");
+      t.check(fast >= 1, "a 20 ms loop that replaced a 100 s one ticked " + fast + " times in 50 timer steps of 20 ms");
+      if (!t.check(await h.call("raf"), "setup: no requestAnimationFrame in the worker")) return;
+      await h.call("start");
+      if (!t.check(await t.waitFor(async () => await h.call("n") >= 3), "setup: the rAF loop does not run")) return;
+      const slow = await h.call("replace");
+      t.check(slow === 0, "a 100 s loop that replaced a running rAF loop ticked " + slow + " times in 3 animation frames");
+    }
+  },
+
+  // R7 (V107). Counts per resize message: the listener outside any callback counts the messages.
+  {
+    name: "canvas: a listener one control's callback puts on another is dropped at its next canvas", on: "both",
+    async run(t) {
+      const h = t.worker((ctx) => {
+        const n = { cbs: 0, own: 0, other: 0, sizes: 0 };
+        const A = ctx.onCanvas(() => {});
+        A.onResize(() => { n.sizes++; });
+        ctx.onCanvas((c, k) => { n.cbs++; k.onResize(() => { n.own++; }); A.onResize(() => { n.other++; }); });
+        ctx.on("n", () => ({ ...n }));
+        ctx.on("reset", () => { n.own = 0; n.other = 0; n.sizes = 0; });
+      });
+      let last = null, n = null;
+      for (let i = 1; i <= 3; i++) {
+        last = h.adoptCanvas(canvasEl());
+        if (!t.check(await t.waitFor(async () => (await h.call("n")).cbs >= i), "setup: no callback for canvas " + i)) return;
+      }
+      await h.call("reset");
+      last.resize();
+      if (!t.check(await t.waitFor(async () => (n = await h.call("n")).sizes >= 1), "setup: no resize came")) return;
+      t.check(n.own === n.sizes, "the callback's listener on its own control: " + n.own + " calls for " + n.sizes + " resize(s)");
+      t.check(n.other === n.sizes, "the callback's listener on the other control, after 3 canvases: " + n.other + " calls for " + n.sizes + " resize(s)");
+    }
+  },
+
+  // R10 (V110). Order: the worker sets `threw` just before the throw; the error is posted in the microtasks after it, so before
+  // the answer to the call that reads `threw`. The engine throws a rejection again after it reported it (as for a post handler),
+  // which Chromium shows as a page error; each body handles it, as an app would.
+  {
+    name: "canvas: an async callback's error reaches h.on(\"error\")", on: "both",
+    async run(t) {
+      const bodies = {
+        sync: (ctx) => { let threw = false; ctx.on("threw", () => threw); self.addEventListener("unhandledrejection", (e) => { if (/^cb-/.test(e.reason && e.reason.message)) e.preventDefault(); }); ctx.onCanvas(() => { threw = true; throw new Error("cb-sync"); }); },
+        before: (ctx) => { let threw = false; ctx.on("threw", () => threw); self.addEventListener("unhandledrejection", (e) => { if (/^cb-/.test(e.reason && e.reason.message)) e.preventDefault(); }); ctx.onCanvas(async () => { threw = true; throw new Error("cb-before"); }); },
+        after: (ctx) => { let threw = false; ctx.on("threw", () => threw); self.addEventListener("unhandledrejection", (e) => { if (/^cb-/.test(e.reason && e.reason.message)) e.preventDefault(); }); ctx.onCanvas(async () => { await null; threw = true; throw new Error("cb-after"); }); },
+        late: (ctx) => {
+          let threw = false; ctx.on("threw", () => threw); self.addEventListener("unhandledrejection", (e) => { if (/^cb-/.test(e.reason && e.reason.message)) e.preventDefault(); });
+          ctx.on("go", async () => { await null; ctx.onCanvas(async () => { await null; threw = true; throw new Error("cb-late"); }); });
+        }
+      };
+      for (const k of Object.keys(bodies)) {
+        const errs = [], said = [];
+        const h = t.keep(t.lw.defineWorker(bodies[k], { onError: (e) => said.push(e.message) }).spawn());
+        h.on("error", (e) => errs.push(e && e.message));
+        h.adoptCanvas(canvasEl());
+        if (k === "late") h.post("go");
+        if (!t.check(await t.waitFor(async () => await h.call("threw")), k + ": setup: the callback did not throw")) continue;
+        t.check(errs.join() === "cb-" + k, k + ": h.on(\"error\") got [" + errs.join() + "], onError [" + said.join() + "]");
+      }
+    }
+  },
+
+  // R11 (V111). Counts, as in R4: 20 worker timer steps of 5 ms, visible, hidden, then with the adoption paused.
+  {
+    name: "canvas: frame() after dispose() starts nothing", on: "both",
+    async run(t) {
+      const hide = hiding();
+      const h = t.worker((ctx) => {
+        let got = 0, ticks = 0;
+        const A = ctx.onCanvas(() => { got++; }), B = ctx.onCanvas(() => {});   // B: a live control, to see the hide arrive
+        ctx.on("got", () => got);
+        ctx.on("bVis", () => B.visible);
+        ctx.on("go", () => { A.dispose(); A.frame(() => { ticks++; }, { interval: 5 }); return 1; });
+        ctx.on("window", () => new Promise((r) => { const t0 = ticks; let n = 0; const s = () => { if (++n >= 20) r(ticks - t0); else setTimeout(s, 5); }; setTimeout(s, 5); }));
+      });
+      const a = h.adoptCanvas(canvasEl());
+      if (!t.check(await t.waitFor(async () => await h.call("got") >= 1), "setup: the canvas did not come")) return;
+      await h.call("go");
+      const visible = await h.call("window");
+      hide(true);
+      if (!t.check(await t.waitFor(async () => await h.call("bVis") === false), "setup: the live control never saw the tab hidden")) return;
+      const hidden = await h.call("window");
+      hide(false); a.pause();
+      const paused = await h.call("window");
+      t.check(visible + hidden + paused === 0, "a loop started after dispose() ticked " + visible + " / " + hidden + " / " + paused + " times (visible / hidden / paused) in 20 timer steps each");
+    }
+  },
+
+  // R12 (V112): a removeEventListener that throws once, as foreign code may. The second half is order: the visibility message
+  // of an adoption is posted with it, so it is there one round trip after its callback ran. By design adoptCanvas() still
+  // throws that error, after the new canvas is sent and wired.
+  {
+    name: "canvas: teardown when removeEventListener throws", on: "both",
+    async run(t) {
+      const rm = window.removeEventListener;
+      const throwOnce = () => { window.removeEventListener = function () { window.removeEventListener = rm; throw new Error("rm-throws"); }; };
+      const h = t.lw.defineWorker((ctx) => { ctx.on("ping", () => 1); }).spawn();
+      h.adoptCanvas(canvasEl());
+      throwOnce();
+      let threw = "nothing", spawned = true;
+      try { h.destroy(); } catch (e) { threw = e.message; }
+      window.removeEventListener = rm;
+      try { h.spawn(); } catch (e) { spawned = false; }
+      t.check(h.destroyed === true && !spawned, "destroy() with a throwing removeEventListener (it threw " + threw + "): destroyed " + h.destroyed + ", spawn() " + (spawned ? "works" : "throws"));
+      try { h.destroy(); } catch (e) {}
+      const g = t.worker((ctx) => { const vis = [0, 0, 0]; let cbs = 0; ctx.onCanvas((c, k) => { const i = ++cbs; k.onVisibility(() => { vis[i]++; }); }); ctx.on("n", () => ({ vis, cbs })); });
+      g.adoptCanvas(canvasEl());
+      throwOnce();
+      try { g.adoptCanvas(canvasEl()); } catch (e) {}
+      window.removeEventListener = rm;
+      if (!t.check(await t.waitFor(async () => (await g.call("n")).cbs >= 2), "setup: the second canvas did not come")) return;
+      const n = await g.call("n");
+      t.check(n.vis[2] >= 1, "a second adoptCanvas() whose old adoption threw at its end: its canvas got " + n.vis[2] + " visibility messages");
+    }
   }
 ];
+
+// A canvas on the page; hiding() -> hide(v): the page says the tab is hidden (v true) or not, as the audit's harness did.
+function canvasEl() { const c = document.createElement("canvas"); c.style.width = "100px"; c.style.height = "50px"; document.body.append(c); return c; }
+function hiding() {
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  return (v) => { hidden = v; document.dispatchEvent(new Event("visibilitychange")); };
+}
 
 // In the page: one row on one engine. A throw is a problem like any other.
 export async function runRow(name, engine) {

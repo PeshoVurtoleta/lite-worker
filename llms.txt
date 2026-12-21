@@ -28,13 +28,13 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
   via transfer, never structured-cloned. Use for 60fps traffic (sim frames,
   audio sample blocks, pixel buffers). Receipt is not free: the library's dispatch of one
   message allocates ~104 B on the main thread, ~168 B in the worker (Node 26.8.2, measured
-  2026-12-21); a reply envelope ~48 B on the main thread (its id matched no pending call()).
+  2026-12-21, 3 runs); a reply envelope ~48 B on the main thread (its id matched no pending call()).
 - typed (control plane): `{t,i,d}` envelope. Use for init/config/request-response.
   `call()` allocates a Promise + a pending-map entry, so it is NOT for per-frame use.
 
 ## Core API (main thread)
 
-- `VERSION: string` -- the package version constant (currently `"1.5.0"`), kept in
+- `VERSION: string` -- the package version constant (currently `"1.6.0"`), kept in
   three-place sync with package.json and CHANGELOG.md. Named export from Worker.js.
 - `defineWorker(moduleFn, options?) -> WorkerHandle`
   - `moduleFn(ctx)` is `.toString()`-serialized into a Blob URL. It MUST be
@@ -175,7 +175,7 @@ of queueing, so a slow consumer cannot make memory grow.
 - `dropped`: shared mode counts, at each read, the frames published since this consumer
   attached that it never saw; the ring counts frames replaced before they were read. On the
   move from the ring to shared memory, a ring frame never read is not counted. A consumer
-  that has not read for 2^31 or more frames adds nothing to it.
+  whose lag is 2^31 to 2^32 - 1 frames (mod 2^32) adds nothing to it.
   A `read()` that meets a publish can leave `hasNew` true for the frame it just gave;
   `readInto()` does not.
 - Replacing an end, on the same transport:
@@ -367,11 +367,13 @@ gets, with the OffscreenCanvas and a control `ctl`:
   frame() starts nothing and returns a stop fn that does nothing.
 - `ctl.pause()`, `ctl.resume()`, `ctl.dispose()`.
 - A control made while the tab is hidden, after a canvas came, starts with `ctl.visible`
-  false (its loop waits for the tab; before the first canvas it reads true); so does the callback of a canvas adopted in a hidden tab, the first one too.
+  false (its loop waits for the tab; before the first canvas it reads true); so does the
+  callback of a canvas adopted in a hidden tab, the first one too.
 - A resize or visibility message calls the listeners there at its start and those they add
   (one level); what an added one adds, and a function that takes itself off and registers
-  again, wait for the next message; one that another listener re-registers runs again in
-  that walk (listeners [P, Q], Q takes P off and registers it again: P1 Q1 P1 Q2 P2). A throw ends the walk.
+  again, wait for the next message; one that another listener re-registers is called in
+  that same walk (a second time if it had run already; listeners [P, Q], Q takes P off and
+  registers it again: P1 Q1 P1 Q2 P2). A throw ends the walk.
 
 Rules:
 - A pause (from either side) holds through hide / show until a resume() from either side or
@@ -380,8 +382,8 @@ Rules:
   the new canvas. Listeners added inside `cb` are dropped first; so are those `cb` added on
   ANOTHER control, when `cb` runs again (dispose() of the adding control does not remove them:
   use the off fn they returned; added inside a resize or visibility listener, or after an
-  await in `cb`, they stay); those added outside `cb`, or after an await in it, stay. A running loop goes on until frame() is called again. Put
-  ctx.on() outside `cb`.
+  await in `cb`, they stay); those added outside `cb`, or after an await in it, stay. A
+  running loop goes on until frame() is called again. Put ctx.on() outside `cb`.
 - onCanvas() called after the canvas came (after an await), on a canvas no control has used:
   `cb` runs right after it returns, with the newest size, visibility and pause, then its
   first onVisibility and onResize calls follow, as for an early control. ctl.pause() before
@@ -396,8 +398,9 @@ Rules:
   A late onCanvas() on a canvas that no control has used gets the same two steps: its first
   resize clears what the callback drew. Two controls made before the first canvas each clear it at
   every resize: draw from the one made last; of two that wait for a later canvas only the
-  first clears it. With two controls on one canvas use setTransform(): a
-  relative scale() adds up.
+  first clears it. When two controls share a canvas
+  (two made in one run after it came, or one made before it and one waiting), start each
+  draw with setTransform(); a relative scale() adds up.
 - If the old adoption's teardown throws, the new canvas is wired anyway (unless that teardown
   itself called terminate(), destroy() or adoptCanvas()) and the error then comes out of
   adoptCanvas() (the wiring's error wins if both throw).
@@ -468,7 +471,8 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 - Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, `mailbox`, and the default export `defineWorker`; methods `handle.frameChannel`, `handle.mailbox`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.mailbox`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
 - Worker.d.ts -- full strict TypeScript declarations.
 - demo/oscilloscope.html -- off-thread waveform synthesis; tab 1 dogfoods `frameChannel` (worker produces, main draws, latest-wins), tab 2 dogfoods `adoptCanvas` (worker draws to a transferred canvas, main idle). In the repository, not shipped in the npm tarball.
-- bench/frame-soak.mjs -- fast-producer/slow-consumer soak proving bounded memory + latest-wins (not shipped in the npm tarball).
+- bench/frame-soak.mjs -- fast-producer/slow-consumer soak: reports memory, latest-wins and throughput over a long run (not gated;
+  not shipped in the npm tarball).
 - bench/RESULTS.md (and the full reports in bench/results/) -- the mailbox and call() measured beside postMessage, Comlink, ringbuf.js and sabcom, with the rows where lite-worker loses; bench/mailbox-ab/ and bench/compare/ are the harnesses (not shipped in the npm tarball).
 - bench/gc-gate.mjs -- release gates via @zakkster/lite-gc-profiler: 10k-frame retention soak (both directions, both modes), spawn/destroy orphan check, bundle guard. `npm run gate`.
 

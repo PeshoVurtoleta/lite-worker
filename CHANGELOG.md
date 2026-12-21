@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-21
+
 ### Changed
 
 - **Typings.** `ctx.onCanvas()` returns a `PendingCanvasControl`, whose `canvas` is `null`
   until the canvas arrives. The control that the callback gets is unchanged. Code that
-  stores the returned one as a `CanvasControl` has to name the new type, which accepts
-  both. Code that reads `canvas` from the returned
-  one, also inside the callback, has to use the callback's control or check for `null`.
+  stores the returned one as a `CanvasControl` has to name the new type, which accepts both.
+  Code that reads `canvas` from the returned one, also inside the callback, has to use the
+  callback's control or check for `null`.
 - `dispose()` of a ring `frameChannel` consumer that had a frame posts one `lw:fc:hello`.
 - A `frameChannel` consumer whose user transfers a frame's buffer away no longer throws at
   the next frame. The buffer is lost: after `count` of them `produce()` returns `false`
@@ -22,17 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   384 bytes cannot be allocated. Nothing is registered or posted.
 - Two ring channels of one byte length in opposite directions on one transport, which the
   README rules out: in some cases that ended in uncaught errors, and buffers now go back and
-  forth without end.
+  forth without end (seen in probes, not pinned by a test; LEDGER E15).
 - A `frameChannel` producer with `mode: "shared"` whose only consumers have `mode:
   "transfer"` returns `false` from `produce()`; it returned `true`.
-- `count` of a consumer is its own until it attaches to shared memory, then that producer's; `mode`
-  and `shared` of an `"auto"` producer can change once. A consumer's `mode` follows the
-  producer it reads, and can change each time.
-- Two `frameChannel`s of one byte length in the same direction on one transport, one `"auto"` and one
-  `"transfer"`, worked side by side in shared memory and on the ring, and no longer do: the
-  `"auto"` channel's consumer then reads the other channel's frames, while `produce()`
-  returns `true` and there is no error. The README already asks for a byte length of its own
-  for every channel.
+- `count` of a consumer is its own until it attaches to shared memory, then that producer's;
+  `mode` and `shared` of an `"auto"` producer can change once. A consumer's `mode` follows
+  the producer it reads, and can change each time.
+- Two `frameChannel`s of one byte length in the same direction on one transport, one
+  `"auto"` and one `"transfer"`, worked side by side in shared memory and on the ring, and
+  no longer do: the `"auto"` channel's consumer then reads the other channel's frames, while
+  `produce()` returns `true` and there is no error (seen in a probe, not pinned by a test;
+  LEDGER E15). The README already asks for a byte length of its own for every channel.
 - A second `adoptCanvas()` on a live worker runs the `onCanvas()` callback again, so the
   callback runs once for each canvas. `onResize` and `onVisibility` listeners added inside
   it are dropped first. The first adoption ends: its `pause()`, `resume()` and `resize()`
@@ -65,12 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first, so it stays destroyed and `spawn()` throws, even inside that foreign code; it then
   clears its `on()` / `onRaw()` handlers and `frameChannel` ends, and the error comes out of
   it. An adoption's teardown runs all three removals when one throws; its error comes out
-  (when more than one throws, the last one's). A second `adoptCanvas()` runs the old
+  (when more than one throws, the last one's: by reading, not tested). A second `adoptCanvas()` runs the old
   teardown first, then wires the new canvas anyway, unless that teardown already ended the
   new adoption (`terminate()`, `destroy()` or a newer `adoptCanvas()` called from inside
-  it); then the foreign error comes out of
-  `adoptCanvas()`. If the old teardown and the new wiring both throw, the wiring's error
-  comes out. Before, a throw left handlers, channels and listeners behind.
+  it); then the foreign error comes out of `adoptCanvas()`. If the old teardown and the new
+  wiring both throw, the wiring's error comes out (by reading, not tested). Before, a throw left handlers, channels
+  and listeners behind.
 - `frameChannel` ring: two consumers of one channel alive at once no longer stop it. The
   second one threw an uncaught error from its second frame on, and after the old one's
   `dispose()` `produce()` soon returned `false` for good. Now both read every frame. (A
@@ -85,13 +87,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settle on shared memory alone: `produce()` returned `true` and no frame ever arrived, with
   no error (1.4.0 and 1.5.0). The consumer now takes the producer's `count`; a `mode:
   "transfer"` consumer refuses shared memory, and an `"auto"` producer then goes to the ring
-  and sends its newest frame again (not at exactly 2^32 published frames: nothing is sent then).
+  and sends its newest frame again (not at exactly 2^32 published frames: nothing is sent
+  then; a known limit, not pinned by a test).
 - `frameChannel`: a shared consumer whose producer has ended follows a ring producer, also
   one that was built and used before the old one's `dispose()`.
 - `frameChannel`: `published`, `received`, `lastFrame`, `dropped` and `hasNew` are right past
   2^31 frames in shared mode. `published` and `lastFrame` went negative, `received` read 0,
   `hasNew` stayed `false`, and `dropped` missed the frames at the wrap. Not for a consumer
-  that has not read for 2^31 or more frames: it adds nothing to `dropped`.
+  whose lag is 2^31 to 2^32 - 1 frames (mod 2^32): it adds nothing to `dropped` (a known limit, not pinned by a test).
 - `frameChannel`: `dispose()` inside a shared `fill()` makes that `produce()` return
   `false`; it threw a `TypeError`.
 - `adoptCanvas()` before `spawn()` transferred the canvas and lost it. It throws before the
@@ -157,7 +160,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffers; 11 boundary cases of overlapping ring consumers, destroyed handles and mailbox
   positions; the README's quick start, run as printed.
 - 51 more tests hold the `frameChannel`, `mailbox()` and `terminate()` changes above.
-- 42 more tests in `test/Worker.test.js` hold the canvas changes above (a late `onCanvas()`, a second canvas, a pause, a waiting control, a listener that registers again, the loop, retention). `npm test` runs 820 tests.
+- 42 more tests in `test/Worker.test.js` hold the canvas changes above (a late `onCanvas()`, a second canvas, a pause,
+  a waiting control, a listener that registers again, the loop, retention).
+- 20 more tests (`test/frame-switch.test.js`): a `frameChannel` that goes from shared memory to the ring, byte for
+  byte at 1 to 4,097 bytes, with `onFrame`, an `onFrame` that throws, a reader between every two messages, the
+  counters at 2^32, and on real threads over `terminate()` and `spawn()`; a hello that carries data is an answer,
+  and a mark of another size is not answered.
+- 19 more tests (W8-E5-* in `test/Worker.test.js` and `test/handlers.test.js`): the dispatch count bound of `ctx.on()`,
+  `ctx.onRaw()`, `handle.on()`, `handle.onRaw()` and `handle.on("error")`, and the teardown of a canvas adoption whose
+  removal throws.
+- 8 more tests (W8-E6-2a to 2h, `test/Worker.test.js`): the resize and visibility walk, a waiting control in a hidden
+  tab, `ctl.visible` in the first callback, `frame()` replacing a loop, listeners put on another control, a rejecting
+  async callback, `frame()` on a disposed control.
+- 11 more tests (`test/Worker.test.js`): W8-E4-qa-1 to 8, canvas edges (sizes of 0 and at the int32 limits, a waiting
+  control disposed twice, `terminate()` and `spawn()` while a control waits, the pause variants, `onCanvas()` inside an
+  `onResize` listener); W8-E6-limit-1 to 3 pin the listener limits the README states (a listener put on another control,
+  one added inside a listener, one added after an `await`).
+- `npm run browser` (`test/browser/run.mjs`) and a job in `.github/workflows/ci.yml` run `frameChannel`, `mailbox()`
+  and `adoptCanvas()` with real workers in headless Chromium and Firefox, on a page with cross-origin isolation and on
+  one without, each row with a control that must fail. The nine canvas rows hold the canvas fixes above (a hidden tab
+  as the page reports it: `document.hidden` and `visibilitychange`). Correctness only, nothing is timed. New
+  devDependency: playwright-core 1.62.1, pinned. Nothing of it ships.
+- Torture tier FT may read for up to 90 s on a slow host instead of failing at 20 s; its floor is unchanged. Its stop
+  rule has eight controls. Tier M7: a late `messageerror` after `terminate()` must reach no handler.
+  `npm run import-audit` removes its temp directory on SIGINT, SIGTERM or SIGHUP (not tested).
+- `npm test` runs 831 tests: 656 (1.5.0) + 24 + 51 + 42 + 20 + 19 + 8 + 11.
 - `npm run check` compiles the README's quick start, and most of its other snippets, as TypeScript.
 - `npm run gate`: the size guard allows `Worker.js` 160 KiB (was 128), the raw file as shipped.
 
@@ -811,6 +838,7 @@ Initial release -- the inline worker core.
 - Phosphor oscilloscope demo: off-thread waveform synthesis with double-buffered
   transferable ping-pong and a zero-allocation render loop.
 
+[1.6.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.6.0
 [1.5.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.5.0
 [1.4.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.4.0
 [1.3.4]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.3.4

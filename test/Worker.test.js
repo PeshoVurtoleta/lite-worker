@@ -4493,14 +4493,16 @@ test("W8-E5-3a. destroy() when the adoption's removeEventListener throws: the er
   // from inside the foreign throw: already dead (not marked in a finally), spawn() refuses and starts no worker
   const w = globalThis.window, rm0 = w.removeEventListener; let k = 0, mid = null, sp = null;
   w.removeEventListener = (t, fn) => { rm0(t, fn); if (!k++) { mid = R.h.destroyed; try { R.h.spawn(); } catch (e) { sp = e; } throw new Error("e3 rm"); } };
-  try { assert.throws(() => R.h.destroy(), /e3 rm/, "the foreign error comes out of destroy()"); } finally { if (R.h._worker) R.h._worker.terminate(); }   // a broken build must not leave a loopback worker
-  assert.equal(mid, true, "destroyed is already true while the foreign teardown runs");
-  assert.match(String(sp && sp.message), /destroy/i, "spawn() from inside the teardown throws the destroyed error");
-  assert.equal(R.h.spawned, false, "that spawn() started no worker");
-  assert.equal(R.h.destroyed, true, "destroyed is true although terminate() threw");
-  assert.throws(() => R.h.spawn(), /destroy/i, "a destroyed handle does not spawn() again");
-  assert.deepEqual(w8f21sizes(R.h), [0, 0, 0], "on() / onRaw() handlers and frame channels are cleared whatever terminate() threw");
-  assert.equal(E.live(), "0/0/0", "every removal ran: the visibility listener and the observer are gone too");
+  try {   // finally: a broken build (a spawn() that got through, in the hook or after it) must not leave a loopback worker
+    assert.throws(() => R.h.destroy(), /e3 rm/, "the foreign error comes out of destroy()");
+    assert.equal(mid, true, "destroyed is already true while the foreign teardown runs");
+    assert.match(String(sp && sp.message), /destroy/i, "spawn() from inside the teardown throws the destroyed error");
+    assert.equal(R.h.spawned, false, "that spawn() started no worker");
+    assert.equal(R.h.destroyed, true, "destroyed is true although terminate() threw");
+    assert.throws(() => R.h.spawn(), /destroy/i, "a destroyed handle does not spawn() again");
+    assert.deepEqual(w8f21sizes(R.h), [0, 0, 0], "on() / onRaw() handlers and frame channels are cleared whatever terminate() threw");
+    assert.equal(E.live(), "0/0/0", "every removal ran: the visibility listener and the observer are gone too");
+  } finally { w.removeEventListener = rm0; if (R.h._worker) R.h._worker.terminate(); }
 }));
 
 test("W8-E5-3b. me.end() with the first removal throwing still removes the other two (dispose(), terminate())", () => e2run(async (E) => {
@@ -4554,5 +4556,224 @@ test("W8-E5-3d. terminate(), destroy() or adoptCanvas() called from the old tear
     w.removeEventListener = (t, fn) => { rm(t, fn); if (!n++) { f(R.h); throw new Error("e3 re-" + name); } };
     try { assert.throws(() => R.h.adoptCanvas(e2fake()), new RegExp("e3 re-" + name), name + ": the foreign error comes out"); } finally { w.removeEventListener = rm; }
     assert.equal(E.live(), want, name + ": what stays wired (the superseded adoption must not)");
+  }
+}));
+
+// ===========================================================================
+// W8-E4-qa-<n> (wave 8, lane E4 qa; lane Z unit e1): ported from .handoff/lanes-w8/E4/qa/boundary.test.mjs (QA-1 .. QA-6).
+// Expected values come from E2/PLAN.md, E3/PLAN-DELTA.md, E4/PLAN-DELTA.md (O12a-e) and the rulings Q-E3-1 ("Only an
+// untaken one"), Q-E4-1 ("Wait"), not from a run. The source's observation lines (obs) are dropped; the e2run rig is this file's.
+// Skipped: the "old adoption's pause() while a control waits and does not pause itself" leg of QA-5 (W8-E4-6 pins it exactly:
+// 2 frames). All other rows are new (no existing test pins 1x1 / dpr 3, int32-edge widths, double dispose of a waiting
+// control, three canvases with an immediate dispose, terminate()+spawn() with a waiting control, a waiting control's own
+// pause() against the old adoption's pause/resume, or onCanvas() inside an onResize listener). Regression pins: green on
+// the build they were written against (a33c42e0), they close the boundary.
+// ===========================================================================
+const e4qfake = (rw, rh) => { const c = e2fake(1, 1); c.rw = rw; c.rh = rh; return c; };   // e2fake turns 0 into 100: set the size after
+
+test("W8-E4-qa-1. a 1x1 element (and a 0x0 one) at dpr 3, maxDpr 3: canvas 3x3 / 1x1 dpr 3, p is never 0, so a late control waits; an untaken one replays", () => e2run(async (E) => {
+  E.dpr = 3;
+  for (const [tag, rw, rh, ew] of [["1x1", 1, 1, 3], ["0x0", 0, 0, 1], ["0.2x0.2", 0.2, 0.2, 1]]) {
+    const R = E.rig(), X = R.X, seen = [], late = [];
+    X.ctx.onCanvas((c, k) => { seen.push([c.width, c.height, k.dpr]); });
+    await e2adopt(R, e4qfake(rw, rh), { maxDpr: 3 });
+    X.ctx.onCanvas((c, k) => { late.push([c.width, c.height, k.dpr]); }); await e2flush();
+    const lateFirst = late.length;
+    await e2adopt(R, e4qfake(rw, rh), { maxDpr: 3 }); await e2flush();
+    assert.deepEqual(seen, [[ew, ew, 3], [ew, ew, 3]], tag + ": the early control sees " + ew + "x" + ew + " at dpr 3 at each canvas");
+    assert.equal(lateFirst, 0, tag + ": a control made on the taken " + ew + "-wide canvas waits (kept.p = " + ew + ", never 0)");
+    assert.deepEqual(late, [[ew, ew, 3]], tag + ": the waiting control gets the next canvas once");
+  }
+  // untaken 1x1 canvas (no control yet): the late control replays it (Q-E3-1 "Only an untaken one")
+  const R = E.rig(), X = R.X, got = [];
+  await e2adopt(R, e4qfake(1, 1), { maxDpr: 3 });
+  X.ctx.onCanvas((c, k) => { got.push([c.width, c.height, k.dpr]); }); await e2flush();
+  assert.deepEqual(got, [[3, 3, 3]], "untaken 1x1 at dpr 3: the late control replays it once");
+}));
+
+test("W8-E4-qa-2. element widths at the int32 edges (2^30, 2^31-1, 2^31, 2^32-1, 2^32, 2^53-1, 2^53, -1, -0, NaN): the canvas width is an integer >= 1 and a late control waits", () => e2run(async (E) => {
+  for (const rw of [2 ** 30, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 53 - 1, 2 ** 53, -1, -0, NaN, 1]) {
+    const R = E.rig(), X = R.X; let w0 = null, late = 0;
+    X.ctx.onCanvas((c) => { w0 = c.width; });
+    await e2adopt(R, e4qfake(rw, 1));
+    X.ctx.onCanvas(() => { late++; }); await e2flush();
+    assert.ok(Number.isInteger(w0) && w0 >= 1, "rw " + rw + ": canvas width " + w0 + " is an integer >= 1");
+    assert.equal(late, 0, "rw " + rw + ": a control made on the taken canvas waits");
+  }
+}));
+
+test("W8-E4-qa-3. a waiting control disposed (twice), then a second canvas: no callback, no write", () => e2run(async (E) => {
+  for (const keep1 of [true, false]) {
+    const R = E.rig(), X = R.X; let n = 0;
+    E.wcount(R);
+    const c1 = X.ctx.onCanvas(() => {});
+    await e2adopt(R, e4qfake(40, 20));
+    const w = X.ctx.onCanvas(() => { n++; }); await e2flush();
+    w.dispose(); w.dispose();                                 // duplicate dispose
+    await e2flush();
+    if (!keep1) c1.dispose();
+    X.w.length = 0;
+    await e2adopt(R, e4qfake(90, 20)); await e2flush();
+    assert.equal(n, 0, "the disposed waiting control: no callback");
+    assert.deepEqual(X.w, keep1 ? [90] : [], keep1 ? "only control 1 writes the second canvas (1 write)" : "nobody writes the second canvas");
+    assert.equal(X.errs.length, 0, "no error");
+  }
+}));
+
+test("W8-E4-qa-4. three canvases in a row, a waiting control made at each and disposed at once in its callback: 1 callback per canvas, no loop", () => e2run(async (E) => {
+  for (const holder of [true, false]) {
+    const R = E.rig(), X = R.X, log = [];
+    if (holder) X.ctx.onCanvas(() => {});                      // control 1 takes every canvas
+    for (let i = 0; i < 3; i++) {
+      await e2adopt(R, e4qfake(40 + i, 20));
+      const tag = i;
+      X.ctx.onCanvas((c, k) => { log.push(tag + ":" + c.width); k.dispose(); k.dispose(); });
+      await e2flush();
+    }
+    await e2adopt(R, e4qfake(43, 20)); await e2flush();
+    await e2adopt(R, e4qfake(44, 20)); await e2flush();
+    // holder: each waits out its own canvas (Q-E4-1) and takes the next one; no holder: each replays its own untaken canvas (Q-E3-1)
+    assert.deepEqual(log, holder ? ["0:41", "1:42", "2:43"] : ["0:40", "1:41", "2:42"], (holder ? "with" : "without") + " a holder");
+  }
+}));
+
+test("W8-E4-qa-5. terminate() + spawn() while a control waits: the new worker's first canvas goes to a control made in the new worker only", () => e2run(async (E) => {
+  for (const lateNew of [false, true]) {
+    const R = E.rig(), X = R.X, log = [];
+    X.ctx.onCanvas(() => {});
+    await e2adopt(R, e4qfake(40, 20));
+    const oldCtx = X.ctx;
+    oldCtx.onCanvas((c) => { log.push("old:" + c.width); }); await e2flush();   // waiting in the old worker
+    R.h.terminate(); R.h.spawn(); await e2flush();
+    const newCtx = X.ctx;
+    let preCanvas = null;
+    if (!lateNew) { const k = newCtx.onCanvas((c) => { log.push("new:" + c.width); }); preCanvas = k.canvas; await e2flush(); }
+    await e2adopt(R, e4qfake(90, 20));
+    if (lateNew) newCtx.onCanvas((c) => { log.push("new:" + c.width); });
+    await e2flush();
+    await e2adopt(R, e4qfake(91, 20)); await e2flush();
+    assert.notEqual(oldCtx, newCtx, "spawn() made a new worker ctx");
+    assert.equal(preCanvas, null, "a control made in the new worker before any canvas has none (fresh __cv)");
+    assert.deepEqual(log, ["new:90", "new:91"], (lateNew ? "late" : "early") + " new control: the new worker's first canvas, then the next; the old waiting control nothing");
+  }
+}));
+
+test("W8-E4-qa-6. a waiting control that pauses itself: no frames after its canvas + 2 ticks, whatever the OLD adoption posted while it waited (none / pause / pause+resume / resume / own pause last)", () => e2run(async (E) => {
+  const o = {};
+  for (const [tag, ops] of [["none", []], ["pause", ["pause"]], ["pause+resume", ["pause", "resume"]], ["resume", ["resume"]], ["self-pause-after-old", ["pause", "resume", "SELF"]]]) {
+    const R = E.rig(), X = R.X; let n = 0;
+    X.ctx.onCanvas(() => {});
+    const a1 = await e2adopt(R, e4qfake(40, 20));
+    const w = X.ctx.onCanvas((c, k) => { k.frame(() => { n++; }); }); await e2flush();
+    if (ops.indexOf("SELF") < 0) w.pause();
+    for (const op of ops) { if (op === "SELF") w.pause(); else a1[op](); await e2flush(); }
+    await e2adopt(R, e4qfake(90, 20)); await e2flush();
+    E.tick(); E.tick();
+    o[tag] = n;
+  }
+  assert.deepEqual(o, { "none": 0, "pause": 0, "pause+resume": 0, "resume": 0, "self-pause-after-old": 0 }, "a waiting control's own pause() holds at its canvas whatever the old adoption posted (F8 + O12b hold guard)");
+}));
+
+test("W8-E4-qa-7. a waiting control that pauses itself before its canvas holds at its canvas (F8); the old adoption's pause()/resume() do not reach it (O12b hold guard)", () => e2run(async (E) => {
+  const R = E.rig(), X = R.X; let got = 0, n = 0, k0 = null;
+  X.ctx.onCanvas(() => {});
+  const a1 = await e2adopt(R, e4qfake(40, 20));
+  const w = X.ctx.onCanvas((c, k) => { got++; k0 = k; k.frame(() => { n++; }); }); await e2flush();
+  w.pause(); await e2flush();
+  a1.pause(); await e2flush(); a1.resume(); await e2flush();   // the old adoption's hold true, then false
+  await e2adopt(R, e4qfake(90, 20)); await e2flush();
+  E.tick(); E.tick();
+  assert.equal(got, 1, "the waiting control got the second canvas once");
+  assert.equal(k0, w, "the callback's control is the one onCanvas() returned");
+  assert.equal(n, 0, "its own pause() holds at its canvas: 0 frames (an old resume() must not clear it)");
+  w.resume(); E.tick(); E.tick();
+  assert.equal(n, 2, "ctl.resume() then 2 ticks: 2 frames");
+}));
+
+test("W8-E4-qa-8. onCanvas() inside an onResize listener of control 1 (size message, and the same-run replay): waits for the next canvas", () => e2run(async (E) => {
+  { // (a) at a size message
+    const R = E.rig(), X = R.X, log = []; let made = null;
+    E.wcount(R);
+    const c1 = X.ctx.onCanvas(() => {});
+    c1.onResize((w) => { log.push("rs1:" + w); if (!made) made = X.ctx.onCanvas((c) => { log.push("L:" + c.width); }); });
+    const c = e4qfake(40, 20), a = await e2adopt(R, c);
+    c.rw = 77; a.resize(); await e2flush(); await e2flush();
+    const before = log.slice(), wBefore = X.w.slice();
+    await e2adopt(R, e4qfake(90, 20)); await e2flush();
+    assert.deepEqual(before, ["rs1:77"], "size message: control 1's listener ran once; the control it made got nothing");
+    assert.deepEqual(wBefore, [40, 77], "writes: 40 at the canvas, 77 at the size message (control 1 only)");
+    assert.deepEqual(log, ["rs1:77", "L:90"], "the control made in the listener gets the next canvas once");
+  }
+  { // (b) control 1 is late on an untaken canvas; its listener fires inside the replay (adopt, tell, size)
+    const R = E.rig(), X = R.X, log = []; let made = null;
+    await e2adopt(R, e4qfake(40, 20));
+    const c1 = X.ctx.onCanvas(() => { log.push("c1"); });
+    c1.onResize((w) => { log.push("rs1:" + w); if (!made) made = X.ctx.onCanvas((c) => { log.push("L:" + c.width); }); });
+    await e2flush(); await e2flush();
+    const before = log.slice();
+    await e2adopt(R, e4qfake(90, 20)); await e2flush();
+    assert.deepEqual(before, ["c1", "rs1:40"], "replay: control 1 called, its listener ran once; the control it made got nothing");
+    assert.deepEqual(log, ["c1", "rs1:40", "c1", "L:90"], "the next canvas: control 1 again, then the control made in the listener once");
+  }
+}));
+
+// ===========================================================================
+// W8-E6 R7 limits (wave 8, lane Z unit e3; audit row R7, LEDGER B35 "Limits of R7", README canvas bullet "A second canvas").
+// Pinned limits, not goals: a listener that stays although a reader might expect it gone. Expected values come from the
+// README / LEDGER text, not from a run. Regression pins (green on 80f542ed): they fail only if a limit is lifted, which
+// is then a doc change too (reopen B35).
+// ===========================================================================
+test("W8-E6-limit-1. limit (pinned, B35): dispose() of the control that added a listener leaves it on ANOTHER control; its off function removes it (resize, visibility)", () => e2run(async (E) => {
+  for (const on of ["onResize", "onVisibility"]) {
+    const R = E.rig(), X = R.X; let nL = 0, off = null;
+    const B = X.ctx.onCanvas(() => {});
+    const A = X.ctx.onCanvas((c, k) => { off = B[on](() => { nL++; }); });
+    let a = await e2adopt(R, e2fake());
+    assert.equal(typeof off, "function", on + ": setup: A's callback ran and got B's off function");
+    const fire = async (i) => { nL = 0; if (on === "onResize") a.resize(); else E.setHidden(i % 2 === 0); await e2flush(); return nL; };
+    assert.equal(await fire(0), 1, on + ": control: the listener on B is called once while A lives");
+    A.dispose(); A.dispose();
+    assert.equal(await fire(1), 1, on + ": LIMIT: after A.dispose() the listener stays on B (1 call)");
+    a = await e2adopt(R, e2fake());                          // A is gone, so its callback does not run again: nothing drops it
+    assert.equal(await fire(2), 1, on + ": LIMIT: it also stays after the next canvas (A's callback is gone, so nothing drops it)");
+    off();
+    assert.equal(await fire(3), 0, on + ": the off function it returned removes it");
+    E.hidden = false;
+  }
+}));
+
+test("W8-E6-limit-2. limit (pinned, B35): a listener added inside a resize or visibility listener stays (permanent): one more per canvas, 3 after 3 canvases", () => e2run(async (E) => {
+  for (const on of ["onResize", "onVisibility"]) {
+    const R = E.rig(), X = R.X; let nL = 0;
+    X.ctx.onCanvas((c, k) => {
+      let added = false;
+      k[on](() => { if (!added) { added = true; k[on](() => { nL++; }); } });   // added inside a listener, not inside the callback
+    });
+    let a = null;
+    const fire = async () => { if (on === "onResize") a.resize(); else E.setHidden(!E.hidden); await e2flush(); };
+    for (let i = 0; i < 3; i++) { a = await e2adopt(R, e2fake()); await fire(); }   // one message per canvas: the listener of that canvas adds its L
+    nL = 0;
+    await fire(); E.hidden = false;
+    assert.equal(nL, 3, on + ": LIMIT: the listeners added inside a listener of canvases 1 and 2 were not dropped at canvases 2 and 3: 3 calls (one per canvas)");
+  }
+  // control: a listener added inside the callback itself is dropped at the next canvas (1 call after 3 canvases)
+  const R = E.rig(), X = R.X; let nC = 0;
+  X.ctx.onCanvas((c, k) => { k.onResize(() => { nC++; }); });
+  let a = null;
+  for (let i = 0; i < 3; i++) a = await e2adopt(R, e2fake());
+  nC = 0; a.resize(); await e2flush();
+  assert.equal(nC, 1, "control: a listener added inside the callback does not pile up (1 call after 3 canvases)");
+}));
+
+test("W8-E6-limit-3. limit (pinned, B35): a listener added after an await inside the onCanvas() callback stays (permanent): 3 calls after 3 canvases", () => e2run(async (E) => {
+  for (const on of ["onResize", "onVisibility"]) {
+    const R = E.rig(), X = R.X; let nL = 0;
+    X.ctx.onCanvas(async (c, k) => { await 0; k[on](() => { nL++; }); });
+    let a = null;
+    for (let i = 0; i < 3; i++) a = await e2adopt(R, e2fake());
+    nL = 0;
+    if (on === "onResize") a.resize(); else E.setHidden(true);
+    await e2flush(); E.hidden = false;
+    assert.equal(nL, 3, on + ": LIMIT: the listener added after the await at each canvas is kept: 3 calls after 3 canvases");
   }
 }));

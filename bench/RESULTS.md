@@ -634,9 +634,9 @@ Comlink, ringbuf.js and sabcom ship an ESM build and a CommonJS or UMD build, li
 
 | Library | To set up | | Source |
 |---|---|---|---|
-| lite-worker | headers | none; COOP and COEP for the shared-memory path, without them records go as messages | README.md:347 |
-| lite-worker | worker file | none: the worker is a function, which cannot use anything around it | README.md:528 |
-| lite-worker | receiving | a callback: watch() wakes by itself, or drain() in the application's own loop | README.md:444 |
+| lite-worker | headers | none; COOP and COEP for the shared-memory path, without them records go as messages | README.md:351 |
+| lite-worker | worker file | none: the worker is a function, which cannot use anything around it | README.md:542 |
+| lite-worker | receiving | a callback: watch() wakes by itself, or drain() in the application's own loop | README.md:449 |
 | comlink | headers | none: its README asks for none | README.md says nothing about it |
 | comlink | worker file | yes | README.md:41 |
 | comlink | receiving | nothing: the worker's functions are called | README.md:64 |

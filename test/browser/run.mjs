@@ -5,10 +5,12 @@
 // exit 0: every row ran and held, and every control failed as it should. exit 1: everything else, so also a browser that
 // is missing, a page error, a page that is isolated when it should not be (or the reverse), a row that is missing or
 // checked nothing, a control that is missing, a hang, a splice whose text is no longer in Worker.js exactly once.
-// Not seen here: Safari, a window on a screen, a hidden tab, canvas, how fast anything is; a mailbox consumer that comes
-// after its producer (so not the switch from messages to shared memory), mailbox ends that differ, a mailbox end replaced
-// while the other stays, onFrame, hasNew and the counters, whether a frame is moved or copied, what the old one of two
-// consumers reads; two threads that meet inside one push() or one frame copy other than by chance (test/torture.mjs does that).
+// Seen with canvas: an adopted canvas and its control in the worker (loops, listeners, visibility, errors, teardown); a hidden
+// tab only as the page says it (document.hidden and a visibilitychange event, set by the row).
+// Not seen here: Safari, a window on a screen, a tab the browser itself hides, what is drawn on a canvas, how fast anything
+// is; a mailbox consumer that comes after its producer (so not the switch from messages to shared memory), mailbox ends that
+// differ, a mailbox end replaced while the other stays, onFrame, hasNew and the counters, whether a frame is moved or copied,
+// what the old one of two consumers reads; two threads that meet inside one push() or one frame copy other than by chance (test/torture.mjs does that).
 //
 //   LW_PLAYWRIGHT  absolute path of another playwright-core index.mjs (its browsers must be installed)
 //   LW_ENGINE      another Worker.js, to show on an old build that a row fails there
@@ -23,7 +25,7 @@ import { rows } from "./rows.mjs";
 import { controls, judge, splice } from "./controls.mjs";
 
 // By hand, so that a row that drops out of rows.mjs, or a control that drops out of controls.mjs, is seen.
-const ROWS = { isolated: 16, plain: 15 }, CONTROLS = { isolated: 25, plain: 18 };
+const ROWS = { isolated: 25, plain: 24 }, CONTROLS = { isolated: 34, plain: 27 };
 const BROWSERS = ["chromium", "firefox"], PAGES = ["isolated", "plain"];
 const ISOLATION = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
 

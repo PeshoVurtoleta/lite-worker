@@ -47,6 +47,7 @@ V14 come from wave 8 lane E1's 5f02fe9 (Worker.js c176ce31). C25, the D22 update
 V29, V32, V34 (README), V35 and V40 come from wave 8 lane C's 14a1aff (tests, typings and the README texts). Folded in by lane E2 (2026-12-20).
 B32, A32, A33, D39 to D41, E21, the closing of F19's nine canvas rows and V34's comment, and the rulings Q-E2-1, Q-E3-1 and Q-E4-1 come from the canvas fix of wave 8 lanes E2, E3 and E4 (Worker.js a33c42e0); folded in by lane E4.
 A34, B33, B34 come from lane E5's aa3d5bc (R1, R12; DRAFTS.md), F25 to F28 from the audit-w8 verdicts of rows R8, R9, R13 and R15 (not fixed, Q-V1 / Q-V6 / Q-V7); B35, E22 and the correction of E21 come from the E-2 unit of lane E6 (Worker.js 80f542ed); folded in by lane E6.
+The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
 `.handoff/HISTORY.md` and `.handoff/archive/`; `.handoff/b3/plan.md`; `.handoff/b3l/`;
@@ -62,7 +63,7 @@ MP, 2026-10-19), f6b35ba (MP under npm test, 2026-10-19), 51c3260 (B1 mailbox la
 (lite-utils tooling, 2026-12-12), ba40d8d (B3-L cached HEAD, 2026-12-13), 248426c (wave 8 lane A, 2026-12-20), 14a1aff (wave 8 lane C, 2026-12-20), 5f02fe9 (wave 8 lane E1, 2026-12-20).
 
 Path short forms: AV = `.handoff/audit-verify-2026-12-12`, DP = `.handoff/lanes-w1/D/probe`,
-RA = `.handoff/lanes-w1/A`, W = `.handoff/lanes-w6c/W`, U = `.handoff/lanes-w6c/U`, w7 = `.handoff/lanes-w7`, w8 = `.handoff/lanes-w8` (lanes A, C, E1 and R: `w8/A/`, ...),
+RA = `.handoff/lanes-w1/A`, W = `.handoff/lanes-w6c/W`, U = `.handoff/lanes-w6c/U`, w7 = `.handoff/lanes-w7`, w8 = `.handoff/lanes-w8` (lanes A, C, E1, G and R: `w8/A/`, ...),
 `cases/` in B15 to B26 = `.handoff/audit-w6b/verify/cases/`,
 plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 
@@ -532,7 +533,7 @@ named: a snapshot of the Set (one array per message: refused, hot path) and a st
 `_h`, `_raw`; a wrap policy at 2^30).
 **Verdict.** Q-E5-1 RULED 2026-12-21 "(i) Keep X1, document it": the exact rule is in README "Dispatch rule", llms.txt and Worker.d.ts on().
 Cost of X1: +8 B per message on Node 26.8.2 (one context slot; `w8/E5/review-e1/run1.log`, the reviewer's allocation probe, min over
-windows 1 to 5), every message including replies.
+windows 1 to 5; re-run 3 times on 80f542ed (the 1.6.0 code), the same B/op each run, QUIET host, 2026-12-21: `w8/Z/receipt/run-a.log`), every message including replies.
 **Reopen only if:** a program needs "present at the start" exactly, and the stamp's cost per on() and per message is measured.
 
 ---
@@ -650,10 +651,14 @@ on x86; the tear run has run there since (Hosted, below).
 mailbox() is not affected, by reading: its payload reads sit between two atomics.
 **Hosted, 2026-12-14** (ci 49230746533 on 723a789, GitHub runners, one run per job). "At the latest at good read
 55,087" holds for the M4 Pro only: on the 4 macOS arm64 jobs the old text tore first at good read 103,917 / 326,404 /
-11,042 / 372,146 (Node 24 / 26 / 22 / 26.8.2). The control runs up to 20,000,000 good reads on arm64 (2,000,000 on x64;
-`frame-tear.mjs:207`, same at 723a789 and f05e336), so the latest hosted tear came at about 1/54 of it. On the 4 ubuntu
+11,042 / 372,146 (Node 24 / 26 / 22 / 26.8.2). The control ran up to 20,000,000 good reads on arm64 (2,000,000 on x64;
+`frame-tear.mjs:207` at 723a789 and f05e336; clock only since 2026-12-20, D38), so the latest hosted tear came at about 1/54 of it. On the 4 ubuntu
 x64 jobs the old text tore 0 times in 2,000,000 good reads each (FT prints "not provable here (x64)"). Live: 0 torn in
 10,000,000 good reads on all 8 jobs.
+**Read budget, 2026-12-20 (ruling Q-G1).** ci 50562356204 (14a1aff, ubuntu x64, node 26) was red with 0 torn: 616,457 good reads of 511,902 different frames in the 20 s the live build had, floor 1,400,000. The
+engine and the tier were those of 248426c, green on all jobs. FT keeps the floor; its live build now reads past 20 s, to 90 s at the most, while it has fewer than 1.4M different frames (good reads can not be fewer
+than those). At that runner's rate the floor comes at about 55 s (derived). A producer that died costs 90 s now, not 0.6 s. Eight controls with a stub consumer and a stub clock hold the stop rule and the judge.
+On 60,000 random schedules every run the old rule passed is the same run on the new one, and no tear was lost. Given up: a fault that only makes the reads slow has 90 s to reach the floor, no longer 20 s.
 **Source.** `test/torture/frame-tear.mjs`; `test/Worker.test.js` 32 to 34; `.handoff/lanes-w3c/A/`
 plan-P1.md, `p1/time.log`, `evidence/fc2.log`; `.handoff/research/resources-2026-12-13/RESULT.md` P1, P2; hosted:
 `.handoff/lanes-w5/N/evidence/ci-49230746533.log` (`gh run view --log`).
@@ -1370,6 +1375,23 @@ The first 16 W8-E1 tests came from the plan's assertions and killed 27 of the 29
 README-2 checks the copy (V18) and the snapshot (V27). Its first two controls, the old README and the old README with the proposed fix, both stopped at the snapshot's error,
 so neither said anything about the copy. Put back one line at a time, each fails at its own assertion (`w8/C/out/run5.log`). **Verdict.** One control per claim.
 
+### C26. Rules of the stop rule and the judge that the first controls let through
+
+The first seven controls of FT's read budget passed six wrong builds: a judge with a floor of 600,000, a tear ignored past 1.4M reads or on a repeated frame, a refused read counted as good, readInto()'s answer ignored, and
+a clock asked on good reads only, which never ends on a reader that gets nothing. Cause: the tear came early and on a new frame, the dying producer died far below the floor, no read was ever refused. Moved to the edge (1,399,999
+frames; a tear in the last 8,192 reads on a repeated frame) and one control added (every read refused): all six are caught (`G/ft/r2/mutants.txt`). **Verdict.** Put a control's value next to the limit it holds.
+
+### C27. A red test that never ends
+
+W8-G-6 to 8 asked a real thread with `call()` and no timeout. On an engine whose worker spins, never replies or throws at start the file ran on for ever and printed no failing test (150 s each, stopped by hand). `until()` did not
+help: it looks at its limit only after its probe settles. **Verdict.** Every `call()` of a test has a timeout (30 s), so `finally` ends the thread (`G/review1/work/`). The first async form of import-audit.mjs had the same fault:
+its 120 s limit ended bash, not a child that held the pipes.
+
+### C28. A control list that nobody counts
+
+`npm run browser` pinned the number of its rows by hand, not of its controls: with an empty control list, or one control lost to a typo in its page name, it printed "every control failed as it should" and
+ended 0 (review of wave 8 lane G). Then 25 and 18 controls were due on the isolated and the plain page (34 and 27 since the nine canvas rows of 1.6.0), and both faults end 1 (`G/br/r2/`). **Verdict.** "0 of 0" is a failure: pin the count of the controls too.
+
 ---
 
 ## D. Measurement and harness traps
@@ -1565,6 +1587,7 @@ is a new finding.
 **Source.** `.handoff/lanes-w6/T/RESULT-why.md`, `.handoff/lanes-w6/T/evidence/`; `.handoff/lanes-w3c/CI/versions.sh`,
 `versions.out`; `.handoff/lanes-w3e/G/evidence/2/`, `evidence/rvw2/`; hosted:
 `.handoff/research/ci-2026-12-14/ci-readings.txt`, `.handoff/lanes-w5/N/evidence/ci-49230746533.log`.
+**2026-12-20.** A fifth pinned dev tool: playwright-core 1.62.1 (core has no dependencies of its own). Its version also names the browser builds, so moving it changes what the browser job tests.
 **Reopen only if:** a lockfile is committed, or the rule needs a fourth reading.
 
 ### D12. A control the engine stops in time reads as a broken run
@@ -1843,6 +1866,22 @@ The derivation is `w7/Z/ledger/alloc.py` (parses the report; prints every cell).
 
 **Trap.** In fz.mjs's "acts" rows a handler that builds or disposes draws the next numbers. Two engines that deliver differently then keep different ends, and "worse" compares two different schedules: 16 of the 73 (65 of 93 in 30,000) ended with a strict "shared" producer and a "transfer" consumer on the new engine only, a pair no engine can serve.
 **Verdict.** Compare the ends that survive before counting a schedule as worse (`w8/E1/classify/final.mjs`). And classify from the state at the end and the attach log: the prose guess for all 73 was E14 (c) or E15, and it was right for 6.
+
+### D37. A fixed read floor under a fixed time cap measures the runner
+
+**Trap.** FT asked for 1.4M good reads in 20 s. Of 21 hosted x64 runs, 2026-12-17 to 20, 20 gave 3.18M to 9.96M different frames and one 0.51M: red, 0 torn, no engine fault. (An older one gave 1.70M good reads, da7217f.)
+**Verdict.** The floor is the proof (it sets the chance to miss a tear), the cap is only a hang guard: let the cap move, never the floor. The line "not enough reads" is no verdict on tearing.
+**Source.** `.handoff/lanes-w8/G/evidence/ft-hosted.txt`, `G/ft/`, `G/review2/work/`.
+**Reopen only if:** a runner stays under the floor for 90 s (under about 15,600 different frames a second).
+
+### D38. A read limit on a must-tear control is a false red on a loaded host (FIXED, Q-G2)
+
+**Found.** 2026-12-20, review of the read budget; older than it. The control stopped at 20,000,000 good reads. Alone on the M4 Pro 390 of 390 runs tore, the latest at 2.9M; with 8 busy threads 46 of 990 did not tear, and the
+tier said "decorative" with no fault. Hosted arm64: 20 of 20 tore, the latest at 1,448,584; with the new limit 4 of 4 (ci 50603016247), the latest at 2,393,214. With the clock (20 s) as the only bound, 300 of 300 tore under the same load, the latest at 51.7M reads and 6.5 s (a probe loop, not the tier).
+**Also.** "1.4M gives 8e-7" (frame-tear.mjs header) holds at 10 tears per million. Under that load 260 of 840 old-text runs passed 1.4M good reads with no tear: the floor proves less on a loaded host.
+**Verdict.** RULED 2026-12-20, "Fix it now": on arm64 only the 20 s clock ends the control. In the tier's own text 346 of 346 loaded runs tore, one first at 27,288,457 good reads (4.6 s), which the old limit called
+"decorative". A control that never tears still goes red, after 20 s (mutant: the live text in its place). A must-fail control is bounded by time, not by a count measured on an idle host.
+**Source.** `G/review2/work/` (go2.sh to go8.sh, logs), `G/ft/r3/`. Host PRELIMINARY in part.
 
 ### D39. Every REJECT of the canvas unit came from a program with more than one control
 
@@ -2428,17 +2467,17 @@ N128 shows it over a real Worker in both browsers, so it is not the transport; f
 (`if (display === null || display.byteLength === 0) return false;` in readInto()); tested in Worker.fixall.js: V09 and N022 HELD. read() would still return an empty view.
 **Reopen only if:** a program lets an onFrame throw with two consumers of one channel.
 
-### F27. frameChannel counters: the switch to the ring at exactly 2^32 frames, and a lag of 2^31 or more (R13, N-10)
+### F27. frameChannel counters: the switch to the ring at exactly 2^32 frames, and a lag of 2^31 to 2^32 - 1 (R13, N-10)
 
 **Found.** 2026-12-21, audit-w8 round 3 (R13, VERY LOW), by simulation: FRAMES set through the offered memory, then only engine code. (a) toRing() takes "a frame was
 published" as `sent !== 0` with sent = FRAMES: at exactly 2^32 frames nothing is sent again, yet RESENT is set, so a shared consumer that follows counts one dropped frame too few
-(N023: dropDelta 2 for 3 missed). (b) read() and readInto() take `(f - base) | 0`: a consumer that has not read for 2^31 or more frames adds nothing to `dropped`.
+(N023: dropDelta 2 for 3 missed). (b) read() and readInto() take `(f - base) | 0`: a consumer whose lag is 2^31 to 2^32 - 1 frames (mod 2^32) adds nothing to `dropped`.
 **Evidence.** `V13-frames-2p32.mjs`: control (1 frame) and 2^31 resend, 2^32 does not; dropped 0 for a lag of 2^31 + 2. `N023-fc-2p32-toRing-and-lag-reduced.mjs` (VERDICTS.md section 3, R13).
-Reach: 2^31 frames unread, 36 min at 1 M frames per second.
+Reach: a lag of 2^31 frames, 36 min at 1 M frames per second (a lag of 2^32 or more reduces mod 2^32 first).
 **State.** OPEN, ships as a limit (Q-V6 / Q-V7, "Leave for next wave"); written in decisions/0001 W8E-F5, README and CHANGELOG.
 **Gate of a fix.** V13's lag line (dropped 0 for 2^31 + 2), N023. Candidate X13 in `.handoff/audit-w8/verify/fix/mkfix.py` (`(f - base) >>> 0` in both reads; `letGo(sent !== 0 ? 17 : 1)`);
 tested in Worker.fixall.js: frame-switch 20 of 20, boundary 11 of 11. X13 does not make a switch at exactly 2^32 frames send the frame: FRAMES is 0 then.
-**Reopen only if:** a channel publishes 2^31 or more frames with a consumer that does not read.
+**Reopen only if:** a consumer lags 2^31 to 2^32 - 1 frames (mod 2^32) behind a channel that publishes that many.
 
 ### F28. frameChannel: a ring frame never read is not counted in `dropped` at the move to shared memory (R15, N-12)
 

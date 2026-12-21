@@ -1,8 +1,9 @@
 # lite-worker roadmap
 
-Baseline: 1.5.0 (tag `v1.5.0`, `Worker.js` sha256 `9ee37b9a`) is the last release:
-the SPSC mailbox of track M (M3 done, M4 measured) and the fixes of the prerelease
-audit. The release before it is 1.4.0 (`7558bac`).
+Baseline: 1.6.0 (tag `v1.6.0`, `Worker.js` sha256 `ff9a4777`) is the last release:
+the fixes of wave 8 and of its prerelease audit (CHANGELOG [1.6.0]). The release
+before it is 1.5.0 (`ab1e9ca`, `Worker.js` sha256 `9ee37b9a`): the SPSC mailbox of
+track M (M3 done, M4 measured).
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -163,7 +164,7 @@ From `RESEARCH.md` section 3:
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 (`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
 `test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
-`test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`; 820 tests),
+`test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`; 831 tests),
 `npm run torture` (`node --expose-gc test/torture.mjs`, 24 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
