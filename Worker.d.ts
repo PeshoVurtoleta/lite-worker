@@ -43,6 +43,7 @@ export interface WorkerContext {
   /**
    * Subscribe to a typed message from the main thread. For `call` requests the
    * second argument is a reply function; for `post` messages it is `undefined`.
+   * Dispatch: at most as many calls as there were handlers when the message started; each one still registered when its turn comes runs once, in registration order. One added meanwhile (also a re-registered one) waits for the next message, unless it takes the place of one that had not run yet and was removed meanwhile.
    *
    * A `call` handler returns a value or a promise, or calls `reply`; the first
    * value, reply or error wins. A returned value is copied, like a `reply`
@@ -65,7 +66,7 @@ export interface WorkerContext {
   /** Remove a typed handler previously registered with {@link WorkerContext.on}. */
   off(type: string, handler: (...args: any[]) => any): void;
 
-  /** Subscribe to raw transferred buffers from the main thread. */
+  /** Subscribe to raw transferred buffers from the main thread. Dispatch order as in {@link WorkerContext.on}. */
   onRaw(handler: (buffer: ArrayBuffer | ArrayBufferView) => void): () => void;
   /** Remove a raw handler. */
   offRaw(handler: (buffer: ArrayBuffer | ArrayBufferView) => void): void;
@@ -158,7 +159,7 @@ export interface WorkerHandle {
    * a SharedArrayBuffer is sent as shared memory, not transferred.
    */
   send(buffer: ArrayBuffer | ArrayBufferView, transfer?: Transferable[]): void;
-  /** Subscribe to raw buffers pushed from the worker. Returns an unsubscribe fn. */
+  /** Subscribe to raw buffers pushed from the worker. Returns an unsubscribe fn. Dispatch order as in {@link WorkerContext.on}. */
   onRaw(handler: (buffer: ArrayBuffer | ArrayBufferView) => void): () => void;
   /** Remove a raw handler. */
   offRaw(handler: (buffer: ArrayBuffer | ArrayBufferView) => void): void;
@@ -175,7 +176,7 @@ export interface WorkerHandle {
    * {@link WorkerHandle.send} for per-frame traffic.
    */
   call<R = unknown>(type: string, data?: unknown, opts?: CallOptions): Promise<R>;
-  /** Subscribe to a typed message pushed from the worker. Returns unsubscribe fn. */
+  /** Subscribe to a typed message pushed from the worker. Returns unsubscribe fn. Also for `"error"`. Dispatch order as in {@link WorkerContext.on}. */
   on<D = unknown>(type: string, handler: (data: D) => void): () => void;
   /** Remove a typed handler. */
   off(type: string, handler: (...args: any[]) => any): void;
@@ -211,7 +212,9 @@ export interface WorkerHandle {
    * auto-pause. Pair with {@link WorkerContext.onCanvas}. Throws if the canvas does
    * not support `transferControlToOffscreen`, and if there is no live worker (call
    * {@link WorkerHandle.spawn} first); nothing is transferred then. A second call on a
-   * live worker ends the first adoption. {@link WorkerHandle.terminate} ends it too;
+   * live worker ends the first adoption; if that teardown throws, the new canvas is
+   * wired anyway (unless the teardown itself called terminate(), destroy() or adoptCanvas())
+   * and the error then comes out of this call. {@link WorkerHandle.terminate} ends it too;
    * a canvas can be transferred only once, so the next worker needs a new element.
    */
   adoptCanvas(canvasEl: HTMLCanvasElement, options?: AdoptCanvasOptions): CanvasAdoption;
@@ -242,7 +245,8 @@ export interface WorkerHandle {
   terminate(): this;
   /**
    * Idempotent full teardown: terminate, drop all handlers, and mark the handle
-   * dead. Safe to call multiple times. After this, spawn(), mailbox() and frameChannel()
+   * dead first, so a throw out of terminate() still leaves it destroyed, its handlers
+   * and channels cleared, and the error comes out of this call. Safe to call multiple times. After this, spawn(), mailbox() and frameChannel()
    * throw and call() rejects.
    */
   destroy(): void;

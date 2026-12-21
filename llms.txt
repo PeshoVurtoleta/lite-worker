@@ -51,13 +51,22 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
     built on the handle; handle stays re-spawnable. A frameChannel consumer kept on the
     handle then reads the next worker's producer.
   - `destroy()` -- idempotent full teardown. Afterwards spawn(), mailbox() and frameChannel() throw
-    and call() rejects.
+    and call() rejects. The handle is marked destroyed first; if teardown throws, it stays
+    destroyed, handlers and channels are still cleared, and the error comes out of destroy().
   - `spawned`, `destroyed` -- booleans.
 
 ## Worker-side context (`ctx`)
 
 Symmetric with the main side: `on(type, (data, reply?) => ...)`, `off`, `onRaw`,
 `offRaw`, `post`, `send`, `close()`.
+
+Dispatch rule (`on`, `onRaw` and `on("error")` on the handle; `on` and `onRaw` here): a message
+calls at most as many handlers as there were when it started; each one still registered
+when its turn comes runs once, in registration order. A handler added meanwhile, also one
+that takes itself off and registers again, waits for the next message, unless it takes the
+place of a handler that had not run yet and was removed meanwhile. So a handler that takes
+itself off and registers again gets each message once, unless a handler that had not run yet
+was removed in the same message: then it can run again in that one's place.
 
 For a `call`, return a value or a promise, or call `reply(data, transfer?)`; the first
 value, reply or error wins.
@@ -369,6 +378,9 @@ Rules:
   resize clears what the callback drew. Two controls made before the canvas each clear it at
   every resize: draw from the one made last. With two controls on one canvas use setTransform(): a
   relative scale() adds up.
+- If the old adoption's teardown throws, the new canvas is wired anyway (unless that teardown
+  itself called terminate(), destroy() or adoptCanvas()) and the error then comes out of
+  adoptCanvas() (the wiring's error wins if both throw).
 - terminate() / destroy() end the adoption. An element can be transferred once: the next
   worker needs a new <canvas>. adoption.dispose() stops the automatic forwarding only;
   its resize(), pause() and resume() still work.

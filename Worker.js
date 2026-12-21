@@ -92,7 +92,8 @@ var __ctx = {
 self.onmessage = function (ev) {
   var data = ev.data;
   if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-    __raw.forEach(function (fn) { fn(data); });
+    var left = __raw.size;              // R1: at most as many calls as handlers at the start (Q-E5-1); one added during the dispatch runs only in the place of an unvisited one removed in it
+    __raw.forEach(function (fn) { if (left-- > 0) fn(data); });
     return;
   }
   var type = data.t;
@@ -102,6 +103,7 @@ self.onmessage = function (ev) {
     if (id > 0) __replyErr(id, new Error("lite-worker: no handler for '" + type + "'"));
     return;
   }
+  var left = s.size;                    // R1: as above, one count for either branch
   if (id > 0) {
     // open: handlers not finished yet, plus 1 for the loop. keeps: one of them may call reply() later.
     var replied = false, keeps = false, open = 1;
@@ -109,6 +111,7 @@ self.onmessage = function (ev) {
     var fail = function (e) { if (!replied) { replied = true; __replyErr(id, e); } };
     var close = function () { if (--open === 0 && !keeps) reply(undefined); };
     s.forEach(function (fn) {
+      if (left-- < 1) return;
       var ended = false;                  // a broken thenable can call back twice
       var end = function () { if (!ended) { ended = true; close(); } };
       open++;
@@ -129,6 +132,7 @@ self.onmessage = function (ev) {
     close();
   } else {
     s.forEach(function (fn) {
+      if (left-- < 1) return;
       try {
         var r = fn(data.d, undefined);
         // A then() of the promise's own (a lazy promise) is not called: that would start its work.
@@ -2108,15 +2112,17 @@ class WorkerHandle {
     this._cv = me;
     me.end = () => {
       me.end = null;   // frees the element
-      if (win) win.removeEventListener("resize", pushSize);
-      if (doc) doc.removeEventListener("visibilitychange", pushVis);
-      if (ro) ro.disconnect();
+      try { if (win) win.removeEventListener("resize", pushSize); } finally {   // one that throws skips none
+        try { if (doc) doc.removeEventListener("visibilitychange", pushVis); } finally { if (ro) ro.disconnect(); } }
     };
-    if (old && old.end) old.end();
-    if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(pushSize); ro.observe(canvasEl); }
-    if (win) win.addEventListener("resize", pushSize);
-    if (doc) doc.addEventListener("visibilitychange", pushVis);
-    pushVis(); // initial visibility
+    try { if (old && old.end) old.end(); } finally {   // old one first; its throw still leaves the new one wired
+      if (this._cv === me) {   // not if old.end() ended this one (terminate / destroy / a newer adoption)
+        if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(pushSize); ro.observe(canvasEl); }
+        if (win) win.addEventListener("resize", pushSize);
+        if (doc) doc.addEventListener("visibilitychange", pushVis);
+        pushVis(); // initial visibility
+      }
+    }
 
     return {
       resize: pushSize,
@@ -2166,11 +2172,8 @@ class WorkerHandle {
    */
   destroy() {
     if (this._dead) return;
-    this.terminate();
-    this._dead = true;
-    this._h.clear();
-    this._raw.clear();
-    this.__lwFc.clear();
+    this._dead = true;   // first: a throw out of terminate() still leaves the handle dead
+    try { this.terminate(); } finally { this._h.clear(); this._raw.clear(); this.__lwFc.clear(); }
   }
 
   // --- internal ------------------------------------------------------------
@@ -2178,14 +2181,16 @@ class WorkerHandle {
   _onMessage(ev) {
     if (this._noStart) this._noStart = false;   // it speaks, so it runs
     const data = ev.data;
+    let left = 0;   // R1: at most as many calls as handlers at the start (Q-E5-1); one added during the dispatch runs only in the place of an unvisited one removed in it. Function scope: no block context
     if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-      this._raw.forEach((fn) => fn(data));
+      left = this._raw.size;
+      this._raw.forEach((fn) => { if (left-- > 0) fn(data); });
       return;
     }
     const type = data.t;
     if (type !== undefined) {
       const s = this._h.get(type);
-      if (s) s.forEach((fn) => fn(data.d));
+      if (s) { left = s.size; s.forEach((fn) => { if (left-- > 0) fn(data.d); }); }
       return;
     }
     // reply envelope: { i, d } or { i, e }
@@ -2214,10 +2219,11 @@ class WorkerHandle {
       ? ev.error
       : new Error((ev && ev.message) || "lite-worker: worker error");
     const w = this._worker;          // before onError
+    let left = 0;                    // R1, as in _onMessage
     try {
       if (this._onError) this._onError(err);
       const s = this._h.get("error");
-      if (s) s.forEach((fn) => fn(err));
+      if (s) { left = s.size; s.forEach((fn) => { if (left-- > 0) fn(err); }); }
     } finally {
       // After terminate() + spawn() in a handler, what is pending belongs to the new worker.
       if (this._worker === w && this._pending.size) {

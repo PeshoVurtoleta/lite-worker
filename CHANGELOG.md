@@ -51,6 +51,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A handler that took itself off and registered again inside its own call was called again
+  for the same message, without end, and the thread it ran on hung. This hit `ctx.on()`, `ctx.onRaw()`,
+  `handle.on()`, `handle.onRaw()` and `handle.on("error")`. A message now calls at most as many
+  handlers as there were when it started, each one still registered when its turn comes
+  runs once, in registration order; one added meanwhile waits for the next message, except that it
+  runs in the place of a handler that had not run yet and was removed meanwhile.
+- `destroy()` and `adoptCanvas()` with a canvas adoption whose teardown throws (a foreign
+  `removeEventListener` or `ResizeObserver.disconnect`). `destroy()` marks the handle dead
+  first, so it stays destroyed and `spawn()` throws, even inside that foreign code; it then
+  clears its `on()` / `onRaw()` handlers and `frameChannel` ends, and the error comes out of
+  it. An adoption's teardown runs all three removals when one throws; its error comes out
+  (when more than one throws, the last one's). A second `adoptCanvas()` runs the old teardown first, then wires the new canvas
+  anyway, unless that teardown already ended the new adoption (`terminate()`, `destroy()` or
+  a newer `adoptCanvas()` called from inside it); then the foreign error comes out of
+  `adoptCanvas()`. If the old teardown and the new wiring both throw, the wiring's error
+  comes out. Before, a throw left handlers, channels and listeners behind.
 - `frameChannel` ring: two consumers of one channel alive at once no longer stop it. The
   second one threw an uncaught error from its second frame on, and after the old one's
   `dispose()` `produce()` soon returned `false` for good. Now both read every frame. (A

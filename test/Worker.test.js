@@ -4307,3 +4307,92 @@ test("W8-E4-15. a waiting control's own listeners stay silent until the next can
   await e2adopt(R, e4fake(90)); await e2flush();
   assert.deepEqual(log, ["cb", "vis true"], "the next canvas: the callback, then the adoption's visibility");
 }));
+
+// ===========================================================================
+// W8-E5-3 (wave 8, lane E5, unit E-3, audit row R12): adoption teardown with a foreign call that throws.
+// Expected values come from ruling Q-V8 (a) / X12b, not from a run: destroy() marks the handle dead, then
+// terminate() inside try / finally and clears its three sets (the error still comes out); me.end() runs
+// every removal even when one throws; a second adoptCanvas() runs the old teardown fully, wires the NEW
+// adoption anyway (resize + visibilitychange listeners, observer, one initial lw:canvas:vis) and then the
+// foreign error comes out. The fake window.removeEventListener removes first, then throws once, so a
+// listener count shows only what the code under test skipped. Red on the frozen build a33c42e0.
+// 3c2 pins old.end() before the new wiring (green on the frozen build too: an order pin only); 3d is re-entry
+// (terminate(), destroy() or adoptCanvas() called from the throwing old teardown).
+// ===========================================================================
+const e3throwOnce = (E, msg) => {
+  const w = globalThis.window, rm = w.removeEventListener; let n = 0;
+  w.removeEventListener = (t, fn) => { rm(t, fn); if (!n++) throw new Error(msg); };   // removed, then the foreign call throws (once)
+  return () => n;
+};
+
+test("W8-E5-3a. destroy() when the adoption's removeEventListener throws: the error comes out, the handle is dead (destroyed, spawn() throws), on()/onRaw() cleared, 0/0/0 left", () => e2run(async (E) => {
+  const R = E.rig(); let hits = 0;
+  R.h.on("x", () => { hits++; }); R.h.onRaw(() => { hits++; });
+  await e2adopt(R, e2fake());
+  assert.equal(E.live(), "1/1/1", "control: adopted");
+  // from inside the foreign throw: already dead (not marked in a finally), spawn() refuses and starts no worker
+  const w = globalThis.window, rm0 = w.removeEventListener; let k = 0, mid = null, sp = null;
+  w.removeEventListener = (t, fn) => { rm0(t, fn); if (!k++) { mid = R.h.destroyed; try { R.h.spawn(); } catch (e) { sp = e; } throw new Error("e3 rm"); } };
+  try { assert.throws(() => R.h.destroy(), /e3 rm/, "the foreign error comes out of destroy()"); } finally { if (R.h._worker) R.h._worker.terminate(); }   // a broken build must not leave a loopback worker
+  assert.equal(mid, true, "destroyed is already true while the foreign teardown runs");
+  assert.match(String(sp && sp.message), /destroy/i, "spawn() from inside the teardown throws the destroyed error");
+  assert.equal(R.h.spawned, false, "that spawn() started no worker");
+  assert.equal(R.h.destroyed, true, "destroyed is true although terminate() threw");
+  assert.throws(() => R.h.spawn(), /destroy/i, "a destroyed handle does not spawn() again");
+  assert.deepEqual(w8f21sizes(R.h), [0, 0, 0], "on() / onRaw() handlers and frame channels are cleared whatever terminate() threw");
+  assert.equal(E.live(), "0/0/0", "every removal ran: the visibility listener and the observer are gone too");
+}));
+
+test("W8-E5-3b. me.end() with the first removal throwing still removes the other two (dispose(), terminate())", () => e2run(async (E) => {
+  const R = E.rig(), a = await e2adopt(R, e2fake());
+  assert.equal(E.live(), "1/1/1", "control: adopted");
+  e3throwOnce(E, "e3 rm-dispose");
+  assert.throws(() => a.dispose(), /e3 rm-dispose/, "dispose(): the foreign error comes out");
+  assert.equal(E.live(), "0/0/0", "dispose(): the resize listener threw, the visibility listener and the observer were still removed");
+  const R2 = E.rig(); await e2adopt(R2, e2fake());
+  e3throwOnce(E, "e3 rm-term");
+  assert.throws(() => R2.h.terminate(), /e3 rm-term/, "terminate(): the foreign error comes out");
+  assert.equal(E.live(), "0/0/0", "terminate(): the other two removals still ran");
+  assert.equal(R2.h.spawned, false, "terminate(): the worker was stopped");
+  const R3 = E.rig(), a3 = await e2adopt(R3, e2fake());   // the document removal removes, then throws: the observer still goes
+  const d = globalThis.document, drm = d.removeEventListener; let dn = 0;
+  d.removeEventListener = (t, fn) => { drm(t, fn); if (!dn++) throw new Error("e3 doc-rm"); };
+  assert.throws(() => a3.dispose(), /e3 doc-rm/, "document removal throwing: the error comes out");
+  assert.equal(E.live(), "0/0/0", "document removal throwing: the observer was still disconnected");
+}));
+
+test("W8-E5-3c. a second adoptCanvas() whose old teardown throws: the error comes out AND the new canvas is wired (1/1/1, observer on the new element, one lw:canvas:vis)", () => e2run(async (E) => {
+  const R = E.rig(), wire = e2wire(R.h);
+  await e2adopt(R, e2fake());
+  const obs = []; const RO = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class extends RO { observe(el) { obs.push(el); return super.observe(el); } };
+  const c2 = e2fake(300, 150), k0 = wire.filter((t) => t === "lw:canvas:vis").length;
+  e3throwOnce(E, "e3 old-end");
+  assert.throws(() => R.h.adoptCanvas(c2), /e3 old-end/, "the old teardown's foreign error comes out of adoptCanvas()");
+  assert.equal(c2.transfers, 1, "the canvas was already sent");
+  assert.equal(E.live(), "1/1/1", "the old adoption is gone and the NEW one is wired: 1 resize listener, 1 visibilitychange listener, 1 observer");
+  assert.deepEqual(obs, [c2], "the new observer watches the new element");
+  assert.equal(wire.filter((t) => t === "lw:canvas:vis").length - k0, 1, "one initial lw:canvas:vis for the new canvas");
+  // the new adoption works: a tab hide reaches the worker as a second vis message
+  E.setHidden(true);
+  assert.equal(wire.filter((t) => t === "lw:canvas:vis").length - k0, 2, "the new visibilitychange listener posts");
+}));
+
+test("W8-E5-3c2. a plain second adoptCanvas(): the old resize listener is removed before the new one is added", () => e2run(async (E) => {
+  const R = E.rig(); await e2adopt(R, e2fake());
+  const w = globalThis.window, rm = w.removeEventListener, add = w.addEventListener, log = [];
+  w.removeEventListener = (t, fn) => { log.push("rm " + t); return rm(t, fn); };
+  w.addEventListener = (t, fn) => { log.push("add " + t); return add(t, fn); };
+  R.h.adoptCanvas(e2fake());
+  assert.deepEqual(log, ["rm resize", "add resize"], "old teardown first, then the new wiring");
+}));
+
+test("W8-E5-3d. terminate(), destroy() or adoptCanvas() called from the old teardown's throwing removal: adoptCanvas() throws that error; left 0/0/0, 0/0/0, 1/1/1", () => e2run(async (E) => {
+  for (const [name, f, want] of [["terminate", (h) => h.terminate(), "0/0/0"], ["destroy", (h) => h.destroy(), "0/0/0"], ["adoptCanvas", (h) => h.adoptCanvas(e2fake()), "1/1/1"]]) {
+    const R = E.rig(); await e2adopt(R, e2fake());
+    const w = globalThis.window, rm = w.removeEventListener; let n = 0;
+    w.removeEventListener = (t, fn) => { rm(t, fn); if (!n++) { f(R.h); throw new Error("e3 re-" + name); } };
+    try { assert.throws(() => R.h.adoptCanvas(e2fake()), new RegExp("e3 re-" + name), name + ": the foreign error comes out"); } finally { w.removeEventListener = rm; }
+    assert.equal(E.live(), want, name + ": what stays wired (the superseded adoption must not)");
+  }
+}));
