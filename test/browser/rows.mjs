@@ -333,33 +333,68 @@ export const rows = [
   // canvas: one adopted canvas and its control in the worker. V13, V23: lane G (wave 8); the others: the wave 8 audit's cases,
   // rows R4-R12 of its VERDICTS.md.
 
-  // requestAnimationFrame's time can lie before the now() that started the loop. 25 canvases, four resume() each, because one start does not always show it:
-  // Chromium mostly does for a frame() called at once, Firefox for a resume() at some moment between two frames.
+  // requestAnimationFrame's time can lie before the now() that started the loop (a start: frame() or resume()). Two legs.
+  // Shifted, the proof: 3 canvases whose worker, before onCanvas(), wraps requestAnimationFrame to hand the loop its time 1000 s
+  // back, so the first delta after every start lies before that now() on any host. An engine that takes rAF's time as it is fails
+  // here on every run; the right one gives first deltas of exactly 0 and later ones >= 0. A worker with no requestAnimationFrame,
+  // or a loop that did not run through the wrapper, is a failure, not a pass.
+  // Real, the witness that browsers do it: 25 canvases, four resume() each, rAF's own time. One start does not always show it
+  // (Chromium mostly does for a frame() called at once, Firefox for a resume() at some moment between two frames), and a host may
+  // never do it (hosted Firefox 153 did not), so this leg alone cannot fail an engine on every run.
   {
     name: "canvas: no frame() delta is below 0", on: "both",
     async run(t) {
-      const N = 25, first = [], resumed = [], later = [];
-      for (let i = 0; i < N; i++) {
-        const canvas = canvasEl();
-        const h = t.worker((ctx) => {
-          let dts = [], ctl = null;
-          ctx.onCanvas((c, k) => { ctl = k; ctl.frame((dt) => { dts.push(dt); }); });
-          ctx.on("dts", () => dts);
-          ctx.on("again", (ms, reply) => { ctl.pause(); dts = []; setTimeout(() => { ctl.resume(); reply(1); }, ms); });
-        });
-        h.adoptCanvas(canvas);
-        for (let k = 0; k < 5; k++) {
-          if (k > 0) await h.call("again", (i + 3 * k) % 13);
-          let dts = [];
-          if (!await t.until(async () => { dts = await h.call("dts"); return { done: dts.length >= 4, at: dts.length }; })) { t.check(false, "the loop stood still after " + dts.length + " frames"); return; }
-          (k === 0 ? first : resumed).push(dts[0]); later.push(...dts.slice(1));
+      const real = (ctx) => {
+        let dts = [], ctl = null;
+        ctx.onCanvas((c, k) => { ctl = k; ctl.frame((dt) => { dts.push(dt); }); });
+        ctx.on("dts", () => dts);
+        ctx.on("again", (ms, reply) => { ctl.pause(); dts = []; setTimeout(() => { ctl.resume(); reply(1); }, ms); });
+      };
+      const shifted = (ctx) => {
+        const raf = self.requestAnimationFrame, has = typeof raf === "function";
+        let dts = [], ctl = null, calls = 0, frames = 0;
+        if (has) self.requestAnimationFrame = (cb) => raf.call(self, (ts) => { calls++; cb(ts - 1e6); });
+        ctx.onCanvas((c, k) => { ctl = k; ctl.frame((dt) => { frames++; dts.push(dt); }); });
+        ctx.on("dts", () => dts);
+        ctx.on("again", (ms, reply) => { ctl.pause(); dts = []; setTimeout(() => { ctl.resume(); reply(1); }, ms); });
+        ctx.on("wrapped", () => ({ has, calls, frames }));
+      };
+      // n canvases of `body`, five starts each: { first, resumed, later }, or null: a check failed. wrapped: check the wrapper.
+      const leg = async (n, body, wrapped) => {
+        const first = [], resumed = [], later = [];
+        for (let i = 0; i < n; i++) {
+          const canvas = canvasEl(), h = t.worker(body);
+          if (wrapped && !t.check((await h.call("wrapped")).has === true, "setup: the worker has no requestAnimationFrame to wrap")) return null;
+          h.adoptCanvas(canvas);
+          for (let k = 0; k < 5; k++) {
+            if (k > 0) await h.call("again", (i + 3 * k) % 13);
+            let dts = [];
+            if (!await t.until(async () => { dts = await h.call("dts"); return { done: dts.length >= 4, at: dts.length }; })) { t.check(false, "the loop stood still after " + dts.length + " frames"); return null; }
+            (k === 0 ? first : resumed).push(dts[0]); later.push(...dts.slice(1));
+          }
+          if (wrapped) {
+            const w = await h.call("wrapped");
+            if (!t.check(w.frames > 0 && w.calls >= w.frames, "setup: the wrapped requestAnimationFrame ran " + w.calls + " times for " + w.frames + " frames")) return null;
+          }
+          h.destroy(); canvas.remove();
         }
-        h.destroy(); canvas.remove();
+        return { first, resumed, later };
+      };
+      const below = (r, how) => {
+        for (const [dts, what] of [[r.first, "the first delta"], [r.resumed, "the first delta after resume()"], [r.later, "a later delta"]]) {
+          const low = dts.filter((d) => !(d >= 0));
+          t.check(low.length === 0, what + how + " is below 0 in " + low.length + " of " + dts.length + ", lowest " + Math.min(...dts));
+        }
+      };
+      const s = await leg(3, shifted, true);
+      if (s === null) return;
+      below(s, ", rAF time shifted 1000 s back,");
+      for (const [dts, what] of [[s.first, "the first delta"], [s.resumed, "the first delta after resume()"]]) {
+        const high = dts.filter((d) => d > 0);
+        t.check(high.length === 0, what + ", rAF time shifted 1000 s back, is above 0 in " + high.length + " of " + dts.length + ", highest " + Math.max(...dts));
       }
-      for (const [dts, what] of [[first, "the first delta"], [resumed, "the first delta after resume()"], [later, "a later delta"]]) {
-        const low = dts.filter((d) => !(d >= 0));
-        t.check(low.length === 0, what + " is below 0 in " + low.length + " of " + dts.length + ", lowest " + Math.min(...dts));
-      }
+      const r = await leg(25, real, false);
+      if (r !== null) below(r, "");
     }
   },
 
