@@ -25,7 +25,7 @@ import { rows } from "./rows.mjs";
 import { controls, judge, splice } from "./controls.mjs";
 
 // By hand, so that a row that drops out of rows.mjs, or a control that drops out of controls.mjs, is seen.
-const ROWS = { isolated: 25, plain: 24 }, CONTROLS = { isolated: 34, plain: 27 };
+const ROWS = { isolated: 25, plain: 24 }, CONTROLS = { isolated: 36, plain: 29 };
 const BROWSERS = ["chromium", "firefox"], PAGES = ["isolated", "plain"];
 const ISOLATION = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
 

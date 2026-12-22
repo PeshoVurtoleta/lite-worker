@@ -1,9 +1,9 @@
 # Results: the mailbox against postMessage, Comlink, ringbuf.js and sabcom
 
-Measured on 2026-12-17 on one machine. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
+Measured on 2026-12-17 on one machine; the last section, bytes per message, on 2026-12-21 on the same one, with its own builds and runs. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
 
 Every ratio is printed here, also where lite-worker loses. The two reports these tables were cut from, word for word, with long frames, CPU per thread, GC events, refusals and the idle row:
-[`results/mailbox-ab.md`](results/mailbox-ab.md) and [`results/compare.md`](results/compare.md). No measured number in a table is typed by hand. Scenario 6 is the output of `compare/size.mjs`.
+[`results/mailbox-ab.md`](results/mailbox-ab.md) and [`results/compare.md`](results/compare.md). No measured number in a table is typed by hand. Scenario 6 is the output of `compare/size.mjs`, and the last section is cut from the log of a probe of its own.
 
 | | |
 |---|---|
@@ -646,3 +646,24 @@ Comlink, ringbuf.js and sabcom ship an ESM build and a CommonJS or UMD build, li
 | sabcom | headers | COOP and COEP | README.md:183 |
 | sabcom | worker file | the application's own, and it hands the buffer over | README.md:20 |
 | sabcom | receiving | a loop of read() or readSync(), which wait, with a timeout to catch | README.md:110 |
+
+## Receipt: bytes allocated per message
+
+What the library's own dispatch allocates when a message arrives, 1.5.0 beside 1.6.0. No gate reads this table. 1.6.0 allocates more in every row but the empty one.
+
+| Bytes per message | 1.5.0 | over the 3 runs | 1.6.0 | over the 3 runs |
+|---|---:|---|---:|---|
+| main thread: a buffer to `onRaw()` | 96.05 | none | 104.06 | none |
+| main thread: a `post()` to `on()` | 96.05 | none | 104.06 | none |
+| main thread: a reply that no `call()` waits for | 40.00 | 40.00 to 40.12 | 48.00 | none |
+| worker: a buffer to `ctx.onRaw()` | 160.05 | none | 168.05 | none |
+| worker: a `post()` to `ctx.on()` | 160.05 | none | 168.06 | none |
+| nothing: the probe's own loop | 0.07 | none | 0.07 | none |
+
+- Measured: the growth of `heapUsed` over 50,000 dispatches of one message object, divided by 50,000; 6 windows after 200,000 dispatches, a full collection before each. A run's number is the lowest of its windows 2 to 6;
+  the table has the lowest of 3 runs, and beside it the lowest and highest of the three ("none": the same number in each). One handler was registered on each path but the reply's, which has none.
+- Not in it: the event object, the structured clone, and anything else the engine allocates for a real message. The worker side ran in the same process on a stub `Worker`, and the probe called the message handlers itself.
+- The reply row ends at the lookup of the call: no `call()` was waiting, so settling its promise is not in it either. A `call()` that arrives in the worker was not measured.
+- Node 26.8.2 with `--expose-gc --min-semi-space-size=64 --max-semi-space-size=64`, Apple M4 Pro, 2026-12-21 17:49 UTC, load average 1.06 and no other busy Node process.
+- Builds: `Worker.js` sha256 `9ee37b9a` (1.5.0) and `80f542ed` (commit d91ca26, before the release). The released 1.6.0 (`ff9a4777`) differs from the latter in one line only, the `VERSION` string.
+- The probe and its log are not in this repository; a script cut the table from the log.

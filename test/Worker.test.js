@@ -4478,6 +4478,7 @@ test("W8-E4-15. a waiting control's own listeners stay silent until the next can
 // listener count shows only what the code under test skipped. Red on the frozen build a33c42e0.
 // 3c2 pins old.end() before the new wiring (green on the frozen build too: an order pin only); 3d is re-entry
 // (terminate(), destroy() or adoptCanvas() called from the throwing old teardown).
+// 3e and 3f (wave 9, lane T): no throw; destroy() clears its three sets after terminate(), not before (red on mutant A2, LEDGER B34; green on a33c42e0).
 // ===========================================================================
 const e3throwOnce = (E, msg) => {
   const w = globalThis.window, rm = w.removeEventListener; let n = 0;
@@ -4557,6 +4558,30 @@ test("W8-E5-3d. terminate(), destroy() or adoptCanvas() called from the old tear
     try { assert.throws(() => R.h.adoptCanvas(e2fake()), new RegExp("e3 re-" + name), name + ": the foreign error comes out"); } finally { w.removeEventListener = rm; }
     assert.equal(E.live(), want, name + ": what stays wired (the superseded adoption must not)");
   }
+}));
+
+test("W8-E5-3e. destroy() ends a shared producer of the worker as terminate() does: LIFE bit 1 of the memory a main consumer reads is set", { skip: !SAB_OK }, () => {
+  // LEDGER B34 (mutant A2): __lwFc cleared before terminate() leaves nobody to set ENDED.
+  const h = defineWorker(() => {}); const c = frameChannel(h, U2L, u2o("consumer", "auto"));
+  const sab = new SharedArrayBuffer(16 + 32);
+  h._onMessage({ data: { t: "lw:fc:sab", d: { sab, count: 2, byteLength: 16 } } });
+  assert.equal(c.mode, "shared", "control: attached");
+  assert.equal(new Int32Array(sab)[3] & 1, 0, "control: not ENDED before destroy()");
+  h.destroy();
+  assert.equal(new Int32Array(sab)[3] & 1, 1, "ENDED after destroy()");
+  c.dispose();
+});
+
+test("W8-E5-3f. a handler that the foreign teardown registers (on() and onRaw() inside removeEventListener, no throw) is gone after destroy(): 0/0/0", () => e2run(async (E) => {
+  // LEDGER B34 (mutant A2): on()/onRaw() cleared before terminate() keeps what the teardown registered.
+  const R = E.rig(); await e2adopt(R, e2fake());
+  const w = globalThis.window, rm = w.removeEventListener, f = () => {}; let n = 0;
+  w.removeEventListener = (t, fn) => { rm(t, fn); if (!n++) { R.h.on("late", f); R.h.onRaw(f); } };
+  try {
+    R.h.destroy();
+    assert.equal(n, 1, "setup: the teardown ran window.removeEventListener once, which registered both handlers");
+    assert.deepEqual(w8f21sizes(R.h), [0, 0, 0], "nothing the teardown registered is left after destroy()");
+  } finally { w.removeEventListener = rm; }
 }));
 
 // ===========================================================================
@@ -4721,7 +4746,7 @@ test("W8-E4-qa-8. onCanvas() inside an onResize listener of control 1 (size mess
 // W8-E6 R7 limits (wave 8, lane Z unit e3; audit row R7, LEDGER B35 "Limits of R7", README canvas bullet "A second canvas").
 // Pinned limits, not goals: a listener that stays although a reader might expect it gone. Expected values come from the
 // README / LEDGER text, not from a run. Regression pins (green on 80f542ed): they fail only if a limit is lifted, which
-// is then a doc change too (reopen B35).
+// is then a doc change too (reopen B35), or, in a control leg, if the drop at the next canvas (R7) is lost.
 // ===========================================================================
 test("W8-E6-limit-1. limit (pinned, B35): dispose() of the control that added a listener leaves it on ANOTHER control; its off function removes it (resize, visibility)", () => e2run(async (E) => {
   for (const on of ["onResize", "onVisibility"]) {
@@ -4777,3 +4802,117 @@ test("W8-E6-limit-3. limit (pinned, B35): a listener added after an await inside
     assert.equal(nL, 3, on + ": LIMIT: the listener added after the await at each canvas is kept: 3 calls after 3 canvases");
   }
 }));
+
+test("W8-E6-limit-4. limit (pinned, B35): a listener on ANOTHER control added inside a listener stays (permanent): 3 calls after 3 canvases", () => e2run(async (E) => {
+  for (const on of ["onResize", "onVisibility"]) {
+    let R = E.rig(), X = R.X, nL = 0, B = X.ctx.onCanvas(() => {}), a = null;
+    const fire = async () => { if (on === "onResize") a.resize(); else E.setHidden(!E.hidden); await e2flush(); };
+    X.ctx.onCanvas((c, k) => {
+      let added = false;                                  // once per canvas
+      k[on](() => { if (!added) { added = true; B[on](() => { nL++; }); } });
+    });
+    for (let i = 0; i < 3; i++) { a = await e2adopt(R, e2fake()); await fire(); }
+    nL = 0;
+    await fire();                                         // a message of its own: all entries were there at the walk's start
+    assert.equal(nL, 3, on + ": LIMIT: the listeners A's listener added to B are not dropped: 3 calls (one per canvas)");
+    // control: put on B directly by A's callback it does not pile up
+    R = E.rig(); X = R.X; nL = 0; B = X.ctx.onCanvas(() => {});
+    X.ctx.onCanvas(() => { B[on](() => { nL++; }); });
+    for (let i = 0; i < 3; i++) a = await e2adopt(R, e2fake());
+    nL = 0; await fire();
+    assert.equal(nL, 1, on + ": control: added by A's callback itself, 1 call after 3 canvases");
+  }
+}));
+
+test("W8-E6-limit-5. limit (pinned, B35): a listener on ANOTHER control added after an await in the onCanvas() callback stays (permanent): 3 calls after 3 canvases", () => e2run(async (E) => {
+  for (const on of ["onResize", "onVisibility"]) {
+    let R = E.rig(), X = R.X, nL = 0, B = X.ctx.onCanvas(() => {}), a = null;
+    const fire = async () => { if (on === "onResize") a.resize(); else E.setHidden(!E.hidden); await e2flush(); };
+    X.ctx.onCanvas(async () => { await 0; B[on](() => { nL++; }); });
+    for (let i = 0; i < 3; i++) a = await e2adopt(R, e2fake());
+    nL = 0; await fire();
+    assert.equal(nL, 3, on + ": LIMIT: the listener added to B after the await is kept: 3 calls after 3 canvases");
+    // control: put on B before the await it does not pile up
+    R = E.rig(); X = R.X; nL = 0; B = X.ctx.onCanvas(() => {});
+    X.ctx.onCanvas(async () => { B[on](() => { nL++; }); await 0; });
+    for (let i = 0; i < 3; i++) a = await e2adopt(R, e2fake());
+    nL = 0; await fire();
+    assert.equal(nL, 1, on + ": control: added before the await, 1 call after 3 canvases");
+  }
+}));
+
+// ===========================================================================
+// W9-T (wave 9, lane T batch B2): clauses of CHANGELOG [1.6.0] (REVERT-MAP C13, F9, F14), each in a test whose first red
+// assertion on 1.5.0 is the clause itself. Older tests reach T-1, T-5, T-6 and T-7 there only behind an earlier red one (W8-E2-10, W8-E2-6,
+// W8-E1-10); T-2 and T-3 had no test; T-4's clause was already W8-E2-6's first red one. One clause and one side per
+// test. Expected values come from the CHANGELOG text, not from a run. What precedes the clause's assertion is setup that holds on 1.5.0 too.
+// ===========================================================================
+// A running loop in a tab that is then hidden.
+const w9hidden = async (E) => {
+  const R = E.rig(), ctl = R.X.ctx.onCanvas(() => {});
+  const a = await e2adopt(R, e2fake(100, 50));
+  ctl.frame(() => R.X.log.push("f"));
+  assert.equal(E.tick(), 1, "setup: the loop runs");
+  E.setHidden(true); await e2flush(); E.tick();
+  R.X.log.length = 0;
+  return { R, ctl, a };
+};
+const w9resume = async (E, side) => {
+  const { R, ctl, a } = await w9hidden(E), who = side === "adoption" ? a : ctl;
+  who.pause(); await e2flush(); who.resume(); await e2flush();
+  E.tick(); E.tick();
+  assert.equal(E.frames(R), 0, side + ".resume() in a hidden tab: 0 frames until the tab is shown");
+  E.setHidden(false); await e2flush(); E.tick(); E.tick();
+  assert.equal(E.frames(R), 2, "after the tab is shown: 1 frame per tick");
+};
+
+test("W9-T-1. C13: adoption.resume() in a hidden tab runs no frame until the tab is shown, then 1 per tick", () => e2run((E) => w9resume(E, "adoption")));
+
+test("W9-T-2. C13: ctl.resume() in a hidden tab runs no frame until the tab is shown, then 1 per tick", () => e2run((E) => w9resume(E, "ctl")));
+
+test("W9-T-3. C13: ctl.pause() inside the onCanvas() callback holds after the first visibility message: 0 frames", () => e2run(async (E) => {
+  const R = E.rig(), X = R.X; let ctl = null;
+  X.ctx.onCanvas((c, k) => { ctl = k; k.pause(); k.frame(() => X.log.push("f")); });
+  await e2adopt(R, e2fake(100, 50));
+  E.tick(); E.tick();
+  assert.equal(E.frames(R), 0, "paused inside the callback: 0 frames after the first visibility message");
+  ctl.resume(); E.tick(); E.tick();
+  assert.equal(E.frames(R), 2, "control: ctl.resume() starts the loop, 1 frame per tick");
+}));
+
+test("W9-T-4. C13: ctl.pause() before the first canvas holds when the canvas arrives: 0 frames", () => e2run(async (E) => {
+  const R = E.rig(), X = R.X, ctl = X.ctx.onCanvas(() => {});
+  ctl.pause(); ctl.frame(() => X.log.push("f"));
+  await e2adopt(R, e2fake(100, 50));
+  E.tick(); E.tick();
+  assert.equal(E.frames(R), 0, "paused before the first canvas: 0 frames on its arrival");
+  ctl.resume(); E.tick(); E.tick();
+  assert.equal(E.frames(R), 2, "control: ctl.resume() starts the loop, 1 frame per tick");
+}));
+
+const w9hideShow = async (E, side) => {
+  const R = E.rig(), ctl = R.X.ctx.onCanvas(() => {});
+  const a = await e2adopt(R, e2fake(100, 50));
+  ctl.frame(() => R.X.log.push("f"));
+  assert.equal(E.tick(), 1, "setup: the loop runs");
+  (side === "adoption" ? a : ctl).pause(); await e2flush(); R.X.log.length = 0;
+  E.tick(); E.tick();
+  assert.equal(E.frames(R), 0, "setup: paused, 0 frames");
+  E.setHidden(true); await e2flush(); E.setHidden(false); await e2flush();
+  E.tick(); E.tick();
+  assert.equal(E.frames(R), 0, side + ".pause() holds when the tab is hidden and shown again: 0 frames");
+};
+
+test("W9-T-5. F14: adoption.pause() holds when the tab is hidden and shown again: 0 frames", () => e2run((E) => w9hideShow(E, "adoption")));
+
+test("W9-T-6. F14: ctl.pause() made after the canvas holds when the tab is hidden and shown again: 0 frames", () => e2run((E) => w9hideShow(E, "ctl")));
+
+test("W9-T-7. F9: dispose() inside a shared fill() of an attached auto pair: produce() returns false and does not throw", { skip: !SAB_OK }, () => {
+  for (const [name, mkbus] of E1BUS) {
+    const { a, b, pump } = mkbus();
+    const c = frameChannel(b, U2L, u2o("consumer", "auto")), p = frameChannel(a, U2L, u2o("producer", "auto")); pump(); u3put(p, 1);
+    assert.equal(c.mode, "shared", name + ": setup: the pair is attached over shared memory");
+    let r; assert.doesNotThrow(() => { r = p.produce(() => p.dispose()); }, name + ": dispose() inside fill() throws");
+    assert.equal(r, false, name + ": produce() of a producer disposed inside fill()");
+  }
+});
