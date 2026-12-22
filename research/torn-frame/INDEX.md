@@ -45,7 +45,7 @@ Three texts are run against each other. **old text**: the store of the fix is ta
 | `probes/fix/` | the fix against the old build: torn frames (`fc2`) and time (`time`) | `node fc2.mjs 1000 4`, `node time.mjs 9 500` |
 | `probes/asm/` | the machine code V8 makes of `readInto()`, 2026-12-22, untimed. `raw.tar.gz`: the printouts | `asm.sh`; unpack `raw.tar.gz`, then `python3 asm.py <that folder>` |
 | `hosted/` | every result line of the gate (the three texts, ok, FAIL) in every hosted log that GitHub still had on 2026-12-22, the list of runs, and two whole logs | `gh run view <run> --log` |
-| `tier/t3/` | the older gate. It met the defect twice before the fix (LEDGER C8) and did not explain it; the first time is here | `npm run torture` at that commit, 20 at a time |
+| `tier/t3/` | the older gate. It failed twice before the fix (LEDGER C8), in a way that fits the defect but does not prove it; the first time is here | `npm run torture` at that commit, 20 at a time |
 | `tier/first-25/` | the new gate, 25 runs of 2026-12-13, and four broken versions it must catch | `batch.sh` |
 | `tier/limit/` | the control's read limit under load, before and after the change. `raw.tar.gz`: the runs that `tally.py` adds up, and two logs of runs alone. The drivers of `before/` skip the gate's verdict: they print "FT ok" also when the old text did not tear. Read `torn=`, not ok. Those of `after/` keep the verdict | `before/go*.sh`, `after/go*.sh` |
 | `tally/` | the sums over runs, and the history of the code | `tally.py`, `history.py` |
@@ -81,7 +81,7 @@ The line of a `.gz` file is that of the unpacked text.
 | B5 | 1 | the second run: 279 in 11.5M | `probes/found/fc.txt:52` | 626e4413 | REPORTED, PRELIMINARY |
 | B6 | 1 | 64 floats: 103 in 6.0M | `probes/found/fc.txt:5` | 626e4413 | REPORTED, PRELIMINARY |
 | B7 | 1 | 64 floats, the second run: 47 in 5.9M | `probes/found/fc.txt:54` | 626e4413 | REPORTED, PRELIMINARY |
-| B8 | 1 | 0 torn at 512 and 4,096 floats, both runs | `tally/tally.txt:59` | 626e4413 | REPORTED, PRELIMINARY |
+| B8 | 1 | 0 torn at 512 and 4,096 floats, both runs, in 18.6M good reads | `tally/tally.txt:59` | 626e4413 | REPORTED, PRELIMINARY |
 | B9 | 1 | with a store: 0 of 32 cells | `tally/tally.txt:60` | 626e4413 + a store | REPORTED, PRELIMINARY |
 | B10 | 1 | with no re-check: 32 of 32 cells | `tally/tally.txt:61` | 626e4413 - the check | REPORTED, PRELIMINARY |
 | B11 | 1 | a torn frame as the probe saw it: [0]=71174, [12]=71176 | `probes/found/fc.txt:3` | 626e4413 | REPORTED, PRELIMINARY |
@@ -106,7 +106,7 @@ The line of a `.gz` file is that of the unpacked text.
 | B30 | 2 | hosted run 49230746533, ubuntu, Node 26: the fixed text, 0 torn in 10,000,000 | `hosted/ci-49230746533.log.gz:6651` | 5ace0b4e | REPORTED |
 | B31 | 2 | hosted run 49230746533, ubuntu, Node 26.8.2: the fixed text, 0 torn in 10,000,000 | `hosted/ci-49230746533.log.gz:673` | 5ace0b4e | REPORTED |
 | B32 | 2 | hosted run 49230746533 on 723a789, 2026-12-14: the third hosted run of the gate; the two before it gave the same, 4 of 4 arm64 tore and 0 of 4 x64 | `hosted/runs.txt:8` | 5ace0b4e | provenance |
-| B33 | 2 | every hosted run: the old text tore in 241 of 241 on arm64 | `tally/tally.txt:2` | 28 commits, all with the fix | REPORTED |
+| B33 | 2 | every hosted run: the old text tore in 241 of 241 on arm64, the latest first at good read 7,082,414 | `tally/tally.txt:2` | 28 commits, all with the fix | REPORTED |
 | B34 | 2 | every hosted run: the old text tore in 0 of 106 on x64 | `tally/tally.txt:6` | 28 commits, all with the fix | REPORTED |
 | B35 | 2 | x64: 0 torn in 212,000,000 good reads | `tally/tally.txt:7` | 28 commits, all with the fix | REPORTED |
 | B36 | 2 | arm64: 18 of 241 runs passed 2,000,000 good reads before the first tear, so one x64 job proves little | `tally/tally.txt:3` | 28 commits, all with the fix | REPORTED |
@@ -161,3 +161,19 @@ The line of a `.gz` file is that of the unpacked text.
 | B85 | 7 | 16 floats, no pause: 13.8% of the calls gave false before | `probes/fix/time.log:6` | 81ce2778 | REPORTED, PRELIMINARY |
 | B86 | 7 | and 29.2% after | `probes/fix/time.log:7` | 5c0442ff | REPORTED, PRELIMINARY |
 | B87 | 7 | 9 rounds of 500 ms, interleaved, a fresh process for each cell | `probes/fix/time.log:3` | 5c0442ff against 81ce2778 | provenance |
+| B88 | 5 | the older gate as released in 1.3.2, over 1e6 operations: zero torn frames | `../../CHANGELOG.md, 1.3.2` | 1.3.2 | REPORTED |
+| B89 | 5 | the release notes of 1.3.2 call that a proof | `../../CHANGELOG.md, 1.3.2` | 1.3.2 | provenance |
+| B90 | 5 | the older gate, under a heavier load: 1 of 10 runs failed | `../../LEDGER.md, C8` | 7f7ba19 | REPORTED, PRELIMINARY |
+| B91 | 4 | the gate asks for 1.4 million different frames | `../../test/torture/frame-tear.mjs:80` | c176ce31 (5f9cd95) | DETERMINISTIC |
+| B92 | 4 | if the store or the check is moved in Worker.js, the gate stops before it runs | `../../test/torture/frame-tear.mjs:277` | 64dc30e0 | DETERMINISTIC |
+| B93 | 4 | off arm64 a miss of the old text is logged as not provable, on its own line; the tier still ends with ok (the loop over TIERS in test/torture.mjs) | `../../test/torture/frame-tear.mjs:302` | 64dc30e0 | DETERMINISTIC |
+| B94 | 6 | on arm64 only a clock of 20 s ends a control that does not tear | `../../test/torture/frame-tear.mjs:82` | c176ce31 (5f9cd95) | DETERMINISTIC |
+| B95 | 7 | cost per call, 4,096 floats, an idle producer: x1.03, good reads x0.97 | `probes/fix/time.log:41` | 5c0442ff against 81ce2778 | REPORTED, PRELIMINARY |
+| B96 | 7 | cost per call, 4,096 floats, a producer with a pause: x1.04, good reads x0.96 | `probes/fix/time.log:38` | 5c0442ff against 81ce2778 | REPORTED, PRELIMINARY |
+| B97 | 7 | 64 floats, no pause: 5.0% of the calls gave false before | `probes/fix/time.log:15` | 81ce2778 | REPORTED, PRELIMINARY |
+| B98 | 7 | and 30.5% after | `probes/fix/time.log:16` | 5c0442ff | REPORTED, PRELIMINARY |
+| B99 | 7 | 16 floats, a producer with a pause: 0.02% of the calls gave false, before | `probes/fix/time.log:9` | 81ce2778 | REPORTED, PRELIMINARY |
+| B100 | 7 | 16 floats, a producer with a pause: 0.02% of the calls gave false, after | `probes/fix/time.log:10` | 5c0442ff | REPORTED, PRELIMINARY |
+| B101 | 7 | 64 floats, a producer with a pause: 0.02% of the calls gave false, before | `probes/fix/time.log:18` | 81ce2778 | REPORTED, PRELIMINARY |
+| B102 | 7 | 64 floats, a producer with a pause: 0.02% of the calls gave false, after | `probes/fix/time.log:19` | 5c0442ff | REPORTED, PRELIMINARY |
+| B103 | 1 | a producer with a pause: 1 torn frame, the only one in the 16 cells with a pause (138,273,357 good reads, the sum of their ok) | `probes/found/fc.txt:63` | 626e4413 | REPORTED, PRELIMINARY |
