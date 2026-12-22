@@ -253,11 +253,12 @@ the producer sends its newest frame again, on the ring).
   and cross-origin embeds must send CORP/CORS. A real deployment tax; opt in knowingly.
 - Feature-detected: falls back to the transferable ring when SAB is missing,
   crossOriginIsolated === false, or the transport has no typed plane. Ring is default.
-- Measured (`npm run gate`, 2026-08-09): shared runs typically ~1.3-2.1x the ring's
-  throughput across runs (machine- and load-dependent, not a fixed figure). NOTE
-  retention is NOT lower -- the ring's per-hop view
-  header is transient garbage, not retained, so a surviving-allocation gate reads
-  ~0-0.28 B/frame for both. The win is throughput + no message traffic, not retained bytes.
+- Measured (`npm run gate`; reported, not gated, one unpaired reading per run): shared ran at
+  about 1.2-1.7x the ring's throughput in some 40 runs of December 2026 on one Apple M4 Pro, up
+  to about 2.1x in August (machine- and load-dependent, not a fixed figure). NOTE retention is
+  NOT lower -- the ring's per-hop view header is transient garbage, not retained: the gate reads
+  0.13 B/frame for the ring and 0.65 for shared (1.6.0, 2026-12-21), both far under its 8 B/frame
+  limit. The win is throughput + no message traffic, not retained bytes.
 
 ## mailbox (since 1.5.0) -- lossless, bounded records
 
@@ -306,7 +307,8 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   length), fixed elements meta[metaOffset .. metaOffset + words). Units are elements.
 - Both ends: `pending` (records not yet delivered; `number | null`, null = this end can no
   longer tell, NOT zero: test `=== 0`), `mode` (as configured until the ends have agreed or a
-  consumer has taken a record as a message), `attached` (uses the shared memory), `role`,
+  consumer has taken a record as a message; a producer whose consumer could not map the
+  memory keeps its configured `mode`, with `attached` false), `attached` (uses the shared memory), `role`,
   `id`, `capacity`, `words`, `slotWords` (0 on a fixed lane), `type`, `byteLength`, `dispose()`.
   A consumer built after another one ended can read `attached` true and mode "shared" on memory
   its producer has given up: an "auto" producer's records then come as messages, none is lost.
@@ -439,8 +441,8 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   mailbox uses shared memory under the same condition and messages otherwise.
 - No Blob URL leak: the object URL is revoked as soon as the Worker constructor returns
   or throws (the script is not promised to be fetched by then; the worker still starts in
-  Chromium 156, other engines not tested), so short-lived workers do not pile up object
-  URLs. `destroy()` still frees the worker thread.
+  Chromium 151 and 156, Chrome 159, Safari 27.2 and Playwright's Firefox 153 build), so
+  short-lived workers do not pile up object URLs. `destroy()` still frees the worker thread.
 - A failed start is recognised only by a plain `error` event (the CSP blocks the worker, or
   a "module" worker does not parse): later call()s then reject at once, until terminate() +
   spawn(). A "classic" worker that does not parse sends an ErrorEvent in Chromium, so later
@@ -468,7 +470,8 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   per record was behind it in 52, level in 4, ahead in 4. Batches also made less garbage than a lane with watch() (Node, small
   records, flat out). The message fallback carried fewer records than one plain
   postMessage per record in every flat-out case. After terminate() the lane lost up to
-  1,000 accepted records where ringbuf.js, sabcom and Comlink lost none. Tables:
+  1,000 accepted records where ringbuf.js, sabcom and Comlink lost none. All on the engine of
+  1.5.0; 1.6.0 changed the message dispatch, and the fallback was not measured again. Tables:
   bench/RESULTS.md.
 - DON'T mix direct `send`/`onRaw` with a live `frameChannel` on the same transport.
 

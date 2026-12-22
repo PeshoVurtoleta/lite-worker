@@ -231,3 +231,7 @@ Not seen by any rule: a standstill shorter than the producer's stamp grain can s
 in the ring producer of frameChannel(): the pool of returned buffers, the count at a hello, and produce(). The mailbox and the typed post / on path are byte for byte the same, and no arm of this bench uses frameChannel.
 So the burns of C15 and C17 stand and are not calibrated again: C7 asked for that only if the diff touched one of those paths. The harness's checks passed on 6e2f80b2 on 2026-12-17 (Node 26.8.2, Chromium 151, Firefox 153).
 The repository's HEAD at the runs is a later commit with the same Worker.js; every log carries both.
+
+**Superseded lines, 2026-12-22, after the published runs. Pointers only: no rule, setting or number changes, and nothing above is edited.**
+- The header, "Engine under test: HEAD 72136e0, Worker.js sha256 ca947a41": superseded by C18 (commit 24cddcc, 6e2f80b2), as C7 announced.
+- Arms, pm-batch, "Fixed-record cells only": superseded by C8, it runs in the slab cells too.

@@ -20,8 +20,9 @@ Track M is built on **Dmitry Vyukov's bounded MPMC queue** (1024cores.net,
 "Bounded MPMC queue", circa 2010-2011; his C++ code is under a Simplified BSD
 license, (c) 2010-2011 Dmitry Vyukov). The per-cell sequence number, the one
 CAS per operation, and the bounded, fail-on-overflow array design are his.
-Every artifact this track ships (source header, README, llms.txt, CHANGELOG
-entry, ADR) names him and links his page; see `RESEARCH.md` section 0 and
+Every artifact that ships his queue (M5: source header, README, llms.txt, CHANGELOG
+entry, ADR) will name him and link his page; the SPSC lanes of 1.5.0 do not use it
+and credit Lamport and Adenot (below). See `RESEARCH.md` section 0 and
 decisions/0002 M-11. The license check at the source (E2) passed on 2026-10-18
 (maintainer, at 1024cores.net).
 Single-producer lanes credit Leslie Lamport's SPSC ring (1983) and Paul
@@ -193,7 +194,8 @@ M-12; design in decisions/0003:
 - Allocation: the lite-gc-profiler retention gate (T6 shape:
   `maxBytesPerOp: 8`, `maxMajorsPerKOp: 0`) on the SAB steady state, counted on
   the main isolate and on each worker isolate (in-worker probe); a probe that
-  cannot run FAILS. 0 B/message is the target (expected), not the gate.
+  cannot run FAILS. 0 B/message is the target (expected), not the gate
+  (superseded: tier M9 gates 0 GC events).
 - Parity with 1.4.0 for every existing export (`frameChannel`, `post`,
   `call`) against `git show HEAD:Worker.js`.
 - Import side effects (`sideEffects: false`): `npm run import-audit`

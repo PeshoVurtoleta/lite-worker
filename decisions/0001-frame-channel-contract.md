@@ -19,6 +19,7 @@ Both were correct-by-accident, not correct-by-contract. This record pins them.
 
 ## Decision W-06 -- document the live-view boundary; do NOT add a helper
 
+(Amended 2026-12-13, see below: "exactly `count - 1`" was overstated.)
 The view `read()` returns aliases a fixed pool slot. In both transfer and shared
 mode it stays valid for exactly `count - 1` further `produce()` calls and is
 overwritten on the `count`-th, when the pool wraps back to that slot. A renderer
@@ -124,7 +125,7 @@ Limits, each shown by a run:
 - **A shared producer replaced without an end** (neither `dispose()` nor `terminate()`) is not followed. Nor is one behind an object of the
   user's own around the handle after `terminate()` + `spawn()`: `terminate()` does not know that consumer.
 - **Two ring producers that overlap** are fixed in this release, W6C-F3b above. During an overlap, and for a while after it, `free` can count buffers the other producer has sent, and
-  `produce()` still throws when the other producer's `produce()` is called inside its `fill()` and sends the same buffer.
+  `produce()` still throws when the other producer's `produce()` is called inside its `fill()` and sends the same buffer (the throw: run again 2026-12-22 on 64dc30e0, the same).
 - **One byte length, two channels, shared.** A new consumer takes the first offer, also the other channel's. Rebuilt in the other order, the two are
   swapped. A consumer whose producer ended takes the next one that no consumer has taken, also one meant for a new consumer: both then read it.
 - **One byte length, two rings.** They do not work: each takes the other's buffers, in the same direction or in opposite ones. Since this change the pool no
@@ -138,7 +139,7 @@ Limits, each shown by a run:
   `count` + 1 can come from a consumer built inside `fill()` in mode "transfer" on a transport that delivers synchronously, which a Worker does not.
 - **A kept consumer that stays behind.** Producer 2 was disposed before its offer was handled (the next one is taken); or another consumer took producer 2 while
   producer 1 lived, TAKEN is never cleared. The cure is to build the consumer again. (Until 2026-12-20 also when producer 2 has mode "transfer": the consumer now follows it, W8E-F3.)
-- The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17; W8A-F1 on 82727701 (the same `frameChannel` code as a91fa9d2), 2026-12-19, LEDGER E15; the overlap fix (W6C-F3b) on 6e2f80b2, LEDGER B27. No browser has run these limits; the overlap fix ran in Chromium 151.0.7922.34 and Firefox 153.0 (4 of 24 cells and 204 / 203 of 300 schedules dead on ca947a41, 0 on 6e2f80b2).
+- The runs: Node 26.8.2, 2026-12-16, on ca947a41 and on 07098432; LEDGER E14 to E17; W8A-F1 on 82727701 (the same `frameChannel` code as a91fa9d2), 2026-12-19, LEDGER E15; the overlap fix (W6C-F3b) on 6e2f80b2, LEDGER B27. No browser has run these limits; the overlap fix ran in Chromium 151.0.7922.34 and Firefox 153.0 (4 of 24 cells and 204 / 203 of 300 schedules dead on ca947a41, 0 on 6e2f80b2). Run again in Node only, 2026-12-22, on 64dc30e0: 0 of 24 cells and 0 of 900 schedules dead; the browsers were not run again.
 - Gates: `test/Worker.test.js` U2-a1 to a25 and U2-f1 to f17, `test/parity.test.js` U2-p, torture T6 ("U2 moved shared") and T7 (A8, A9), tier FT; `test/Worker.test.js` U3-1 to U3-8 for W6C-F3b (7 fail on ca947a41, U3-6 is a guard); W8-F23-1 to W8-F23-11 for W8A-F1 (10 fail on 9ee37b9a, W8-F23-7 is a guard), torture T7 (F23 chain); for W8E-F1 to F5 see the next amendment.
 
 ## Amendment, 2026-12-20 -- the two ends may differ in `count` and `mode`

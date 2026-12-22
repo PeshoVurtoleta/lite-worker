@@ -399,7 +399,7 @@ M-09), so an unpublished partial write is invisible for every interleaving.
   number, without it 0 of 1,175 on each of Node 22 / 24 / 26.8.2 (Linux arm64
   VM, 3 cores; LEDGER D11). The read-again rule stays as it is. Clean readings
   are at most 0.01 B/op, so the 2.95 and 11 B/op above are history. The child
-  reports 7 gates by name; each tier throws its own gate's reason, and a
+  reports 7 gates by name (9 at 1.6.0); each tier throws its own gate's reason, and a
   missing, short or late report, or a gate no tier asked for, is a FAIL. It
   cannot see what optimized code keeps.
 - GC lane (F-07): GC events between two forced GCs, 4,000,000 ops, 7 branches
@@ -529,6 +529,7 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   2.34 and 2.40), `Worker.js` 81ce2778, runner 7819ed79. Both fired 100/100 on
   the mutant and 0/100 on the correct build, 0 INVALID: DETERMINISTIC. The
   guess above was wrong for C2-r. C5-r and C6-r are still not measured.
+  (History: push() changed after that build, B3-L. Cite the next measurement.)
 - Measured again 2026-12-15, after the "retired" outcome (2026-12-14) and on the
   engine of cbc2f4b: C1-r and C2-r, N = 100, 3e5 ops, one set each on a private copy
   of bd2134c (Apple M4 Pro, Node v26.8.2, host QUIET at the start, load1 1.21 and
@@ -1047,7 +1048,8 @@ proposed; none is code yet.
       post() are not a gap: the ring is not empty (A15; control gapAlways).
     - Limits, each with the run that shows it (2026-12-13, node v26.8.2, one
       host, one run per cell). They are accepted by the maintainer or left to
-      the next unit; none is called fixed.
+      the next unit; none is called fixed. (History: the counts are those of PR-1's
+      build; B3b-2 changed the first one's path.)
       - A consumer remounted a task later under a producer that already sent
         (schedule E1: generation 1, no replacement, no throw; one consumer
         ends, a new one is made a task later). CAP 4, "auto" and "shared":
@@ -1084,7 +1086,7 @@ proposed; none is code yet.
         b3b1.
       - After the lost-offer repair "auto" stays on the fallback for that
         producer's life, and "shared" ends REJECTED until a new producer.
-      - F5, still open (LEDGER): when the producer's own `rec` post() delivers
+      - F5, still open (LEDGER; fixed since, on the same day: LEDGER B8): when the producer's own `rec` post() delivers
         messages and the consumer drains inside it, the ack for the record in
         flight can arrive before `slow()` has spent its credit. With such a
         transport in the fuzz 96 of 20000 seeds are bad on the approved build;
@@ -1212,7 +1214,7 @@ wtRef (a refused SAB, so no waiter). Each is walked under both wakes, a task of 
 waiter asleep on a SAB that has ended, and "asleep", all is quiet and an accepted record was not
 delivered, judged at every rest (wSeal, wSealA: by that drain()). Controls: docOrder and dropNoNotify
 (stranded), armLate and dropped (asleep), noRetry (full), jobThrows (threw). wHand, wtHand and wSealFb
-are long; noRecPoke fails only there, 7,601 bad orders on wHand. With the five slab rows of B5a the tier
+are long; noRecPoke fails only there, 7,601 bad orders on wHand (that build's count; the control now stops at its first bad order). With the five slab rows of B5a the tier
 has 42 rows, 37 throws at post sites and 39 controls (b5/b5b/b2/torture.log, engine 38a6aff9). The walk
 itself had a fault: a thread that ran on alone did not stop after the producer's notify() inside an
 operation, so the consumer's wake was never offered before the producer's next atomic call. A second

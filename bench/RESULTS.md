@@ -1,13 +1,13 @@
 # Results: the mailbox against postMessage, Comlink, ringbuf.js and sabcom
 
-Measured on 2026-12-17 on one machine; the last section, bytes per message, on 2026-12-21 on the same one, with its own builds and runs. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
+Measured on 2026-12-17 on one machine; the last section, bytes per message, on 2026-12-21, and the sizes of scenario 6 on 2026-12-22, on the same one, each with its own builds and runs. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
 
 Every ratio is printed here, also where lite-worker loses. The two reports these tables were cut from, word for word, with long frames, CPU per thread, GC events, refusals and the idle row:
 [`results/mailbox-ab.md`](results/mailbox-ab.md) and [`results/compare.md`](results/compare.md). No measured number in a table is typed by hand. Scenario 6 is the output of `compare/size.mjs`, and the last section is cut from the log of a probe of its own.
 
 | | |
 |---|---|
-| Engine | `Worker.js` sha256 `6e2f80b2` (commit 24cddcc, before the release), logs at commit 8eae805; the Safari and Chrome logs say c812a5f, with the same engine and harness sha, so they group with the others. The released 1.5.0 (`Worker.js` sha256 `9ee37b9a`) differs from it in one line only, the `VERSION` string (`Worker.js` line 16) |
+| Engine | `Worker.js` sha256 `6e2f80b2` (commit 24cddcc, before the release), logs at commit 8eae805; the Safari and Chrome logs say c812a5f, with the same engine and harness sha, so they group with the others. The released 1.5.0 (`Worker.js` sha256 `9ee37b9a`) differs from it in one line only, the `VERSION` string (`Worker.js` line 16). Not measured again on a later build. 1.6.0 (commit aa3d5bc) changed the dispatch of a message. In a browser three arms go through it: `mb-transfer`, `lw-call` and, without COOP and COEP, `mb-auto`; in Node the bench brings its own dispatch. Their figures, and every ratio to `lw-call` in scenario 2, are this engine's. Scenario 6 and the last section name their own builds |
 | Machine | Apple M4 Pro, 12 cores, Darwin 27.2.0, on mains power; load average 1.0 to 4.1 at the start and end of the runs; no other busy Node process |
 | Hosts | Node 26.8.2, Chromium 151.0.7922.34 and Firefox 153.0 (the builds of Playwright, headless); Safari 27.2 and Google Chrome 159.0.8154.107 (by hand, not headless, the mailbox against `postMessage` only) |
 | Not run | stock Firefox, any other machine, and the comparison with Comlink, ringbuf.js and sabcom in Safari and Chrome |
@@ -36,6 +36,7 @@ How to read the tables of ratios:
 - In the "-light" cells 15 of 16 words of a record are written but not checked.
 - Writing the payload, and in the "-full" cells reading it, is a large part of the cost of a full-size record, for every arm.
 - pm-clone-window's producer polls for acknowledgements; its user would wake on them. In Firefox this understates the arm.
+- MB in these tables is 1,048,576 bytes (MiB).
 - Long frames of bounded arms include the harness's retry loop.
 - records/s of a flat-out shared lane depends on how often its consumer runs dry: a slightly slower consumer can make the lane faster.
 - The longest pause of the producer is the largest of a run's rounds, not their median. For an unbounded arm it includes the time after its cap.
@@ -157,7 +158,7 @@ Batches (`pm-batch`: 256 records per message, 16 of the full-size ones) are ahea
 | SC, main -> worker | 456K .. 456K | 0.70 .. 0.72 + | - | 0.68 .. 0.69 + | 1.11 .. 1.12 - | 0.43 .. 0.43 + |
 | SC, worker -> main | 446K .. 448K | 0.60 .. 0.61 + | - | 0.59 .. 0.61 + | 1.13 .. 1.14 - | 0.41 .. 0.42 + |
 
-FR is paced and has no ratio in records/s: every arm of this part kept up with the offered 250,000 records/s on every host, and in all four browsers no arm had a long frame there.
+FR is paced and has no ratio in records/s: every arm of this part (sabcom is not one: see scenario 1, FR) kept up with the offered 250,000 records/s on every host, and in all four browsers no arm had a long frame there.
 
 ### Node: CPU per record of the whole process, as a ratio to mb-shared (below 1 = less CPU than the lane)
 
@@ -613,9 +614,9 @@ esbuild 0.28.2, Node v26.8.2, zlib 1.2.12, gzip level 9. Bytes.
 
 | Library | What is imported | min | min + gzip | licence comments in min |
 |---|---|---:|---:|---:|
-| lite-worker | whole module | 31984 | 11369 | 497 |
-| lite-worker | mailbox | 25180 | 9061 | 497 |
-| lite-worker | defineWorker | 31890 | 11329 | 497 |
+| lite-worker | whole module | 35056 | 12623 | 497 |
+| lite-worker | mailbox | 26919 | 9694 | 497 |
+| lite-worker | defineWorker | 34998 | 12590 | 497 |
 | comlink | whole module | 4400 | 1996 | 88 |
 | comlink | wrap + expose | 4088 | 1887 | 88 |
 | ringbuf | whole module | 5230 | 1467 | 0 |
@@ -627,7 +628,7 @@ Comlink, ringbuf.js and sabcom ship an ESM build and a CommonJS or UMD build, li
 
 | Library | Version | Licence | Runtime dependencies | sha256 of the module |
 |---|---|---|---|---|
-| lite-worker | 1.4.0 | MIT | 0 | 6e2f80b2f562f3bd780281d52ecbc34395f7ee39288d3d7a458960648c8c5204 |
+| lite-worker | 1.6.0 | MIT | 0 | ff9a47776811e6ac491feca5ed163f0d4a556d8c31b585978f7aa4c8e1732549 |
 | comlink | 4.4.2 | Apache-2.0 | 0 | ba9d0de49a44aa9f42c70d6e98e2f00ef3836ca11b785dccd707917d6a4c719b |
 | ringbuf | 0.4.0 | MPL-2.0 | 0 | 7e7d18cf45872b3c45bbd600b721daeeae0c80dab1b1a5b95b7a9d52c5716beb |
 | sabcom | 0.1.232 | Apache-2.0 | 0 | c6689a59d43dd3109ea13f5253ad867032393ceb1b3185c689abba4aee3fdfc6 |

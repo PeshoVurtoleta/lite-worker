@@ -3,6 +3,10 @@
 - **Status:** research record, not a plan. The plan is `ROADMAP.md` (track M);
   the settled design is `decisions/0002-mailbox.md` (2026-10-18). Notes
   marked "Settled 2026-10-18" are later additions; the rest is the record.
+- **Status at 1.6.0 (2026-12-22):** the SPSC lanes shipped (1.5.0, `mailbox()`);
+  the MPMC queue (M5) is not built. Where the record and what shipped differ, a
+  "Superseded" note says so (4.1, 4.2, 4.9, 5.1, 5.2, 7.2, 8). The record itself
+  is not rewritten.
 - **Date:** 2026-10-18.
 - **Baseline:** lite-worker 1.4.0 (`7558bac`), lite-worker-pool 1.1.0 (`f53c98c`).
 - **Sources:** `../Research/BITWISE_RESEARCH.md` section 2 (candidate A) and its
@@ -212,6 +216,7 @@ Design consequences:
 Settled 2026-10-18 (decisions/0002 M-09, M-10): a dead side's lanes are
 retired and replaced (fresh SAB per generation), not reset in place; MPMC
 execution is at-least-once, results exactly-once via job-id dedupe on main.
+Superseded by it: "the lane can be reset by its consumer" in the first bullet.
 
 ### 4.2 The browser main thread caps a per-frame drain at CAP x fps
 
@@ -221,6 +226,11 @@ feature-detect). With `CAP = 1024` and 60 Hz, the sustained ceiling is about
 61 k msgs/s, **below** `postMessage`. Size the ring as
 `peak rate / drain rate x safety`, or add a waitAsync wake-up, and treat
 "full" as a reported backpressure result.
+
+Superseded by `watch()` (1.5.0): it wakes on arrival through
+`Atomics.waitAsync`, so the ceiling holds only for a caller that drains once
+per frame, for example where `watch()` returns `false`. The 61 k is nominal
+(CAP x fps), never run.
 
 ### 4.3 False sharing: Apple Silicon has 128-byte lines
 
@@ -288,6 +298,10 @@ Settled 2026-10-18 (decisions/0002 M-03, M-06): lanes carry Int32 or Float64
 words, chosen per lane, so f64 records need no encoding; variable sizes use the
 bitmap slot slab, one per producer per lane; TLSF stays on hold.
 
+Superseded for SPSC lanes 2026-12-15 (decisions/0002, B5a): a record's slot is
+its ring position, so the shipped slab has no bitmap. A bitmap returns only if
+M5 needs one.
+
 ---
 
 ## 5. How to measure correctly
@@ -317,6 +331,13 @@ the allocation gate is the T6 retention shape (`maxBytesPerOp: 8`,
 on each isolate, with 0 B/message as the expected target rather than the gate;
 the MPMC oracle checks exactly-once results per job id.
 
+Superseded by what 1.5.0 shipped: lanes 5 and 6 as listed above are for the MPMC
+queue (M5); an SPSC lane has death by self-exit and its own controls (C1, C2,
+C10: decisions/0003). Allocation does not gate in `npm test`, as the list says,
+but in `npm run torture`, and there "nothing allocated" is a gate too: tier M9
+wants 0 GC events in 4,000,000 calls each of `push()`, `pushSlab()` and
+`drain()` on shared memory.
+
 ### 5.2 Throughput is STATISTICAL-tier: once per release, on a quiet host
 
 - Run through `quiet-lock.mjs run`; record load average and other busy `node`
@@ -330,6 +351,9 @@ the MPMC oracle checks exactly-once results per job id.
   real pattern (per-frame drain on a main thread).
 - **Measure in a browser** too: Node's `worker_threads` numbers do not
   transfer (section 7 shows the ratio moving 2.5x between hosts).
+
+Superseded 2026-12-16 (Q-T1, `ROADMAP.md` M4): the throughput of the lane is
+REPORTED in `bench/RESULTS.md`; there is no timing gate.
 
 ### 5.3 Harness hygiene
 
@@ -405,6 +429,10 @@ plus Appendix A.
 postMessage" is a REPORTED, host-dependent number and must be worded as a
 measurement. The claim that holds across hosts is zero allocation per message.
 
+Superseded, too wide: what is gated is 0 GC events for `push()`, `pushSlab()`
+and `drain()` on shared memory, on Node (tier M9). The message fallback and
+`watch()` allocate.
+
 ---
 
 ## 8. Open questions
@@ -427,6 +455,10 @@ REPORTED fact in M2 / M4. 3. both: Int32 or Float64 records and a bitmap slot
 slab (M-03, M-06). 4. retire the whole generation (queue + slab), re-issue unsettled jobs,
 dedupe results by job id (M-10); the owner-table granularity (per-claim
 column vs per-generation) is decided at M5.
+
+Superseded by what 1.5.0 shipped: in 2, there is no built-in per-frame drain:
+where `Atomics.waitAsync` is missing, `watch()` returns `false` on either side
+and the caller drives `drain()`. In 3, an SPSC lane's slab has no bitmap (4.9).
 
 ---
 
@@ -461,6 +493,11 @@ exits immediately after its claiming CAS. Run: `node wedge.mjs`. Expected on a
 correct Vyukov queue: wedged (this is the property under test, not a bug in
 the port).
 
+Corrected 2026-12-22: the dying producer now starts first. As printed before, the
+healthy one had a head start of 5 ms and could fill the ring, so the other never
+claimed and never exited: that text hung in 11 of 12 runs on 2026-12-22 (Node
+26.8.2). In this order: 0 received, tail 1024, in 5 of 5 runs.
+
 ```js
 import { Worker, isMainThread, workerData } from 'node:worker_threads';
 const CAP = 1024, MASK = CAP - 1, HDR = 32;
@@ -486,10 +523,9 @@ if (isMainThread) {
   const sab = new SharedArrayBuffer((HDR + CAP * 3) * 4), Q = q(sab);
   for (let i = 0; i < CAP; i++) Q.seq[i] = i;
   const M = 5000;
-  const healthy = new Worker(new URL(import.meta.url), { workerData: { sab, id: 1, M, die: false } });
-  await new Promise((r) => setTimeout(r, 5));
   const dying = new Worker(new URL(import.meta.url), { workerData: { sab, id: 2, M: 1, die: true } });
-  await new Promise((r) => dying.on('exit', r));
+  await new Promise((r) => dying.on('exit', r));     // first: a full ring would leave it nothing to claim
+  const healthy = new Worker(new URL(import.meta.url), { workerData: { sab, id: 1, M, die: false } });
   const out = new Int32Array(2); let got = 0; const t0 = performance.now();
   while (performance.now() - t0 < 1500) { if (dequeue(Q, out)) got++; }
   console.log(`healthy producer sent up to ${M}; consumer received ${got}; head=${Q.h[0]} tail=${Q.h[16]}; wedged=${got < M}`);

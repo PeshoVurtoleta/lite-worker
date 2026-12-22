@@ -169,3 +169,7 @@ The batch arms of scenario 1 send 4,096 bytes per message, so they can meet it i
 **P10, 2026-12-17, smoke, calibration and rehearsal runs only, no published run exists. The engine under test** is commit 24cddcc, Worker.js sha256 6e2f80b2 (125,207 bytes), for all six scenarios. Its diff against ca947a41 lies in the ring
 producer of frameChannel() only (X, C18); no arm here uses it, and the mailbox, the handle and call() are byte for byte the same. So the burns of X stand for scenario 1, and the burn of P7 was calibrated on 6e2f80b2 itself.
 "X" includes C18, C20 and C21 as well. The repository's HEAD at the runs is a later commit with the same Worker.js; every log carries both.
+
+**Superseded lines, 2026-12-22, after the published runs. Pointers only: no rule, setting or number changes, and nothing above is edited.**
+- P1, "sabcom's consumer reads with a timeout of 20 ms": superseded by P2 (250 ms), then by P3 (a): 20 ms until the first message has arrived, 250 ms after it.
+- P7, the burn of scenario 2's slow control: calibrated against `lw-call` on 6e2f80b2 (P10). 1.6.0 changed the message dispatch that `call()` goes through; the burn was not calibrated on a later engine.
