@@ -1,0 +1,40 @@
+quiet-lock: host QUIET (load1 1.35, baseline 1.34, 12 cores)
+== orig, run 1
+forced, reader only starts there (control):  sent; messages in the ring: 238
+forced, reader drains between the two loads: Write timeout waiting for channel space; messages in the ring: 0
+not forced, buffer 4096, 2000000 messages of 400 bytes: 5 write timeouts, ring empty at 5 of them; reader: 5 x Invalid descriptor
+not forced, buffer 65536, 600000 messages of 16000 bytes: 1 write timeouts, ring empty at 1 of them; reader: 1 x Invalid descriptor
+exit 0
+== fixed, run 1
+forced, reader only starts there (control):  sent; messages in the ring: 240
+forced, reader drains between the two loads: sent; messages in the ring: 1
+not forced, buffer 4096, 2000000 messages of 400 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+not forced, buffer 65536, 600000 messages of 16000 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+exit 0
+== orig, run 2
+forced, reader only starts there (control):  sent; messages in the ring: 240
+forced, reader drains between the two loads: Write timeout waiting for channel space; messages in the ring: 0
+not forced, buffer 4096, 2000000 messages of 400 bytes: 2 write timeouts, ring empty at 2 of them; reader: 2 x Invalid descriptor
+not forced, buffer 65536, 600000 messages of 16000 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+exit 0
+== fixed, run 2
+forced, reader only starts there (control):  sent; messages in the ring: 241
+forced, reader drains between the two loads: sent; messages in the ring: 1
+not forced, buffer 4096, 2000000 messages of 400 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+not forced, buffer 65536, 600000 messages of 16000 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+exit 0
+== orig, run 3
+forced, reader only starts there (control):  sent; messages in the ring: 240
+forced, reader drains between the two loads: Write timeout waiting for channel space; messages in the ring: 0
+not forced, buffer 4096, 2000000 messages of 400 bytes: 1 write timeouts, ring empty at 1 of them; reader: 1 x Invalid descriptor
+not forced, buffer 65536, 600000 messages of 16000 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+exit 0
+== fixed, run 3
+forced, reader only starts there (control):  sent; messages in the ring: 239
+forced, reader drains between the two loads: sent; messages in the ring: 1
+not forced, buffer 4096, 2000000 messages of 400 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+not forced, buffer 65536, 600000 messages of 16000 bytes: 0 write timeouts, ring empty at 0 of them; reader: 0 x Invalid descriptor
+exit 0
+== fixed, reader drains after the look
+forced, reader only starts there (control):  sent; messages in the ring: 240
+forced, reader drains between the two loads: sent; messages in the ring: 1

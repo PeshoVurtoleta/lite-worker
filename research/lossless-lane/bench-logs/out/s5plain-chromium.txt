@@ -1,0 +1,10 @@
+# scrubbed copy: checkout path x3, private folder name x3 replaced by a <placeholder>; nothing else changed
+quiet-lock: host QUIET (load1 1.06, baseline 1.34, 12 cores)
+browser Chromium (Playwright) 151.0.7922.34, headless
+logs    <suite>/LiteWorker/<private>/lanes-w7/T/raw/compare/chromium
+engine  6e2f80b2  <suite>/LiteWorker/<private>/lanes-w7/main/Worker-6e2f80b2.js
+plan    1 controls, 24 runs
+control drop-all          pm-clone plain  caught: breaks, 0 of 1,000 arrived
+done    0 invalid, 0 controls not caught
+log     <suite>/LiteWorker/<private>/lanes-w7/T/raw/compare/chromium/run-2026-12-17T18-49-23-864Z-s5-plain-ChromiumPlaywright.jsonl
+left    0 workers, 0 iframes

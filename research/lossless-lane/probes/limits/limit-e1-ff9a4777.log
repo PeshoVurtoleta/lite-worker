@@ -1,0 +1,6 @@
+== limit-e1-ff9a4777 | 2026-12-22T15:30:27Z | v26.8.2 | load 4.02 5.76 5.23
+engine ff9a4777 node v26.8.2
+HEAD 0 -> 2 with 7, 8 unread, then push 10..13: codes 0,0 then 0,0,0,0 | STATE 0 | drain 4 | delivered 10,11,12,13
+TAIL 3 -> 1 with 1, 2, 3 unread, then push 9: codes 0,0,0 then 0 | STATE 0 | drain 2 | delivered 1,9
+control, HEAD 0 -> -1 on a full lane (out of range), then push 9: codes 0,0,0,0 then 4 | STATE 1
+rc 0

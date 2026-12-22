@@ -1,0 +1,28 @@
+@@ -288,11 +288,12 @@
+     let sourceOffset = 0;
+     let firstSegment = true;
+     while(sourceOffset < data.length){
++        let readMsg = Atomics.load(ring.control, IDX_READ_MSG);
+         let free = freeWriteSpace(ring, writeMsg, writeByte);
+         while(free === 0){
+             assertWritable(state);
+-            const readMsg = Atomics.load(ring.control, IDX_READ_MSG);
+             if (Atomics.wait(ring.control, IDX_READ_MSG, readMsg, timeout) === 'timed-out') throw new Error('Write timeout waiting for channel space');
++            readMsg = Atomics.load(ring.control, IDX_READ_MSG);
+             free = freeWriteSpace(ring, writeMsg, writeByte);
+         }
+         const size = Math.min(data.length - sourceOffset, free);
+@@ -326,11 +327,12 @@
+     let sourceOffset = 0;
+     let firstSegment = true;
+     while(sourceOffset < data.length){
++        let readMsg = Atomics.load(ring.control, IDX_READ_MSG);
+         let free = freeWriteSpace(ring, writeMsg, writeByte);
+         while(free === 0){
+             assertWritable(state);
+-            const readMsg = Atomics.load(ring.control, IDX_READ_MSG);
+             if (await Atomics.waitAsync(ring.control, IDX_READ_MSG, readMsg, timeout).value === 'timed-out') throw new Error('Write timeout waiting for channel space');
++            readMsg = Atomics.load(ring.control, IDX_READ_MSG);
+             free = freeWriteSpace(ring, writeMsg, writeByte);
+         }
+         const size = Math.min(data.length - sourceOffset, free);

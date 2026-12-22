@@ -1,0 +1,133 @@
+
+> @zakkster/lite-worker@1.6.0 browser
+> node test/browser/run.mjs
+
+engine ff9a4777, node v26.8.2
+
+== chromium 151.0.7922.34, plain page
+ok   frames: same options
+ok   frames: a late consumer
+ok   frames: the consumer replaced, three times
+ok   frames: the producer replaced
+ok   frames: terminate() and spawn()
+ok   frames: count 3 on the producer, 2 on the consumer
+ok   frames: the consumer opts out of shared memory
+ok   frames: a ring producer takes over from a live one
+ok   frames: a second consumer, the old one goes later
+ok   frames: a second consumer, both stay
+ok   frames: a second consumer, the old one went first
+ok   mailbox: every record once and in order, push()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: every record once and in order, pushSlab()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: terminate() and spawn()
+ok   mode "shared" throws without isolation
+ok   canvas: no frame() delta is below 0
+ok   canvas: a listener that removes itself does not hide the next one
+ok   canvas: a control made in a hidden tab starts hidden
+ok   canvas: ctl.visible in the callback of a canvas adopted in a hidden tab
+ok   canvas: a new frame() drops the old loop's pending frame
+ok   canvas: a listener one control's callback puts on another is dropped at its next canvas
+ok   canvas: an async callback's error reaches h.on("error")
+ok   canvas: frame() after dispose() starts nothing
+ok   canvas: teardown when removeEventListener throws
+controls: 27 of 27 failed as they should
+
+== firefox 153.0, plain page
+ok   frames: same options
+ok   frames: a late consumer
+ok   frames: the consumer replaced, three times
+ok   frames: the producer replaced
+ok   frames: terminate() and spawn()
+ok   frames: count 3 on the producer, 2 on the consumer
+ok   frames: the consumer opts out of shared memory
+ok   frames: a ring producer takes over from a live one
+ok   frames: a second consumer, the old one goes later
+ok   frames: a second consumer, both stay
+ok   frames: a second consumer, the old one went first
+ok   mailbox: every record once and in order, push()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: every record once and in order, pushSlab()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: terminate() and spawn()
+ok   mode "shared" throws without isolation
+ok   canvas: no frame() delta is below 0
+ok   canvas: a listener that removes itself does not hide the next one
+ok   canvas: a control made in a hidden tab starts hidden
+ok   canvas: ctl.visible in the callback of a canvas adopted in a hidden tab
+ok   canvas: a new frame() drops the old loop's pending frame
+ok   canvas: a listener one control's callback puts on another is dropped at its next canvas
+ok   canvas: an async callback's error reaches h.on("error")
+ok   canvas: frame() after dispose() starts nothing
+ok   canvas: teardown when removeEventListener throws
+controls: 27 of 27 failed as they should
+
+== chromium 151.0.7922.34, isolated page
+ok   frames: same options
+ok   frames: a late consumer
+ok   frames: the consumer replaced, three times
+ok   frames: the producer replaced
+ok   frames: terminate() and spawn()
+ok   frames: count 3 on the producer, 2 on the consumer
+ok   frames: the consumer opts out of shared memory
+ok   frames: a producer with mode "shared" is refused, then taken
+ok   frames: a consumer with mode "shared", a ring producer
+ok   frames: a ring producer takes over from a live one
+ok   frames: a second consumer, the old one goes later
+ok   frames: a second consumer, both stay
+ok   frames: a second consumer, the old one went first
+ok   mailbox: every record once and in order, push()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: every record once and in order, pushSlab()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: terminate() and spawn()
+ok   canvas: no frame() delta is below 0
+ok   canvas: a listener that removes itself does not hide the next one
+ok   canvas: a control made in a hidden tab starts hidden
+ok   canvas: ctl.visible in the callback of a canvas adopted in a hidden tab
+ok   canvas: a new frame() drops the old loop's pending frame
+ok   canvas: a listener one control's callback puts on another is dropped at its next canvas
+ok   canvas: an async callback's error reaches h.on("error")
+ok   canvas: frame() after dispose() starts nothing
+ok   canvas: teardown when removeEventListener throws
+controls: 34 of 34 failed as they should
+
+== firefox 153.0, isolated page
+ok   frames: same options
+ok   frames: a late consumer
+ok   frames: the consumer replaced, three times
+ok   frames: the producer replaced
+ok   frames: terminate() and spawn()
+ok   frames: count 3 on the producer, 2 on the consumer
+ok   frames: the consumer opts out of shared memory
+ok   frames: a producer with mode "shared" is refused, then taken
+ok   frames: a consumer with mode "shared", a ring producer
+ok   frames: a ring producer takes over from a live one
+ok   frames: a second consumer, the old one goes later
+ok   frames: a second consumer, both stay
+ok   frames: a second consumer, the old one went first
+ok   mailbox: every record once and in order, push()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: every record once and in order, pushSlab()
+     . worker -> page, watch(): watch() true
+     . page -> worker, watch(): watch() true
+ok   mailbox: terminate() and spawn()
+ok   canvas: no frame() delta is below 0
+ok   canvas: a listener that removes itself does not hide the next one
+ok   canvas: a control made in a hidden tab starts hidden
+ok   canvas: ctl.visible in the callback of a canvas adopted in a hidden tab
+ok   canvas: a new frame() drops the old loop's pending frame
+ok   canvas: a listener one control's callback puts on another is dropped at its next canvas
+ok   canvas: an async callback's error reaches h.on("error")
+ok   canvas: frame() after dispose() starts nothing
+ok   canvas: teardown when removeEventListener throws
+controls: 34 of 34 failed as they should
+
+PASSED: every row held, every control failed as it should

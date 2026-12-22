@@ -1,0 +1,24 @@
+# scrubbed copy: checkout path x3, private folder name x3 replaced by a <placeholder>; nothing else changed
+quiet-lock: host QUIET (load1 1.21, baseline 1.34, 12 cores)
+browser Chromium (Playwright) 151.0.7922.34, headless
+logs    <suite>/LiteWorker/<private>/lanes-w7/T/raw/compare/chromium
+engine  6e2f80b2  <suite>/LiteWorker/<private>/lanes-w7/main/Worker-6e2f80b2.js
+plan    222 runs, about 2 minutes
+control drop-one          mw  caught: lost 1
+control send-twice        mw  caught: repeated 1
+control swap-two          mw  caught: reordered 1
+control damage-last-word  mw  caught: damaged 1
+control block-main-thread mw  caught: 1 long frames, the longest 129.6 ms (blocked for 120)
+control drop-one          wm  caught: lost 1
+control send-twice        wm  caught: repeated 1
+control swap-two          wm  caught: reordered 1
+control damage-last-word  wm  caught: damaged 1
+control block-main-thread wm  caught: 1 long frames, the longest 129.3 ms (blocked for 120)
+round   1/5  load1 1.20
+round   2/5  load1 1.52
+round   3/5  load1 1.42
+round   4/5  load1 1.63
+round   5/5  load1 1.70
+done    1.7 minutes, 0 invalid, 0 controls not caught, 0 runs with a hidden tab
+log     <suite>/LiteWorker/<private>/lanes-w7/T/raw/compare/chromium/run-2026-12-17T18-31-05-183Z-ChromiumPlaywright.jsonl
+left    0 workers, 0 iframes

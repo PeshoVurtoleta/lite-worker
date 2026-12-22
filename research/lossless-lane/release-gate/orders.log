@@ -1,0 +1,123 @@
+
+> @zakkster/lite-worker@1.6.0 orders
+> node test/torture/mb-orders.mjs --long
+
+    MO self-check: judging ok, replay ok, fixed text PP/D bound 0 100 orders, PP/D bound 1 736 orders, PP/D bound 2 3034 orders, PP/DD bound 1 12244 orders, PP/X bound 2 2731 orders, P/DX bound 2 2498 orders, watched wakeMsg 490, inPush 1220, task 380, taskW 150, 0.9 s
+    MO steady2     4832 orders exhausted, bound 2, 142241 steps, 0 bad, 0.1 s
+    MO steady1     1567 orders exhausted, bound 2, 35612 steps, 0 bad, 0.0 s
+    MO replace     22207 orders exhausted, bound 2, 1256938 steps, 0 bad, 0.8 s
+    MO consEnds    1083 orders exhausted, bound 2, 25741 steps, 0 bad, 0.0 s
+    MO sealT       18850 orders exhausted, bound 2, 476383 steps, 0 bad, 0.4 s
+    MO handT       36467 orders exhausted, bound 2, 874518 steps, 0 bad, 1.1 s
+    MO refT        12134 orders exhausted, bound 2, 176914 steps, 0 bad, 0.5 s
+    MO e1T1        89292 orders exhausted, bound 2, 2177088 steps, 0 bad, 3.1 s
+    MO fbT         386 orders exhausted, bound 2, 4132 steps, 0 bad, 0.0 s
+    MO leave2      392 orders exhausted, bound 2, 4218 steps, 0 bad, 0.0 s
+    MO tHand       18232 orders exhausted, bound 2, 372941 steps, 0 bad, 0.7 s
+    MO tRef        2774 orders exhausted, bound 2, 32141 steps, 0 bad, 0.1 s
+    MO tRepl       17405 orders exhausted, bound 2, 1082558 steps, 0 bad, twice, 1.9 s
+    MO tReplRef    33053 orders exhausted, bound 2, 1639704 steps, 0 bad, 2.3 s
+    MO tOwed       26603 orders exhausted, bound 2, 703254 steps, 0 bad, 1.7 s
+    MO tGap        1000 orders exhausted, bound 1, 52949 steps, 0 bad, 0.1 s
+    MO tDead       536 orders exhausted, bound 2, 25451 steps, 0 bad, 0.0 s
+    MO tMake       17352 orders exhausted, bound 1, 797397 steps, 0 bad, 0.7 s
+    MO tMakeP      22200 orders exhausted, bound 1, 1072904 steps, 0 bad, 0.9 s
+    MO tMakeC      32870 orders exhausted, bound 1, 812564 steps, 0 bad, 1.3 s
+    MO tEnds       2921 orders exhausted, bound 2, 68039 steps, 0 bad, 0.1 s
+    MO tBye        3048 orders exhausted, bound 2, 35761 steps, 0 bad, 0.1 s
+    MO tTry        36175 orders exhausted, bound 1, 946183 steps, 0 bad, 2.0 s
+    MO tKill       259 orders exhausted, bound 2, 2228 steps, 0 bad, 0.0 s
+    MO sSteady2    4832 orders exhausted, bound 2, 142241 steps, 0 bad, 0.1 s
+    MO sSteady1    1567 orders exhausted, bound 2, 35612 steps, 0 bad, 0.0 s
+    MO sHandT      36467 orders exhausted, bound 2, 874518 steps, 0 bad, 1.2 s
+    MO stHand      18232 orders exhausted, bound 2, 372941 steps, 0 bad, 0.7 s
+    MO sSealT      18850 orders exhausted, bound 2, 476383 steps, 0 bad, 0.5 s
+    MO wArm        91 orders exhausted, bound 2, 2593 steps, 0 bad, 81 wakes, 0 tasks, 0.0 s
+    MO wArm        91 orders exhausted, bound 2, 2593 steps, 0 bad, at once, 39 wakes, 42 tasks, 0.0 s
+    MO wArmEnd     651 orders exhausted, bound 2, 21035 steps, 0 bad, 909 wakes, 0 tasks, 0.1 s
+    MO wArmEnd     609 orders exhausted, bound 2, 19484 steps, 0 bad, at once, 386 wakes, 262 tasks, 0.1 s
+    MO wAsleep     689 orders exhausted, bound 2, 26835 steps, 0 bad, 1584 wakes, 0 tasks, 0.2 s
+    MO wAsleep     645 orders exhausted, bound 2, 24934 steps, 0 bad, at once, 1017 wakes, 256 tasks, 0.1 s
+    MO wRun2       970 orders exhausted, bound 2, 48684 steps, 0 bad, 2315 wakes, 0 tasks, 0.4 s
+    MO wRun2       970 orders exhausted, bound 2, 48684 steps, 0 bad, at once, 1690 wakes, 625 tasks, 0.3 s
+    MO wRepl       995 orders exhausted, bound 1, 73056 steps, 0 bad, 1906 wakes, 0 tasks, 0.3 s
+    MO wRepl       788 orders exhausted, bound 1, 57060 steps, 0 bad, at once, 1330 wakes, 24 tasks, 0.2 s
+    MO wStop       491 orders exhausted, bound 2, 14506 steps, 0 bad, 795 wakes, 0 tasks, 0.1 s
+    MO wStop       189 orders exhausted, bound 2, 5330 steps, 0 bad, at once, 77 wakes, 48 tasks, 0.0 s
+    MO wTwice      811 orders exhausted, bound 2, 31167 steps, 0 bad, 1431 wakes, 0 tasks, 0.2 s
+    MO wTwice      826 orders exhausted, bound 2, 32172 steps, 0 bad, at once, 1222 wakes, 269 tasks, 0.2 s
+    MO wDrain      2855 orders exhausted, bound 2, 131249 steps, 0 bad, 4645 wakes, 0 tasks, 0.7 s
+    MO wDrain      2855 orders exhausted, bound 2, 131249 steps, 0 bad, at once, 2923 wakes, 1722 tasks, 0.7 s
+    MO wSeal       3662 orders exhausted, bound 2, 154160 steps, 0 bad, 6007 wakes, 0 tasks, 0.6 s
+    MO wSeal       2936 orders exhausted, bound 2, 123856 steps, 0 bad, at once, 1779 wakes, 1531 tasks, 0.5 s
+    MO wSealA      1107 orders exhausted, bound 2, 34318 steps, 0 bad, 1809 wakes, 0 tasks, 0.2 s
+    MO wSealA      829 orders exhausted, bound 2, 26351 steps, 0 bad, at once, 762 wakes, 165 tasks, 0.1 s
+    MO wSlab       651 orders exhausted, bound 2, 21035 steps, 0 bad, 909 wakes, 0 tasks, 0.1 s
+    MO wSlab       609 orders exhausted, bound 2, 19484 steps, 0 bad, at once, 386 wakes, 262 tasks, 0.1 s
+    MO wSlab2      970 orders exhausted, bound 2, 48684 steps, 0 bad, 2315 wakes, 0 tasks, 0.3 s
+    MO wSlab2      970 orders exhausted, bound 2, 48684 steps, 0 bad, at once, 1690 wakes, 625 tasks, 0.3 s
+    MO wtRef       3367 orders exhausted, bound 1, 48037 steps, 0 bad, 0 wakes, 0 tasks, 0.7 s
+    MO 37 throws at post sites, all reached
+    MO control publishFirst on steady2: payload within 894 orders, replay agrees, 0.1 s
+    MO control headFirst on steady1: order within 25 orders, replay agrees, 0.0 s
+    MO control noFbn on handT: lost within 1 orders, replay agrees, 0.0 s
+    MO control sealFbnFirst on sealT: order within 5646 orders, replay agrees, 0.2 s
+    MO control prePR1 on replace: full within 1 orders, replay agrees, 0.0 s
+    MO control fullRetires on steady1: closed within 1 orders, replay agrees, 0.0 s
+    MO control swallowOffer on tRepl: full (sab makeMailbox@M before) within 125 orders, replay agrees, 0.0 s
+    MO control genKept on tRepl: full (sab makeMailbox@M after) within 788 orders, replay agrees, 0.1 s
+    MO control swallowHello on tMakeC: full (hello makeMailbox@M before) within 768 orders, replay agrees, 0.1 s
+    MO control swallowRec on tRef: lost (rec slow@P before) within 650 orders, replay agrees, 0.1 s
+    MO control dropOwed on tOwed: full (sab offer@m before) within 4 orders, replay agrees, 0.0 s
+    MO control owedOnce on tOwed: full (sab offer@P before) within 2448 orders, replay agrees, 0.2 s
+    MO control ackedEarly on tRef: full (ack fbDrain@D before) within 53 orders, replay agrees, 0.0 s
+    MO control dropAcked on tRepl: full (ack serve@m before; ack serve@D before) within 5 orders, replay agrees, 0.0 s
+    MO control dropAcked on tReplRef: full (nak6 serve@m before; nak6 serve@D before) within 15 orders, replay agrees, 0.0 s
+    MO control noNak7Kill on tGap: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control noNak7Dead on tDead: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control noClose on e1T1: full (no throw) within 10716 orders, replay agrees, 0.4 s
+    MO control noVdOpen on leave2: full (no throw) within 150 orders, replay agrees, 0.0 s
+    MO control noByeX on fbT: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control noByeTry on tTry: full (hello makeMailbox@T after) within 8881 orders, replay agrees, 0.6 s
+    MO control noByeKill on tKill: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control byeRetires on e1T1: closed (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control byeLoud on tBye: threw within 246 orders, replay agrees, 0.0 s
+    MO control noHas on tMakeC: closed within 12809 orders, replay agrees, 0.5 s
+    MO control noState on tEnds: full (bye dispose@X before) within 2 orders, replay agrees, 0.0 s
+    MO control sPublishFirst on sSteady2: payload within 17 orders, replay agrees, 0.0 s
+    MO control sHeadFirst on sSteady1: order within 25 orders, replay agrees, 0.0 s
+    MO control noFbn on sHandT: lost within 1 orders, replay agrees, 0.0 s
+    MO control noUndo on stHand: lost (rec slow@P before) within 1063 orders, replay agrees, 0.1 s
+    MO control docOrder on wArmEnd: stranded within 15 orders, replay agrees, 0.0 s
+    MO control dropNoNotify on wAsleep: stranded within 10 orders, replay agrees, 0.0 s
+    MO control armLate on wArm: asleep within 29 orders, replay agrees, 0.0 s
+    MO control noRetry on wtRef: full within 2 orders, replay agrees, 0.0 s
+    MO control dropped on wRun2: asleep within 20 orders, replay agrees, 0.0 s
+    MO control noRecPoke on wHand: asleep within 1 orders, replay agrees, 0.0 s
+    MO control jobThrows on wArm: threw within 1 orders, replay agrees, 0.0 s
+    MO control unknownMethod on steady1: threw within 1 orders, replay agrees, 0.0 s
+    MO control ownError on steady1: threw within 1 orders, replay agrees, 0.0 s
+    MO control capped on steady2: refused, stopped after 10 orders, not exhausted
+    MO handover    3368526 orders exhausted, bound 2, 100988778 steps, 0 bad, 100.0 s
+    MO sealTD      98903 orders exhausted, bound 2, 2752029 steps, 0 bad, 2.1 s
+    MO sealS       335690 orders exhausted, bound 2, 9713013 steps, 0 bad, 6.9 s
+    MO sealS1      239667 orders exhausted, bound 2, 6863105 steps, 0 bad, 4.7 s
+    MO tMake2      171628 orders exhausted, bound 2, 8186838 steps, 0 bad, 6.3 s
+    MO tMakeP2     173071 orders exhausted, bound 2, 9073829 steps, 0 bad, 6.2 s
+    MO tMakeC2     188968 orders exhausted, bound 2, 4753237 steps, 0 bad, 6.7 s
+    MO tBye1       2087438 orders exhausted, bound 1, 45670867 steps, 0 bad, 91.2 s
+    MO tTry1       223161 orders exhausted, bound 1, 5997144 steps, 0 bad, 10.8 s
+    MO tTry2       219522 orders exhausted, bound 2, 5896918 steps, 0 bad, 11.0 s
+    MO wHand       43531 orders exhausted, bound 2, 1726052 steps, 0 bad, 14741 wakes, 0 tasks, 9.5 s
+    MO wHand       43657 orders exhausted, bound 2, 1735028 steps, 0 bad, at once, 10827 wakes, 4274 tasks, 9.5 s
+    MO wtHand      41064 orders exhausted, bound 1, 1697016 steps, 0 bad, 12955 wakes, 0 tasks, 9.9 s
+    MO wtHand      41064 orders exhausted, bound 1, 1697016 steps, 0 bad, at once, 11286 wakes, 1669 tasks, 9.8 s
+    MO wSealFb     46299 orders exhausted, bound 1, 2039361 steps, 0 bad, 47745 wakes, 0 tasks, 8.2 s
+    MO wSealFb     22895 orders exhausted, bound 1, 1018578 steps, 0 bad, at once, 3536 wakes, 655 tasks, 3.8 s
+    MO recAfter    8372 orders exhausted, bound 2, 169703 steps, red: 3727 bad (3727 order), 0.2 s
+    MO recAfterRef 760 orders exhausted, bound 2, 8476 steps, red: 47 bad (47 order), 0.0 s
+    MO 38 throws at post sites, all reached
+MO ok
+real 328.58
+user 950.43
+sys 10.90

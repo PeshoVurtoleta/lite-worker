@@ -1,0 +1,8 @@
+v26.8.2
+oldBefore    states=136 endOk=3 endLost=3 -> loses (expected loses)
+armedAfter   states=189 endOk=2 endLost=0 -> safe (expected safe)
+armedBefore  states=188 endOk=2 endLost=1 -> loses (expected loses)
+noRecheck    states=194 endOk=2 endLost=6 -> loses (expected loses)
+model rc=0
+{"N":200000,"bad":0,"sleeps":24999}
+thread rc=0

@@ -1,0 +1,20 @@
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36
+crossOriginIsolated true, waitAsync function
+
+1. self-notify, 20 times each
+page:   {"notify 1, a task of its own, flag seen false":20}
+worker: {"notify 1, a task of its own, flag seen false":20}
+
+2. producer that never pauses, 600 ms (b-ref = today's plan, c = candidate)
+b-ref  watch true timer runs 150, longest gap 4.0 ms | frames 72, longest 9.3 ms | accepted 37796551, delivered 37796551, lost 0, out of order 0
+c      watch true timer runs 150, longest gap 4.0 ms | frames 72, longest 9.3 ms | accepted 37207673, delivered 37207673, lost 0, out of order 0
+b-ref  watch true timer runs 150, longest gap 4.0 ms | frames 72, longest 9.3 ms | accepted 36453752, delivered 36453752, lost 0, out of order 0
+c      watch true timer runs 150, longest gap 4.0 ms | frames 72, longest 9.3 ms | accepted 36902319, delivered 36902319, lost 0, out of order 0
+b-ref  watch true timer runs 151, longest gap 4.1 ms | frames 72, longest 8.7 ms | accepted 36417163, delivered 36417163, lost 0, out of order 0
+c      watch true timer runs 151, longest gap 4.1 ms | frames 72, longest 9.4 ms | accepted 34849832, delivered 34849832, lost 0, out of order 0
+
+3. tasks per second
+a new MessageChannel each time 198153
+setTimeout(f, 0), nested        240
+
+done

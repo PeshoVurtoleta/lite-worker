@@ -1,0 +1,107 @@
+== pairs by primary metric: records/s, and CPU per record for the paced cell FR (Node only)
+Node      pm-clone  lane ahead 25  level 3  other ahead 4  of 32
+Node      pm-batch  lane ahead 1  level 3  other ahead 28  of 32
+Chromium  pm-clone  lane ahead 13  level 1  other ahead 0  of 14
+Chromium  pm-batch  lane ahead 0  level 2  other ahead 12  of 14
+Firefox   pm-clone  lane ahead 14  level 0  other ahead 0  of 14
+Firefox   pm-batch  lane ahead 2  level 4  other ahead 8  of 14
+TOTAL     pm-clone  lane ahead 52  level 4  other ahead 4  of 60
+TOTAL     pm-batch  lane ahead 3  level 9  other ahead 48  of 60
+by hand, not in the total:
+Safari    pm-clone  lane ahead 11  level 1  other ahead 2  of 14
+Safari    pm-batch  lane ahead 0  level 4  other ahead 10  of 14
+Chrome    pm-clone  lane ahead 12  level 1  other ahead 1  of 14
+Chrome    pm-batch  lane ahead 0  level 1  other ahead 13  of 14
+
+== the grid of pm-batch, a cell per line (figure 1): + the lane is ahead, - the batches are, = no clear difference
+Node      F1, main -> worker                     1.95 .. 1.95 -
+Node      F1, worker -> main                     1.91 .. 1.93 -
+Node      F2, main -> worker                     1.79 .. 1.81 -
+Node      F2, worker -> main                     1.79 .. 1.85 -
+Node      S64-4K-8, main -> worker               8.45 .. 8.58 -
+Node      S64-4K-8, worker -> main               8.48 .. 8.60 -
+Node      S64-4K-full, main -> worker            1.35 .. 1.37 -
+Node      S64-4K-full-light, main -> worker      1.66 .. 1.69 -
+Node      S64-4K-full, worker -> main            1.34 .. 1.37 -
+Node      S64-4K-full-light, worker -> main      1.61 .. 1.69 -
+Node      S64-16K-8, main -> worker              8.63 .. 8.66 -
+Node      S64-16K-8, worker -> main              8.71 .. 8.76 -
+Node      S64-16K-full, main -> worker           1.49 .. 1.50 -
+Node      S64-16K-full-light, main -> worker     1.91 .. 2.20 -
+Node      S64-16K-full, worker -> main           1.31 .. 1.41 -
+Node      S64-16K-full-light, worker -> main     1.89 .. 1.92 -
+Node      S1024-4K-8, main -> worker             1.79 .. 1.83 -
+Node      S1024-4K-8, worker -> main             1.83 .. 1.85 -
+Node      S1024-4K-full, main -> worker          1.35 .. 1.37 -
+Node      S1024-4K-full-light, main -> worker    1.61 .. 1.69 -
+Node      S1024-4K-full, worker -> main          1.37 .. 1.39 -
+Node      S1024-4K-full-light, worker -> main    1.70 .. 1.76 -
+Node      S1024-16K-8, main -> worker            2.11 .. 2.16 -
+Node      S1024-16K-8, worker -> main            2.16 .. 2.18 -
+Node      S1024-16K-full, main -> worker         1.45 .. 1.51 -
+Node      S1024-16K-full-light, main -> worker   1.92 .. 1.97 -
+Node      S1024-16K-full, worker -> main         1.37 .. 1.45 -
+Node      S1024-16K-full-light, worker -> main   1.91 .. 1.96 -
+Node      SC, main -> worker                     1.03 .. 1.11 =
+Node      SC, worker -> main                     1.06 .. 1.09 =
+Node      FR, main -> worker                     1.20 .. 1.25 +
+Node      FR, worker -> main                     1.03 .. 1.06 =
+Chromium  F1, main -> worker                     1.93 .. 1.98 -
+Chromium  F1, worker -> main                     1.81 .. 1.90 -
+Chromium  F2, main -> worker                     1.67 .. 1.72 -
+Chromium  F2, worker -> main                     1.55 .. 1.63 -
+Chromium  S64-4K-full, main -> worker            0.93 .. 1.05 =
+Chromium  S64-4K-full-light, main -> worker      1.20 .. 1.26 -
+Chromium  S64-4K-full, worker -> main            1.02 .. 1.08 =
+Chromium  S64-4K-full-light, worker -> main      1.17 .. 1.22 -
+Chromium  S64-16K-full, main -> worker           1.31 .. 1.39 -
+Chromium  S64-16K-full-light, main -> worker     1.62 .. 1.85 -
+Chromium  S64-16K-full, worker -> main           1.24 .. 1.34 -
+Chromium  S64-16K-full-light, worker -> main     1.51 .. 1.55 -
+Chromium  SC, main -> worker                     1.12 .. 1.12 -
+Chromium  SC, worker -> main                     1.12 .. 1.12 -
+Firefox   F1, main -> worker                     1.45 .. 1.48 -
+Firefox   F1, worker -> main                     1.43 .. 1.44 -
+Firefox   F2, main -> worker                     1.16 .. 1.17 -
+Firefox   F2, worker -> main                     1.15 .. 1.18 -
+Firefox   S64-4K-full, main -> worker            0.85 .. 0.87 +
+Firefox   S64-4K-full-light, main -> worker      1.51 .. 1.54 -
+Firefox   S64-4K-full, worker -> main            0.91 .. 0.93 =
+Firefox   S64-4K-full-light, worker -> main      1.62 .. 1.72 -
+Firefox   S64-16K-full, main -> worker           0.82 .. 0.85 +
+Firefox   S64-16K-full-light, main -> worker     2.01 .. 2.12 -
+Firefox   S64-16K-full, worker -> main           0.87 .. 0.97 =
+Firefox   S64-16K-full-light, worker -> main     2.21 .. 2.44 -
+Firefox   SC, main -> worker                     1.01 .. 1.02 =
+Firefox   SC, worker -> main                     1.01 .. 1.01 =
+
+== Node, JS heap bytes per record, producer + consumer, flat-out cells (all but SC and FR)
+F1, main -> worker                     lane 18.8 .. 19.5  pm-batch 5.4 .. 5.5  pm-clone 370.8 .. 377.8  lane / pm-batch 3.5
+F1, worker -> main                     lane 19.8 .. 20.2  pm-batch 5.4 .. 5.5  pm-clone 372.5 .. 374.7  lane / pm-batch 3.7
+F2, main -> worker                     lane 18.6 .. 19.1  pm-batch 5.4 .. 5.6  pm-clone 370.2 .. 373.5  lane / pm-batch 3.4
+F2, worker -> main                     lane 19.9 .. 20.3  pm-batch 5.3 .. 5.6  pm-clone 374.7 .. 378.3  lane / pm-batch 3.7
+S64-4K-8, main -> worker               lane 40.5 .. 42.9  pm-batch 5.9 .. 6.0  pm-clone 370.1 .. 375.3  lane / pm-batch 7.0
+S64-4K-8, worker -> main               lane 38.2 .. 40.0  pm-batch 5.8 .. 5.9  pm-clone 372.8 .. 375.4  lane / pm-batch 6.7
+S64-4K-full, main -> worker            lane 181.9 .. 195.0  pm-batch 114.3 .. 116.5  pm-clone 417.3 .. 420.1  lane / pm-batch 1.6
+S64-4K-full-light, main -> worker      lane 209.5 .. 218.0  pm-batch 110.4 .. 113.4  pm-clone 404.8 .. 417.4  lane / pm-batch 1.9
+S64-4K-full, worker -> main            lane 196.9 .. 204.5  pm-batch 122.4 .. 132.7  pm-clone 433.8 .. 440.2  lane / pm-batch 1.6
+S64-4K-full-light, worker -> main      lane 221.3 .. 227.4  pm-batch 131.6 .. 136.6  pm-clone 432.6 .. 435.4  lane / pm-batch 1.7
+S64-16K-8, main -> worker              lane 38.3 .. 39.8  pm-batch 5.9 .. 6.0  pm-clone 368.3 .. 372.6  lane / pm-batch 6.6
+S64-16K-8, worker -> main              lane 36.4 .. 38.3  pm-batch 5.7 .. 5.9  pm-clone 374.6 .. 376.3  lane / pm-batch 6.4
+S64-16K-full, main -> worker           lane 599.1 .. 627.8  pm-batch 249.1 .. 273.0  pm-clone 618.1 .. 630.5  lane / pm-batch 2.3
+S64-16K-full-light, main -> worker     lane 528.0 .. 584.7  pm-batch 264.8 .. 279.3  pm-clone 595.4 .. 600.0  lane / pm-batch 2.0
+S64-16K-full, worker -> main           lane 652.8 .. 668.5  pm-batch 285.0 .. 311.9  pm-clone 655.9 .. 673.4  lane / pm-batch 2.2
+S64-16K-full-light, worker -> main     lane 540.2 .. 553.2  pm-batch 305.5 .. 315.8  pm-clone 623.1 .. 635.2  lane / pm-batch 1.8
+S1024-4K-8, main -> worker             lane 18.1 .. 20.8  pm-batch 5.8 .. 6.0  pm-clone 370.6 .. 374.5  lane / pm-batch 3.3
+S1024-4K-8, worker -> main             lane 19.4 .. 20.8  pm-batch 5.7 .. 5.9  pm-clone 375.1 .. 379.0  lane / pm-batch 3.5
+S1024-4K-full, main -> worker          lane 169.6 .. 179.4  pm-batch 109.3 .. 112.9  pm-clone 411.4 .. 419.9  lane / pm-batch 1.6
+S1024-4K-full-light, main -> worker    lane 189.0 .. 195.7  pm-batch 112.3 .. 116.1  pm-clone 410.3 .. 413.5  lane / pm-batch 1.7
+S1024-4K-full, worker -> main          lane 190.5 .. 196.8  pm-batch 127.8 .. 133.0  pm-clone 431.9 .. 439.5  lane / pm-batch 1.5
+S1024-4K-full-light, worker -> main    lane 210.9 .. 222.5  pm-batch 132.1 .. 135.6  pm-clone 430.2 .. 436.6  lane / pm-batch 1.6
+S1024-16K-8, main -> worker            lane 16.8 .. 17.4  pm-batch 5.9 .. 6.0  pm-clone 370.5 .. 374.9  lane / pm-batch 2.9
+S1024-16K-8, worker -> main            lane 17.3 .. 17.9  pm-batch 5.8 .. 5.9  pm-clone 373.3 .. 375.7  lane / pm-batch 3.0
+S1024-16K-full, main -> worker         lane 568.6 .. 618.1  pm-batch 261.3 .. 281.6  pm-clone 604.8 .. 640.7  lane / pm-batch 2.2
+S1024-16K-full-light, main -> worker   lane 522.5 .. 540.9  pm-batch 268.4 .. 282.1  pm-clone 593.9 .. 603.4  lane / pm-batch 1.9
+S1024-16K-full, worker -> main         lane 609.2 .. 635.9  pm-batch 283.9 .. 307.7  pm-clone 651.6 .. 667.1  lane / pm-batch 2.1
+S1024-16K-full-light, worker -> main   lane 531.9 .. 558.4  pm-batch 310.3 .. 324.4  pm-clone 617.2 .. 628.5  lane / pm-batch 1.7
+the lane allocates more than pm-batch in 28 of 28 cells; the smallest gap is 1.5x, S1024-4K-full, worker -> main

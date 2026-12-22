@@ -1,0 +1,71 @@
+# scrubbed copy: temporary path x1, process id x35 replaced by a <placeholder>; nothing else changed
+2026-12-17T17:03:29Z START pid=<n> mode=real strict=yes wait=1800 only=* head=8eae8053235ac63b56c7ff516b23a002458a54e1 bench=a6816913957f94a00d414bdc303f94b8750296c0 engine=6e2f80b2 node=v26.8.2 exec=/opt/homebrew/bin/node copy=<tmp>/lw-runs.95nEp2
+2026-12-17T17:04:44Z STARTED mailbox-node-1 pid=<n> host=quiet
+2026-12-17T17:17:52Z ENDED mailbox-node-1 rc=0
+2026-12-17T17:17:52Z STARTED mailbox-chromium-1 pid=<n> host=quiet
+2026-12-17T17:23:14Z ENDED mailbox-chromium-1 rc=0
+2026-12-17T17:23:39Z STARTED mailbox-firefox-1 pid=<n> host=quiet
+2026-12-17T17:29:02Z ENDED mailbox-firefox-1 rc=0
+2026-12-17T17:29:03Z STARTED mailbox-node-2 pid=<n> host=quiet
+2026-12-17T17:42:12Z ENDED mailbox-node-2 rc=0
+2026-12-17T17:42:12Z STARTED mailbox-chromium-2 pid=<n> host=quiet
+2026-12-17T17:47:32Z ENDED mailbox-chromium-2 rc=0
+2026-12-17T17:47:32Z STARTED mailbox-firefox-2 pid=<n> host=quiet
+2026-12-17T17:52:56Z ENDED mailbox-firefox-2 rc=0
+2026-12-17T17:52:56Z STARTED mailbox-node-3 pid=<n> host=quiet
+2026-12-17T18:06:05Z ENDED mailbox-node-3 rc=0
+2026-12-17T18:06:05Z STARTED mailbox-chromium-3 pid=<n> host=quiet
+2026-12-17T18:11:26Z ENDED mailbox-chromium-3 rc=0
+2026-12-17T18:11:26Z STARTED mailbox-firefox-3 pid=<n> host=quiet
+2026-12-17T18:16:50Z ENDED mailbox-firefox-3 rc=0
+2026-12-17T18:16:51Z STARTED s1-node-1 pid=<n> host=quiet
+2026-12-17T18:19:13Z ENDED s1-node-1 rc=0
+2026-12-17T18:19:13Z STARTED s1-chromium-1 pid=<n> host=quiet
+2026-12-17T18:20:55Z ENDED s1-chromium-1 rc=0
+2026-12-17T18:20:56Z STARTED s1-firefox-1 pid=<n> host=quiet
+2026-12-17T18:22:46Z ENDED s1-firefox-1 rc=0
+2026-12-17T18:22:46Z STARTED s1-node-2 pid=<n> host=quiet
+2026-12-17T18:25:08Z ENDED s1-node-2 rc=0
+2026-12-17T18:25:09Z STARTED s1-chromium-2 pid=<n> host=quiet
+2026-12-17T18:26:51Z ENDED s1-chromium-2 rc=0
+2026-12-17T18:26:51Z STARTED s1-firefox-2 pid=<n> host=quiet
+2026-12-17T18:28:42Z ENDED s1-firefox-2 rc=0
+2026-12-17T18:28:42Z STARTED s1-node-3 pid=<n> host=quiet
+2026-12-17T18:31:04Z ENDED s1-node-3 rc=0
+2026-12-17T18:31:04Z STARTED s1-chromium-3 pid=<n> host=quiet
+2026-12-17T18:32:47Z ENDED s1-chromium-3 rc=0
+2026-12-17T18:32:47Z STARTED s1-firefox-3 pid=<n> host=quiet
+2026-12-17T18:34:38Z ENDED s1-firefox-3 rc=0
+2026-12-17T18:34:38Z STARTED s2-chromium-1 pid=<n> host=quiet
+2026-12-17T18:35:32Z ENDED s2-chromium-1 rc=0
+2026-12-17T18:35:32Z STARTED s2-firefox-1 pid=<n> host=quiet
+2026-12-17T18:36:36Z ENDED s2-firefox-1 rc=0
+2026-12-17T18:36:37Z STARTED s2-chromium-2 pid=<n> host=quiet
+2026-12-17T18:37:31Z ENDED s2-chromium-2 rc=0
+2026-12-17T18:37:31Z STARTED s2-firefox-2 pid=<n> host=quiet
+2026-12-17T18:38:36Z ENDED s2-firefox-2 rc=0
+2026-12-17T18:38:36Z STARTED s2-chromium-3 pid=<n> host=quiet
+2026-12-17T18:39:30Z ENDED s2-chromium-3 rc=0
+2026-12-17T18:39:30Z STARTED s2-firefox-3 pid=<n> host=quiet
+2026-12-17T18:40:35Z ENDED s2-firefox-3 rc=0
+2026-12-17T18:40:35Z STARTED s3-node pid=<n> host=quiet
+2026-12-17T18:42:50Z ENDED s3-node rc=0
+2026-12-17T18:42:50Z STARTED s3-chromium pid=<n> host=quiet
+2026-12-17T18:45:01Z ENDED s3-chromium rc=0
+2026-12-17T18:45:01Z STARTED s4-chromium pid=<n> host=quiet
+2026-12-17T18:49:01Z ENDED s4-chromium rc=0
+2026-12-17T18:49:01Z STARTED s5-chromium pid=<n> host=quiet
+2026-12-17T18:49:23Z ENDED s5-chromium rc=0
+2026-12-17T18:49:23Z STARTED s5plain-chromium pid=<n> host=quiet
+2026-12-17T18:49:42Z ENDED s5plain-chromium rc=0
+2026-12-17T18:49:42Z STARTED s3-firefox pid=<n> host=quiet
+2026-12-17T18:51:56Z ENDED s3-firefox rc=0
+2026-12-17T18:51:56Z STARTED s4-firefox pid=<n> host=quiet
+2026-12-17T18:56:04Z ENDED s4-firefox rc=0
+2026-12-17T18:56:04Z STARTED s5-firefox pid=<n> host=quiet
+2026-12-17T18:56:28Z ENDED s5-firefox rc=0
+2026-12-17T18:56:28Z STARTED s5plain-firefox pid=<n> host=quiet
+2026-12-17T18:56:49Z ENDED s5plain-firefox rc=0
+2026-12-17T18:56:49Z STARTED s6 pid=<n> host=quiet
+2026-12-17T18:56:49Z ENDED s6 rc=0
+2026-12-17T18:56:49Z STOP rc=0 of 34 steps: 0 pending, 0 not rc 0

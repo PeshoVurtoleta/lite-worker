@@ -1,0 +1,9 @@
+chrome    runs with a pause above 50 ms   258  only the cap   258
+chromium  runs with a pause above 50 ms   268  only the cap   268
+firefox   runs with a pause above 50 ms   227  only the cap   218
+node      runs with a pause above 50 ms   924  only the cap   924
+safari    runs with a pause above 50 ms   360  only the cap   359
+node + chromium + firefox: 1410 of 1419
+all five hosts: 2027 of 2037
+the others: {('firefox', 'pm-batch'): 9, ('safari', 'pm-transfer'): 1} 51.5 .. 83.5 ms
+of all of them on the shared-memory lane: 0

@@ -1,0 +1,21 @@
+doc Q-W3a retire between STATE check and waitAsync: watching true stranded waiters 1
+doc Q-W3b push+retire between TAIL check and STATE check: watching false published 1 delivered 0
+doc Q-W2 stop() then watch() in one tick: live waiters 2 (claim: at most 1)
+doc positive half: delivered 2 of 2, stranded after stop 0
+fix Q-W3a retire between STATE check and waitAsync: watching false stranded waiters 0
+fix Q-W3b push+retire between TAIL check and STATE check: watching false published 1 delivered 1
+fix Q-W2 stop() then watch() in one tick: live waiters 1 (claim: at most 1)
+fix positive half: delivered 2 of 2, stranded after stop 0
+doc real threads: retired lanes 20000 with a consumer left asleep forever: 8738
+fix real threads: retired lanes 20000 with a consumer left asleep forever: 0
+MPMC 5.1 enqSeen read before add: empty true notify woke 0 waitAsync async true state asleep job published true stranded 1
+MPMC 5.1 enqSeen read after add: empty true notify woke 0 waitAsync async true state asleep job published true stranded 1
+stride CAP 64 slotB 24 STRIDE 7 bijection true claimed safe window 12 measured: first shared 128B line at ticket distance 9 slots crossing a line 8
+stride CAP 64 slotB 32 STRIDE 5 bijection true claimed safe window 16 measured: first shared 128B line at ticket distance 13 slots crossing a line 0
+stride CAP 64 slotB 32 STRIDE 9 bijection true claimed safe window 16 measured: first shared 128B line at ticket distance 7 slots crossing a line 0
+stride CAP 1024 slotB 24 STRIDE 7 bijection true claimed safe window 204 measured: first shared 128B line at ticket distance 146 slots crossing a line 128
+stride CAP 1024 slotB 32 STRIDE 5 bijection true claimed safe window 256 measured: first shared 128B line at ticket distance 205 slots crossing a line 0
+stride CAP 1024 slotB 32 STRIDE 9 bijection true claimed safe window 256 measured: first shared 128B line at ticket distance 114 slots crossing a line 0
+stride CAP 4096 slotB 24 STRIDE 7 bijection true claimed safe window 819 measured: first shared 128B line at ticket distance 585 slots crossing a line 512
+stride CAP 4096 slotB 32 STRIDE 5 bijection true claimed safe window 1024 measured: first shared 128B line at ticket distance 819 slots crossing a line 0
+stride CAP 8 slotB 32 STRIDE 5 bijection true claimed safe window 2 measured: first shared 128B line at ticket distance 1 slots crossing a line 0

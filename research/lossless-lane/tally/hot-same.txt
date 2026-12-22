@@ -1,0 +1,18 @@
+functions of makeMailbox, comments and white space removed; build = 24cddcc (6e2f80b2), 62b3b73 (ff9a4777), b297558 (64dc30e0)
+push       found 1  62b3b73: SAME  b297558: SAME
+pushSlab   found 1  62b3b73: SAME  b297558: SAME
+drain      found 1  62b3b73: SAME  b297558: SAME
+slabDrain  found 1  62b3b73: SAME  b297558: SAME
+fbDrain    found 1  62b3b73: SAME  b297558: SAME
+arm        found 1  62b3b73: SAME  b297558: SAME
+defer      found 1  62b3b73: SAME  b297558: SAME
+watch      found 1  62b3b73: SAME  b297558: SAME
+poke       found 1  62b3b73: SAME  b297558: SAME
+soon       found 1  62b3b73: SAME  b297558: SAME
+settle     found 1  62b3b73: SAME  b297558: SAME
+onWake     found 1  62b3b73: SAME  b297558: SAME
+wait       found 1  62b3b73: SAME  b297558: SAME
+notOwn     found 1  62b3b73: SAME  b297558: SAME
+turn       found 1  62b3b73: SAME  b297558: SAME
+rewait     found 1  62b3b73: SAME  b297558: SAME
+pass       found 1  62b3b73: SAME  b297558: SAME

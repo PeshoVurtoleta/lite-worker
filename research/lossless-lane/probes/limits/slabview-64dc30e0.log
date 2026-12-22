@@ -1,0 +1,24 @@
+== slabview-64dc30e0 | 2026-12-22T15:30:30Z | v26.8.2 | load 4.02 5.73 5.22
+engine 64dc30e0
+-- reads view | control, no fault
+   after the attach: consumer attached true mode shared | producer attached true | faults 0 | errors []
+   12 pushes: codes 0,0,0,0,0,0,0,0,0,0,0,0 | drains 1,1,1,1,1,1,1,1,1,1,1,1 | onRecord got a null view 0 times | drain() threw 0 times | acks attached true
+   records [[1,10,11],[2,20,21],[3,30,31],[4,40,41],[5,50,51],[6,60,61],[7,70,71],[8,80,81],[9,90,91],[10,100,101],[11,110,111],[12,120,121]]
+   end: consumer attached true mode shared pending 0 | producer attached true pending 0
+-- reads view | slabView() throws once
+   after the attach: consumer attached false mode auto | producer attached false | faults 1 | errors ["lw:mb:sab: no memory for the slab view"]
+   12 pushes: codes 0,0,0,0,0,0,0,0,0,0,0,0 | drains 1,1,1,1,1,1,1,1,1,1,1,1 | onRecord got a null view 0 times | drain() threw 0 times | acks attached false
+   records [[1,10,11],[2,20,21],[3,30,31],[4,40,41],[5,50,51],[6,60,61],[7,70,71],[8,80,81],[9,90,91],[10,100,101],[11,110,111],[12,120,121]]
+   end: consumer attached false mode transfer pending 0 | producer attached false pending 0
+-- reads only the fixed words | control, no fault
+   after the attach: consumer attached true mode shared | producer attached true | faults 0 | errors []
+   12 pushes: codes 0,0,0,0,0,0,0,0,0,0,0,0 | drains 1,1,1,1,1,1,1,1,1,1,1,1 | onRecord got a null view 0 times | drain() threw 0 times | acks attached true
+   records [[1,"view ok, len 2"],[2,"view ok, len 2"],[3,"view ok, len 2"],[4,"view ok, len 2"],[5,"view ok, len 2"],[6,"view ok, len 2"],[7,"view ok, len 2"],[8,"view ok, len 2"],[9,"view ok, len 2"],[10,"view ok, len 2"],[11,"view ok, len 2"],[12,"view ok, len 2"]]
+   end: consumer attached true mode shared pending 0 | producer attached true pending 0
+-- reads only the fixed words | slabView() throws once
+   after the attach: consumer attached false mode auto | producer attached false | faults 1 | errors ["lw:mb:sab: no memory for the slab view"]
+   12 pushes: codes 0,0,0,0,0,0,0,0,0,0,0,0 | drains 1,1,1,1,1,1,1,1,1,1,1,1 | onRecord got a null view 0 times | drain() threw 0 times | acks attached false
+   records [[1,"view ok, len 2"],[2,"view ok, len 2"],[3,"view ok, len 2"],[4,"view ok, len 2"],[5,"view ok, len 2"],[6,"view ok, len 2"],[7,"view ok, len 2"],[8,"view ok, len 2"],[9,"view ok, len 2"],[10,"view ok, len 2"],[11,"view ok, len 2"],[12,"view ok, len 2"]]
+   end: consumer attached false mode transfer pending 0 | producer attached false pending 0
+near the stack limit, no patch: {"handler threw, attached, view ok":108,"ok":378,"handler threw, not attached":10}
+rc 0

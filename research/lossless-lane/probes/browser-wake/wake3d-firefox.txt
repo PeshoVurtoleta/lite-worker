@@ -1,0 +1,25 @@
+# 2026-12-15, lane L wave 5: b5/wake3d/page.html in Playwright's Firefox build (ms-playwright firefox-1538 = Firefox 153.0, Juggler-patched, headless),
+# driven by LiteGL/node_modules/playwright (scratch runner ff.mjs; serve.py on 127.0.0.1:8131); maintainer has no stock Firefox. Host line below. Part 2 timings: one run, PRELIMINARY.
+quiet-lock: host QUIET (load1 1.68, baseline 1.34, 12 cores)
+# runner: Playwright firefox (revision 1538, Firefox 153.0), headless; UA Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:153.0) Gecko/20100101 Firefox/153.0
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:153.0) Gecko/20100101 Firefox/153.0
+crossOriginIsolated true, waitAsync function
+
+1. self-notify, 20 times each
+page:   {"notify 1, at once, job 1, flag seen true":20}
+worker: {"notify 1, at once, job 1, flag seen true":20}
+
+2. producer that never pauses, 600 ms (b-ref = today's plan, c = candidate)
+b-ref  watch true timer runs 46, longest gap 50.0 ms | frames 22, longest 89.8 ms | accepted 50472138, delivered 50472138, lost 0, out of order 0
+c      watch true timer runs 101, longest gap 6.6 ms | frames 13, longest 83.0 ms | accepted 31800355, delivered 31800355, lost 0, out of order 0
+b-ref  watch true timer runs 30, longest gap 153.0 ms | frames 16, longest 153.0 ms | accepted 51425922, delivered 51425922, lost 0, out of order 0
+c      watch true timer runs 103, longest gap 6.0 ms | frames 22, longest 57.1 ms | accepted 36285638, delivered 36285638, lost 0, out of order 0
+b-ref  watch true timer runs 15, longest gap 137.8 ms | frames 9, longest 146.9 ms | accepted 49973514, delivered 49973514, lost 0, out of order 0
+c      watch true timer runs 100, longest gap 7.3 ms | frames 20, longest 66.6 ms | accepted 31543673, delivered 31543673, lost 0, out of order 0
+
+3. tasks per second
+a new MessageChannel each time 247360
+setTimeout(f, 0), nested        180
+
+done
+

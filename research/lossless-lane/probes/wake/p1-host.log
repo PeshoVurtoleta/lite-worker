@@ -1,0 +1,29 @@
+quiet-lock: host PRELIMINARY (load1 6.54, baseline 1.34, 12 cores; load1 6.54 >= baseline 1.34 + 1)
+v26.8.2
+ 0:00  up 6 mins, 8 users, load averages: 6.54 18.16 12.47
+p1 rc=0
+p2 rc=0
+03 rc=0
+08 rc=0
+08 rc=0
+08 rc=0
+08 rc=0
+08 rc=0
+ic-diff head rc=1
+deopt-diff head rc=1
+code-size-diff head rc=1
+bytecode-budget head rc=0
+ic-diff head-fix rc=1
+deopt-diff head-fix rc=1
+code-size-diff head-fix rc=1
+bytecode-budget head-fix rc=1
+ic-diff vspec rc=1
+deopt-diff vspec rc=1
+code-size-diff vspec rc=1
+bytecode-budget vspec rc=0
+ic-diff vspec-fix rc=1
+deopt-diff vspec-fix rc=1
+code-size-diff vspec-fix rc=1
+bytecode-budget vspec-fix rc=1
+ 0:01  up 7 mins, 8 users, load averages: 4.87 16.83 12.15
+ql-wait-run: rc=0 (lite-worker audit laneb)

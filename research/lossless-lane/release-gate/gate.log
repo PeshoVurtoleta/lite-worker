@@ -1,0 +1,28 @@
+
+> @zakkster/lite-worker@1.6.0 gate
+> node --expose-gc bench/gc-gate.mjs
+
+lite-worker release gates
+
+[1] frame channel -- transferable ring, 10k frames, both directions
+      0.13 B retained/frame | 3298K frames/s | source=gc
+  PASS  transferable ring retains < 8 B/frame in steady state
+  PASS  pool never grows (free <= count after 10k frames)
+
+[2] frame channel -- shared (SAB) mode, 10k frames
+      0.65 B retained/frame | 4638K frames/s | torn=0
+  PASS  shared mode retains < 8 B/frame in steady state
+      shared vs transferable: 1.41x throughput, and zero postMessage traffic
+  PASS  shared mode never tore a read under a synchronous producer
+
+[3] spawn/destroy loop -- orphan check
+  PASS  no Blob URLs retained across 200 spawn/destroy cycles
+  PASS  no worker threads left alive
+
+[4] bundle guard
+      Worker.js = 130.6 KiB (budget 160 KiB) | files[] = Worker.js, Worker.d.ts, llms.txt, CHANGELOG.md, README.md
+  PASS  Worker.js stays under 160 KiB
+  PASS  exactly one JS file ships
+  PASS  no runtime dependencies
+
+All gates passed.

@@ -1,0 +1,39 @@
+== p1-size-6e2f80b2 | engine sha 6e2f80b2 | v26.8.2 | 2026-12-22T07:52:39Z | load { 2.22 1.70 1.50 }
+esbuild 0.28.2, Node v26.8.2, zlib 1.2.12, gzip level 9. Bytes.
+
+| Library | What is imported | min | min + gzip | licence comments in min |
+|---|---|---:|---:|---:|
+| lite-worker | whole module | 31984 | 11369 | 497 |
+| lite-worker | mailbox | 25180 | 9061 | 497 |
+| lite-worker | defineWorker | 31890 | 11329 | 497 |
+| comlink | whole module | 4400 | 1996 | 88 |
+| comlink | wrap + expose | 4088 | 1887 | 88 |
+| ringbuf | whole module | 5230 | 1467 | 0 |
+| ringbuf | RingBuffer | 3305 | 926 | 0 |
+| sabcom | whole module | 10075 | 2676 | 0 |
+| sabcom | createBuffer + open | 9472 | 2592 | 0 |
+
+Comlink, ringbuf.js and sabcom ship an ESM build and a CommonJS or UMD build, lite-worker an ESM one only. The sizes are of the ESM build of each.
+
+| Library | Version | Licence | Runtime dependencies | sha256 of the module |
+|---|---|---|---|---|
+| lite-worker | 1.4.0 | MIT | 0 | 6e2f80b2f562f3bd780281d52ecbc34395f7ee39288d3d7a458960648c8c5204 |
+| comlink | 4.4.2 | Apache-2.0 | 0 | ba9d0de49a44aa9f42c70d6e98e2f00ef3836ca11b785dccd707917d6a4c719b |
+| ringbuf | 0.4.0 | MPL-2.0 | 0 | 7e7d18cf45872b3c45bbd600b721daeeae0c80dab1b1a5b95b7a9d52c5716beb |
+| sabcom | 0.1.232 | Apache-2.0 | 0 | c6689a59d43dd3109ea13f5253ad867032393ceb1b3185c689abba4aee3fdfc6 |
+
+| Library | To set up | | Source |
+|---|---|---|---|
+| lite-worker | headers | none; COOP and COEP for the shared-memory path, without them records go as messages | README.md:351 |
+| lite-worker | worker file | none: the worker is a function, which cannot use anything around it | README.md:542 |
+| lite-worker | receiving | a callback: watch() wakes by itself, or drain() in the application's own loop | README.md:449 |
+| comlink | headers | none: its README asks for none | README.md says nothing about it |
+| comlink | worker file | yes | README.md:41 |
+| comlink | receiving | nothing: the worker's functions are called | README.md:64 |
+| ringbuf | headers | COOP and COEP | README.md:95 |
+| ringbuf | worker file | the application's own; the library starts none and does not hand the buffer over | README.md says nothing about it |
+| ringbuf | receiving | a polling loop: pop() returns at once and nothing wakes the reader | dist/index.d.ts:230 |
+| sabcom | headers | COOP and COEP | README.md:183 |
+| sabcom | worker file | the application's own, and it hands the buffer over | README.md:20 |
+| sabcom | receiving | a loop of read() or readSync(), which wait, with a timeout to catch | README.md:110 |
+rc 0

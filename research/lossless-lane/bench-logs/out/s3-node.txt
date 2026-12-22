@@ -1,0 +1,8 @@
+# scrubbed copy: checkout path x2, private folder name x2 replaced by a <placeholder>; nothing else changed
+quiet-lock: host QUIET (load1 1.45, baseline 1.34, 12 cores)
+log     <suite>/LiteWorker/<private>/lanes-w7/T/raw/compare/node/run-2026-12-17T18-40-35-924Z-s3-Node.jsonl
+engine  6e2f80b2  <suite>/LiteWorker/<private>/lanes-w7/main/Worker-6e2f80b2.js
+plan    2 controls, 18 runs
+control drop-500          mb-shared  caught: 1,024 delivered of 1,025 taken, 0 twice
+control keep-objects      mb-shared  caught: heap and external grew by 48.3 MB, RSS by 97.6 MB (needs 16.0 MB each); 1,000,000 delivered of 1,000,000
+done    0 invalid, 0 controls not caught

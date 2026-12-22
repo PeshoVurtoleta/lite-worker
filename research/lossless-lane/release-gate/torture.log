@@ -1,0 +1,309 @@
+
+> @zakkster/lite-worker@1.6.0 torture
+> node --expose-gc test/torture.mjs
+
+  T0 ok
+  T1 ok
+  T2 ok
+    T3 hostile: ops=1000000 readInto-snaps=853683 torn=1384393 torn-frames-leaked=0
+    T3 T6-real(shared): 0.00 B/op over a real thread, verdict=pass n=1
+    T6 transfer: 0.01 B/op, verdict=pass n=1
+    T6 shared: 0.00 B/op, verdict=pass n=1
+    U2 moved shared: 0.00 B/op, verdict=pass n=1, published 1002001
+    U2 past 2^31 shared: 0.00 B/op, verdict=pass n=1, published 2148485633
+    T9 T6 read control: 289.56 B/op, verdict=fail n=1
+    T9 T6 Set control: 25.80 B/op, 102000 entries kept, verdict=fail n=1
+    T9 T6 12 B/op control: 12.00 B/op, 76500 doubles kept, verdict=fail n=1
+    M9 L9 push/drain: B/op=0.00/0.00/0.00/0.00/0.00 verdict=pass/pass/pass/pass/pass moved=102000/162377/161815/162173/161978 n=1/1/1/1/1 largest n=1
+    M9 L9 drain/push: B/op=0.00/0.01/0.01/0.01/0.01 verdict=pass/pass/pass/pass/pass moved=662565/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 L9 drain/push kept: B/op=19.66/19.66/19.66/19.66/19.66 verdict=fail/fail/fail/fail/fail moved=815297/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 L9 slab push/drain: B/op=0.00/0.01/0.01/0.01/0.01 verdict=pass/pass/pass/pass/pass moved=102000/161714/161912/161858/161417 n=1/1/1/1/1 largest n=1
+    M9 L9 slab drain/push: B/op=0.00/0.00/0.00/0.00/0.00 verdict=pass/pass/pass/pass/pass moved=1054873/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 L9 slab drain/push kept: B/op=19.66/19.66/19.66/19.66/19.66 verdict=fail/fail/fail/fail/fail moved=1340199/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 box under L9's gate: B/op=0.00/0.00 verdict=pass/pass n=1/1 largest n=1
+    M9 L9: reports judged 30+2, lane ids after dispose() 0,0,0,0
+    T3 retention child: 9 of 9 gates reported in 2.3 s
+    T3 T6-real(transfer): 20000 real transfers, heap delta -40.6 KiB (-2.1 B/transfer, coarse)
+  T3 ok
+  T4 ok
+    T5: ops=100000 produces=50107 reads=49893
+  T5 ok
+    T6: read in the retention child, its lines are under T3
+  T6 ok
+    U2 A9: 64 cycles, first memories collected, tracker 0
+    W8-E1 switch: 64 cycles, shared memories collected, tracker 0 | controls: own kept: 64 alive, sab kept: 64 alive
+    F23 chain: 4096 cycles, 2048 buffers rebuilt, 64 sampled consumers collected, tracker 0
+    U2 A8: 4,000,000 ops after a move: minor=0 major=0 | past 2^31: minor=0 major=0 | control (one object per op): minor=95 major=0
+  T7 ok
+  T8 ok
+    T9 read-again rule: 6 of 6 rows ran on lite-gc-profiler 1.16.0, bad=0
+    child: unknown entry mode 'none'
+    T9 child checks: 35 of 35 rows ran, bad=0
+    T9 T6 controls: read in the retention child, their lines are under T3
+    T9 seqlock-control: ops=300000 readInto-snaps=300000 torn-frames-caught=5621
+  T9 ok
+    MP retention: cycles=64 holds=1280 alive=0 size=0 findings=0 leaks=0 warnings=0 workers+0 urls+0 | control diverged at trace.fc.transfer.f32.latest.after.dropped
+  MP ok
+    M1 lane 1 i32: delivered=100000 accepted=100000 FULL=719 pushes=100719 prologue=32+1 mismatches=0 drains=38723
+    M1 lane 2 f64: delivered=100000 accepted=100000 FULL=701 pushes=100701 prologue=32+1 mismatches=0 drains=37067
+    M1 lane 3 i32: delivered=100000 accepted=100000 FULL=15697 pushes=115697 prologue=32+1 mismatches=0 drains=5809
+    M1 lane 4 f64: delivered=100000 accepted=100000 FULL=15737 pushes=115737 prologue=32+1 mismatches=0 drains=5798
+  M1 ok
+    M3 conformance strides=640/640/1280/3072
+    M3 slab conformance strides=896/896/3456/10368
+    M3 L3 wrap: start=2147483644 accepted=32 FULL=4 delivered=32 mismatches=0 TAIL=-2147483620 HEAD=-2147483620
+    M3 L3s slab wrap: start=2147483644 accepted=32 FULL=4 other=0 delivered=32 mismatches=0 TAIL=-2147483620 HEAD=-2147483620 __lwMb=0+0 why=''
+    M3 L3s control noWrap: start=0 accepted=32 FULL=4 other=0 delivered=32 mismatches=0 TAIL=32 HEAD=32 __lwMb=0+0 why='TAIL 32 never went negative'
+  M3 ok
+    M4 prologue: OK=16 FULL=1 delivered=16 mismatches=0
+    M4 L4: ops=100000 pushes=90085 OK=73214 FULL=16871 drains=9934 delivered=73214 mismatches=0 RETIRED=1
+    M4 retention: cycles=512 tracked=2048 alive=0 size=0 findings=0 leaks=0 warnings=0 | pinned control size=1 alive=3
+    M4 slab retention: cycles=512 tracked=2560 alive=0 size=0 findings=0 leaks=0 warnings=0 | pinned control size=1 alive=3
+    M4 L4s: ops=100000 pushes=85114 (good 80134, bad 4980) OK=59361 FULL=20773 SLAB_EXHAUSTED=0 SLOT_TOO_SMALL=4980 other=0 drains=14887 delivered=59361 mismatches=0 why=''
+  M4 ok
+    M5 d1: K=0/1/7/7(wrapped) delivered=0/1/7/7 controls failed=8/8
+    M5 d2: K=0/1/7/7(wrapped) delivered=0/1/7/7 controls failed=4/4
+    M5 d3: K=0/1/7/7(wrapped) delivered=1/2/8/8 controls failed=4/4
+    M5 d4: K=0/1/7/7(wrapped) delivered=0/1/7/7 controls failed=4/4 slab lane ids left=0/0/0/0
+    M5 watched control d3n: delivered 2 != 1
+    M5 watched control sealNeither: delivered 7 != 8, waiters 1
+    M5 d3w: K=0/1/7/7(wrapped) asleep=0/1/7/7 after drain()=1/2/8/8 asleep=0/1/7/7 after terminate()=1/2/8/8 controls failed=18/18 last change on turn 1 of 64
+    M5 reverse exit: j=0/3/7/3 wrapped/3 fallback/3 room callbacks=1/4/8/4/4/4 HEAD=start+0/+3/+7/+3/-/+3 OK before terminate()=0/3/7/3/0/- after=RETIRED/RETIRED/RETIRED/RETIRED/RETIRED/RETIRED byes=0/0/0/0/0/0
+    M5 reverse control after: HEAD start + 8 != start + 7
+    M5 reverse control noHook: the push after terminate() gave FULL, not RETIRED
+  M5 ok
+    M6 L6 stamp: n=32768 accepted=32832 delivered=32832 stamp faults=0 held record ok hold code=1 seal codes=4,4,4,4 FULL A=2492 B+C=3 other=4 __lwMb=0+0 why='' | phase A new-space B per 4096-record window=128,128,128,128,128,128,128,128 (floor 2872, gc in window 0,0,0,0,0,0,0,0)
+    M6 twin: n=2048 accepted=2112 delivered=2112 stamp faults=0 held record ok hold code=1 seal codes=4,4,4,4 FULL A=1 B+C=3 other=4 __lwMb=0+0 why=''
+    M6 control headFirst: n=2048 accepted=2112 delivered=2112 stamp faults=1 held record bad hold code=0 seal codes=4,4,4,4 FULL A=2 B+C=2 other=4 __lwMb=0+0 why='stamp: record 2048 carries id 2080'
+    M6 control sealFrees: n=2048 accepted=2116 delivered=2112 stamp faults=4 held record ok hold code=1 seal codes=0,0,0,0 FULL A=1 B+C=3 other=0 __lwMb=0+0 why='stamp: record 2080 carries id 2112'
+    M6 control thrown in A: why='M6 phase A: worker error: mb-stamp: thrown in A'
+    M6 control thrown in B: why='M6 phase B: worker error: mb-stamp: thrown in B'
+  M6 ok
+    M7 g1 terminate: M2W accepted=16000 FULL=30809 drains=37633 | W2M accepted=16005 FULL=30556 delivered=16005 drains=27011 | older generations probed=0 | byes [] push before / after the end - / RETIRED, old drains 5,0, exit code 1
+    M7 g2 bye: M2W accepted=16000 FULL=38606 drains=39581 | W2M accepted=16005 FULL=35482 delivered=16005 drains=37763 | older generations probed=1 | byes [to main 71:2] push before / after the end RETIRED / RETIRED, old drains 5,0, exit code 0
+    M7 g3 destroy: M2W accepted=16000 FULL=38092 drains=38915 | W2M accepted=16005 FULL=32203 delivered=16005 drains=34755 | older generations probed=2 | byes [] push before / after the end - / RETIRED, old drains 5,0, exit code 1
+    M7 control g1 judged as bye: byes [] != [to main 71:1]
+    M7 control g2 judged as terminate: byes [to main 71:2] != []
+    M7 control C-late, the hand-over: a late lw:mb:hello of g1 ran a handler
+    M7 control C-late, the next generation: M7 g2 mixed lane 72: record 0 is not the generator's
+    M7 control C-seal, at the end: M7 g1 terminate: the old drain() gave 6,0, not 5,0
+    M7 control C-seal, the end let through: the old drain() gave 6,0, not 5,0
+    M7 control C-seal, while g2 runs: M7 g2 while it runs, the lanes of g1: drain() 1 != 0
+    M7 g1 terminate: M2W accepted=16000 FULL=13184 drains=12737 | W2M accepted=16005 FULL=7967 delivered=16005 drains=11654 | older generations probed=0 | byes [] push before / after the end - / RETIRED, old drains 5,0, exit code 1
+    M7 control C-late, an error event: M7 after the last end: a late error event of g1 ran a handler
+    M7 g1 terminate: M2W accepted=16000 FULL=14141 drains=13889 | W2M accepted=16005 FULL=8497 delivered=16005 drains=11945 | older generations probed=0 | byes [] push before / after the end - / RETIRED, old drains 5,0, exit code 1
+    M7 control C-late, a messageerror event: M7 after the last end: a late messageerror event of g1 ran a handler
+    M7 control C-destroy: M7 g1 destroy: on() / onRaw() handlers left 1,0, not 0,0
+    M7 control C-destroy, onRaw(): M7 g1 destroy: on() / onRaw() handlers left 0,1, not 0,0
+    M7 retention: cycles=4096 tracked=16384 delivered=8192 size=0 collected=16384 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+    M7 retention control pinned: cycles=64 tracked=256 delivered=128 size=3 collected=253 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+    M7 retention control both lanes kept: 3 of 256 tracked objects still held (onRecord 0, M2W offer 0, W2M sab 0)
+    M7 retention control retireLanes: cycles=64 tracked=256 delivered=128 size=64 collected=192 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+    M7 retention control retireLanes() keeps the producers: 64 of 256 tracked objects still held (M2W offer 0, M2W offer 1, M2W offer 2, M2W offer 3)
+    M7 retention control sealNoOff: cycles=64 tracked=256 delivered=128 size=128 collected=128 findings=0 warnings=0 listeners=128 lane ids=0 live workers=0
+    M7 retention control seal() keeps its listeners: 128 of 256 tracked objects still held (onRecord 0, W2M sab 0, onRecord 1, W2M sab 1)
+    M7 retention control seal() keeps its listeners, the size let through: 128 lw:mb listeners left
+  M7 ok
+    M8 transfer lane 11 (i32): accepted=16000 FULL=811 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3212 naks=[6] SAB offers=0
+    M8 transfer lane 12 (f64): accepted=16000 FULL=834 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3199 naks=[6] SAB offers=0
+    M8 transfer lane 13 (i32): accepted=16000 FULL=1395 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2362 naks=[6] SAB offers=0
+    M8 transfer lane 14 (f64): accepted=16000 FULL=1425 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2371 naks=[6] SAB offers=0
+    M8 auto-worker lane 11 (i32): accepted=16000 FULL=763 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3278 naks=[6] SAB offers=2
+    M8 auto-worker lane 12 (f64): accepted=16000 FULL=773 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3242 naks=[6] SAB offers=2
+    M8 auto-worker lane 13 (i32): accepted=16000 FULL=1423 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2324 naks=[6] SAB offers=0
+    M8 auto-worker lane 14 (f64): accepted=16000 FULL=1450 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2312 naks=[6] SAB offers=0
+    M8 auto-both lane 11 (i32): accepted=16000 FULL=840 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3074 naks=[6] SAB offers=0
+    M8 auto-both lane 12 (f64): accepted=16000 FULL=845 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3017 naks=[6] SAB offers=0
+    M8 auto-both lane 13 (i32): accepted=16000 FULL=1269 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2423 naks=[6] SAB offers=0
+    M8 auto-both lane 14 (f64): accepted=16000 FULL=1281 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2428 naks=[6] SAB offers=0
+    M8 cases (OK/FULL/REJECTED/delivered, naks): 20 byteLength 25/3/0/25 [1], 21 CAP 25/3/0/25 [2], 22 W 25/3/0/25 [3], 23 TYPE 25/3/0/25 [4], 24 GEN 25/3/0/25 [5], 25 byteLength 3/0/4/3 [1], 26 CAP 3/0/4/3 [2], 27 W 3/0/4/3 [3], 28 TYPE 3/0/4/3 [4], 29 GEN 3/0/4/3 [5], 30 held records 28/3/0/28 [], 31 untouched 28/3/0/28 [], 32 C8 25/3/0/25 [6], 33 C8 3/0/4/3 [6], 41 GEN 0 25/3/0/25 [5,5], 42 GEN -1 25/3/0/25 [5,5]
+    M8 control 34 C8 on a real SAB: consumer mode shared, attached true, naks []
+    M8 control 35 C11: no nak reached the producer
+    M8 control 35 C11 with the nak placed at push 8: accepted 8 != delivered 0
+    M8 control 36 C11-nak: no nak reached the producer
+    M8 control 37 C11-ack: FULL at push 9 with 0 of 8 in flight
+    M8 control 38 C11-credit: OK at push 9 with 8 of 8 in flight
+    M8 control 39 C11-rec: accepted 23 != delivered 22
+    M8 control 40 C11-swap: 25/25/2
+    M8 control 25 judged as auto: REJECTED at push 3 with 3 of 8 in flight
+    M8 control 20 judged as shared: OK at push 3 with 3 of 8 in flight
+    M8 control 21 judged by the nak-why-6 check: naks [2] != [6]
+    M8 control 30 judged by the nak-why-6 check: the lane attached
+  M8 ok
+    FT controls: 8 run, 0 wrong, ms=431
+    FT oldText: reads=254 good=17 fresh=17 torn=1 first tear at good read 17 ms=0 arch=arm64
+    FT live: reads=13166182 good=10000000 fresh=9867165 torn=0 first tear at good read none ms=1546 arch=arm64
+    FT noCheck: reads=3731 good=3605 fresh=2737 torn=1 first tear at good read 3605 ms=0 arch=arm64
+    FT A4: cycles=64 held=64 fences seen=64 alive=0 tracker.size()=0
+    FT last: live good=10000000 torn=0; oldText first tear at 17; noCheck first tear at 3605
+  FT ok
+    M2 workers=4 rows=4 exited=4 lane ids held=0
+    M2 lane 41 thread 68 -> 0: accepted=16000 FULL=349273 pushes=365273 prologue=16+1 delivered=16000 mismatches=0 drains=1048 first drain=16
+    M2 lane 42 thread 69 -> 0: accepted=16000 FULL=340162 pushes=356162 prologue=16+1 delivered=16000 mismatches=0 drains=1043 first drain=16
+    M2 lane 43 thread 70 -> 0: accepted=16000 FULL=230968 pushes=246968 prologue=16+1 delivered=16000 mismatches=0 drains=1048 first drain=16
+    M2 lane 44 thread 71 -> 0: accepted=16000 FULL=239554 pushes=255554 prologue=16+1 delivered=16000 mismatches=0 drains=1047 first drain=16
+    M2 lane 45 thread 0 -> 68: accepted=16000 FULL=50 pushes=16050 prologue=16+1 delivered=16000 mismatches=0 drains=465560 first drain=16
+    M2 lane 46 thread 0 -> 69: accepted=16000 FULL=40 pushes=16040 prologue=16+1 delivered=16000 mismatches=0 drains=459885 first drain=16
+    M2 lane 47 thread 0 -> 70: accepted=16000 FULL=52 pushes=16052 prologue=16+1 delivered=16000 mismatches=0 drains=356430 first drain=16
+    M2 lane 48 thread 0 -> 71: accepted=16000 FULL=41 pushes=16041 prologue=16+1 delivered=16000 mismatches=0 drains=357341 first drain=16
+    M2 control half dropped: lane 44: 1 producer and 0 consumer tallies, not 1 and 1
+    M2 control two workers on one thread: 4 isolates, not 5
+    M2 control both ends on one thread: lane 41: both ends on one thread
+    M2 control unknown lane: lane 51 is not one of 41,42,43,44,45,46,47,48
+    M2 control short first drain: lane 45: first drain 15 != 16
+    M2 control one record short: lane 46: oracle accepted=16000 delivered=15999 mismatches=0 (want 16000)
+    M2 control one record wrong: lane 46: oracle accepted=16000 delivered=16000 mismatches=1 (want 16000)
+    M2 control both ends one short: lane 46: oracle accepted=15999 delivered=15999 mismatches=0 (want 16000)
+    M2 control never FULL: lane 48: coverage floor pushes=16041 drains=357341 (>= 1000) OK=16000 FULL=0 (>= 1)
+    M2 control drains under the floor: lane 47: coverage floor pushes=16052 drains=999 (>= 1000) OK=16000 FULL=52 (>= 1)
+    M2 control cross-wire lane 41: record 0 is not the generator's
+    M2 control cross-wire lane 43: record 0 is not the generator's
+    M2 control cross-wire twin lane 41 judged as finished: delivered 16 != 16000 after the producer's last push
+    M2 control cross-wire twin lane 43 judged as finished: delivered 16 != 16000 after the producer's last push
+    M2 control C1-s: P1 accepted 3 delivered 2 mismatches 0 missing [1]
+    M2 control C2-s: record 2 is the sentinel, accepted 4 delivered 4 mismatches 1
+    M2 controls failed=16/16 in-process lane ids held=0
+  M2 ok
+    M9 L9: read in the retention child, its lines are under T3
+    M9 models: clean=4 controls=30 bad=0
+    M9 GC ok-i32: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC ok-f64: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC reread: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC full: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC empty: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC armed: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC retired: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC slab-i32: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC slab-f64: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC box: hits=4000000/4000000 minor=61/61 major=0/0 other=0/0 marks=2/2 warm=8/8 turns=2/2
+    M9 GC object: hits=4000000/4000000 minor=122/122 major=0/0 other=0/0 marks=2/2 warm=8/8 turns=2/2
+    M9 gc child: 1 of 1 gates reported in 2.1 s
+  M9 ok
+    M10 L10 watched: bursts=100 calls=101 woken=100 probe sum=0 watch()=true accepted=100000 FULL=0 delivered=100000 mismatches=0 TAIL=-2147434148 waiters=0 __lwMb=0 why=''
+    M10 L10 manual: bursts=100 calls=0 woken=0 probe sum=0 watch()=false ARMED nonzero=0 accepted=100000 FULL=0 delivered=100000 mismatches=0 TAIL=-2147434148 waiters=0 __lwMb=0 why=''
+    M10 L10 slab: bursts=100 calls=101 woken=100 probe sum=0 watch()=true accepted=100000 FULL=0 delivered=100000 mismatches=0 TAIL=-2147434148 waiters=0 __lwMb=0 why=''
+    M10 cross-judge watched as manual: why='calls 101 != 0'
+    M10 cross-judge manual as watched: why='calls 0 != 101'
+    M10 control noNotify watched: bursts=4 calls=5 woken=0 probe sum=4 watch()=true accepted=4000 FULL=0 delivered=4000 mismatches=0 TAIL=-2147482148 waiters=0 __lwMb=0 why='wakeOk: the probe woke a waiter after 4 of 4 bursts'
+    M10 control noNotifySlab slab: bursts=4 calls=5 woken=0 probe sum=4 watch()=true accepted=4000 FULL=0 delivered=4000 mismatches=0 TAIL=-2147482148 waiters=0 __lwMb=0 why='wakeOk: the probe woke a waiter after 4 of 4 bursts'
+    M10 control oneRecPerWake watched: bursts=4 calls=4001 woken=4000 probe sum=0 watch()=true accepted=4000 FULL=0 delivered=4000 mismatches=0 TAIL=-2147482148 waiters=0 __lwMb=0 why='calls 4001 != 5'
+    M10 control shift watched: bursts=4 calls=5 woken=4 probe sum=0 watch()=true accepted=4000 FULL=0 delivered=4000 mismatches=4000 TAIL=-2147482148 waiters=0 __lwMb=0 why='oracle accepted=4000 delivered=4000 mismatches=4000 first bad record 0'
+    M10 control shift manual: bursts=4 calls=0 woken=0 probe sum=0 watch()=false ARMED nonzero=0 accepted=4000 FULL=0 delivered=4000 mismatches=4000 TAIL=-2147482148 waiters=0 __lwMb=0 why='oracle accepted=4000 delivered=4000 mismatches=4000 first bad record 0'
+    M10 C10-s stale: ARMED read=0/0 | A probe=1 why='wakeOk: the probe woke 1' | B delivered=0 why='delivered 0 of 1 after 64 turns' rescue=1, then 1 of 1
+    M10 C10-s reload: ARMED read=1/1 | A probe=0 why='' | B delivered=1 why='' rescue=none
+    M10 C10-s early: ARMED read=1/1 | A probe=0 why='' | B delivered=1 why='' rescue=none
+    M10 L10 WP: held rounds=20 OK=1280 FULL=20 probe sum=0 | free bursts=2000 FULL=3609 asks=21 | accepted=130181 delivered=130181 mismatches=0 calls=20762 waiters=0 __lwMb=0 why=''
+    M10 L10 WC: held rounds=20 OK=1280 FULL=20 probe sum=0 | free bursts=2000 FULL=505 asks=21 | accepted=130181 delivered=130181 mismatches=0 calls=23235 waiters=0 __lwMb=0 why=''
+    M10 control noNotify WP: held rounds=4 OK=256 FULL=4 probe sum=4 | free bursts=1 FULL=0 asks=1 | accepted=305 delivered=305 mismatches=0 calls=6 waiters=0 __lwMb=0 held='wakeOk: the probe woke a waiter after 4 of 4 held rounds' free='lost wake at burst 1: 49 unread, 1 waiters'
+    M10 control noNotify WC: held rounds=4 OK=256 FULL=4 probe sum=4 | free bursts=1 FULL=0 asks=1 | accepted=305 delivered=305 mismatches=0 calls=6 waiters=0 __lwMb=0 held='wakeOk: the probe woke a waiter after 4 of 4 held rounds' free='lost wake at burst 1: 49 unread, 1 waiters'
+    M10 control deafWake WP: held rounds=0 OK=0 FULL=0 probe sum=0 | free bursts=1 FULL=0 asks=1 | accepted=49 delivered=0 mismatches=0 calls=1 waiters=0 __lwMb=0 held='' free='stuck pass at burst 1: 49 unread, 0 waiters'
+    M10 control deafWake WC: held rounds=0 OK=0 FULL=0 probe sum=0 | free bursts=1 FULL=0 asks=1 | accepted=49 delivered=0 mismatches=0 calls=1 waiters=0 __lwMb=0 held='' free='stuck pass at burst 1: 49 unread, 0 waiters'
+    M10 control shift WP: held rounds=0 OK=0 FULL=0 probe sum=0 | free bursts=2000 FULL=6542 asks=21 | accepted=128901 delivered=128901 mismatches=128901 calls=24500 waiters=0 __lwMb=0 held='' free='oracle accepted=128901 delivered=128901 mismatches=128901 first bad record 0'
+    M10 control shift WC: held rounds=0 OK=0 FULL=0 probe sum=0 | free bursts=2000 FULL=418 asks=21 | accepted=128901 delivered=128901 mismatches=128901 calls=20924 waiters=0 __lwMb=0 held='' free='oracle accepted=128901 delivered=128901 mismatches=128901 first bad record 0'
+    M10 control worker throw WP: 'M10 worker: thrown in push' thread and ids: gone
+    M10 control worker throw WC: 'M10 worker: thrown in a pass' thread and ids: gone
+  M10 ok
+    MC C3 mutant: accepted=9 FULL=0 delivered=0 mismatches=0 TAIL=-2147483643 HEAD=2147483644 | twin: accepted=32 FULL=4 delivered=32 mismatches=0 TAIL=-2147483620 HEAD=-2147483620
+    MC C3c mutant: accepted=9 FULL=0 delivered=0 mismatches=0 TAIL=-2147483643 HEAD=2147483644 | twin: accepted=32 FULL=4 delivered=32 mismatches=0 TAIL=-2147483620 HEAD=-2147483620
+    MC C4 mutant: (accepted, FULL, attempted, delivered)=(17,0,17,0) | twin: (16,1,17,16)
+    MC L4s noLenSab mutant: why='SLOT_TOO_SMALL 0 times' | twin: why='' FULL=20773 SLOT_TOO_SMALL=4980 OK=59361
+    MC L4s full2 mutant: why='SLAB_EXHAUSTED returned 20773 times' | twin: why='' FULL=20773 SLOT_TOO_SMALL=4980 OK=59361
+  MC ok
+    MO self-check: judging ok, replay ok, fixed text PP/D bound 0 100 orders, PP/D bound 1 736 orders, PP/D bound 2 3034 orders, PP/DD bound 1 12244 orders, PP/X bound 2 2731 orders, P/DX bound 2 2498 orders, watched wakeMsg 490, inPush 1220, task 380, taskW 150, 0.9 s
+    MO steady2     4832 orders exhausted, bound 2, 142241 steps, 0 bad, 0.1 s
+    MO steady1     1567 orders exhausted, bound 2, 35612 steps, 0 bad, 0.0 s
+    MO replace     22207 orders exhausted, bound 2, 1256938 steps, 0 bad, 0.9 s
+    MO consEnds    1083 orders exhausted, bound 2, 25741 steps, 0 bad, 0.0 s
+    MO sealT       18850 orders exhausted, bound 2, 476383 steps, 0 bad, 0.5 s
+    MO handT       36467 orders exhausted, bound 2, 874518 steps, 0 bad, 1.2 s
+    MO refT        12134 orders exhausted, bound 2, 176914 steps, 0 bad, 0.5 s
+    MO e1T1        89292 orders exhausted, bound 2, 2177088 steps, 0 bad, 3.1 s
+    MO fbT         386 orders exhausted, bound 2, 4132 steps, 0 bad, 0.0 s
+    MO leave2      392 orders exhausted, bound 2, 4218 steps, 0 bad, 0.0 s
+    MO tHand       18232 orders exhausted, bound 2, 372941 steps, 0 bad, 0.7 s
+    MO tRef        2774 orders exhausted, bound 2, 32141 steps, 0 bad, 0.1 s
+    MO tRepl       17405 orders exhausted, bound 2, 1082558 steps, 0 bad, twice, 1.8 s
+    MO tReplRef    33053 orders exhausted, bound 2, 1639704 steps, 0 bad, 2.2 s
+    MO tOwed       26603 orders exhausted, bound 2, 703254 steps, 0 bad, 1.7 s
+    MO tGap        1000 orders exhausted, bound 1, 52949 steps, 0 bad, 0.1 s
+    MO tDead       536 orders exhausted, bound 2, 25451 steps, 0 bad, 0.0 s
+    MO tMake       17352 orders exhausted, bound 1, 797397 steps, 0 bad, 0.7 s
+    MO tMakeP      22200 orders exhausted, bound 1, 1072904 steps, 0 bad, 0.9 s
+    MO tMakeC      32870 orders exhausted, bound 1, 812564 steps, 0 bad, 1.3 s
+    MO tEnds       2921 orders exhausted, bound 2, 68039 steps, 0 bad, 0.1 s
+    MO tBye        3048 orders exhausted, bound 2, 35761 steps, 0 bad, 0.1 s
+    MO tTry        36175 orders exhausted, bound 1, 946183 steps, 0 bad, 2.0 s
+    MO tKill       259 orders exhausted, bound 2, 2228 steps, 0 bad, 0.0 s
+    MO sSteady2    4832 orders exhausted, bound 2, 142241 steps, 0 bad, 0.1 s
+    MO sSteady1    1567 orders exhausted, bound 2, 35612 steps, 0 bad, 0.0 s
+    MO sHandT      36467 orders exhausted, bound 2, 874518 steps, 0 bad, 1.2 s
+    MO stHand      18232 orders exhausted, bound 2, 372941 steps, 0 bad, 0.7 s
+    MO sSealT      18850 orders exhausted, bound 2, 476383 steps, 0 bad, 0.5 s
+    MO wArm        91 orders exhausted, bound 2, 2593 steps, 0 bad, 81 wakes, 0 tasks, 0.0 s
+    MO wArm        91 orders exhausted, bound 2, 2593 steps, 0 bad, at once, 39 wakes, 42 tasks, 0.0 s
+    MO wArmEnd     651 orders exhausted, bound 2, 21035 steps, 0 bad, 909 wakes, 0 tasks, 0.1 s
+    MO wArmEnd     609 orders exhausted, bound 2, 19484 steps, 0 bad, at once, 386 wakes, 262 tasks, 0.1 s
+    MO wAsleep     689 orders exhausted, bound 2, 26835 steps, 0 bad, 1584 wakes, 0 tasks, 0.2 s
+    MO wAsleep     645 orders exhausted, bound 2, 24934 steps, 0 bad, at once, 1017 wakes, 256 tasks, 0.1 s
+    MO wRun2       970 orders exhausted, bound 2, 48684 steps, 0 bad, 2315 wakes, 0 tasks, 0.3 s
+    MO wRun2       970 orders exhausted, bound 2, 48684 steps, 0 bad, at once, 1690 wakes, 625 tasks, 0.3 s
+    MO wRepl       995 orders exhausted, bound 1, 73056 steps, 0 bad, 1906 wakes, 0 tasks, 0.3 s
+    MO wRepl       788 orders exhausted, bound 1, 57060 steps, 0 bad, at once, 1330 wakes, 24 tasks, 0.2 s
+    MO wStop       491 orders exhausted, bound 2, 14506 steps, 0 bad, 795 wakes, 0 tasks, 0.1 s
+    MO wStop       189 orders exhausted, bound 2, 5330 steps, 0 bad, at once, 77 wakes, 48 tasks, 0.0 s
+    MO wTwice      811 orders exhausted, bound 2, 31167 steps, 0 bad, 1431 wakes, 0 tasks, 0.2 s
+    MO wTwice      826 orders exhausted, bound 2, 32172 steps, 0 bad, at once, 1222 wakes, 269 tasks, 0.2 s
+    MO wDrain      2855 orders exhausted, bound 2, 131249 steps, 0 bad, 4645 wakes, 0 tasks, 0.7 s
+    MO wDrain      2855 orders exhausted, bound 2, 131249 steps, 0 bad, at once, 2923 wakes, 1722 tasks, 0.9 s
+    MO wSeal       3662 orders exhausted, bound 2, 154160 steps, 0 bad, 6007 wakes, 0 tasks, 0.7 s
+    MO wSeal       2936 orders exhausted, bound 2, 123856 steps, 0 bad, at once, 1779 wakes, 1531 tasks, 0.5 s
+    MO wSealA      1107 orders exhausted, bound 2, 34318 steps, 0 bad, 1809 wakes, 0 tasks, 0.2 s
+    MO wSealA      829 orders exhausted, bound 2, 26351 steps, 0 bad, at once, 762 wakes, 165 tasks, 0.1 s
+    MO wSlab       651 orders exhausted, bound 2, 21035 steps, 0 bad, 909 wakes, 0 tasks, 0.1 s
+    MO wSlab       609 orders exhausted, bound 2, 19484 steps, 0 bad, at once, 386 wakes, 262 tasks, 0.1 s
+    MO wSlab2      970 orders exhausted, bound 2, 48684 steps, 0 bad, 2315 wakes, 0 tasks, 0.3 s
+    MO wSlab2      970 orders exhausted, bound 2, 48684 steps, 0 bad, at once, 1690 wakes, 625 tasks, 0.3 s
+    MO wtRef       3367 orders exhausted, bound 1, 48037 steps, 0 bad, 0 wakes, 0 tasks, 0.7 s
+    MO 37 throws at post sites, all reached
+    MO control publishFirst on steady2: payload within 894 orders, replay agrees, 0.1 s
+    MO control headFirst on steady1: order within 25 orders, replay agrees, 0.0 s
+    MO control noFbn on handT: lost within 1 orders, replay agrees, 0.0 s
+    MO control sealFbnFirst on sealT: order within 5646 orders, replay agrees, 0.2 s
+    MO control prePR1 on replace: full within 1 orders, replay agrees, 0.0 s
+    MO control fullRetires on steady1: closed within 1 orders, replay agrees, 0.0 s
+    MO control swallowOffer on tRepl: full (sab makeMailbox@M before) within 125 orders, replay agrees, 0.0 s
+    MO control genKept on tRepl: full (sab makeMailbox@M after) within 788 orders, replay agrees, 0.1 s
+    MO control swallowHello on tMakeC: full (hello makeMailbox@M before) within 768 orders, replay agrees, 0.1 s
+    MO control swallowRec on tRef: lost (rec slow@P before) within 650 orders, replay agrees, 0.1 s
+    MO control dropOwed on tOwed: full (sab offer@m before) within 4 orders, replay agrees, 0.0 s
+    MO control owedOnce on tOwed: full (sab offer@P before) within 2448 orders, replay agrees, 0.2 s
+    MO control ackedEarly on tRef: full (ack fbDrain@D before) within 53 orders, replay agrees, 0.0 s
+    MO control dropAcked on tRepl: full (ack serve@m before; ack serve@D before) within 5 orders, replay agrees, 0.1 s
+    MO control dropAcked on tReplRef: full (nak6 serve@m before; nak6 serve@D before) within 15 orders, replay agrees, 0.1 s
+    MO control noNak7Kill on tGap: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control noNak7Dead on tDead: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control noClose on e1T1: full (no throw) within 10716 orders, replay agrees, 0.4 s
+    MO control noVdOpen on leave2: full (no throw) within 150 orders, replay agrees, 0.0 s
+    MO control noByeX on fbT: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control noByeTry on tTry: full (hello makeMailbox@T after) within 8881 orders, replay agrees, 0.6 s
+    MO control noByeKill on tKill: full (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control byeRetires on e1T1: closed (no throw) within 1 orders, replay agrees, 0.0 s
+    MO control byeLoud on tBye: threw within 246 orders, replay agrees, 0.1 s
+    MO control noHas on tMakeC: closed within 12809 orders, replay agrees, 0.5 s
+    MO control noState on tEnds: full (bye dispose@X before) within 2 orders, replay agrees, 0.0 s
+    MO control sPublishFirst on sSteady2: payload within 17 orders, replay agrees, 0.0 s
+    MO control sHeadFirst on sSteady1: order within 25 orders, replay agrees, 0.0 s
+    MO control noFbn on sHandT: lost within 1 orders, replay agrees, 0.0 s
+    MO control noUndo on stHand: lost (rec slow@P before) within 1063 orders, replay agrees, 0.1 s
+    MO control docOrder on wArmEnd: stranded within 15 orders, replay agrees, 0.0 s
+    MO control dropNoNotify on wAsleep: stranded within 10 orders, replay agrees, 0.0 s
+    MO control armLate on wArm: asleep within 29 orders, replay agrees, 0.0 s
+    MO control noRetry on wtRef: full within 2 orders, replay agrees, 0.0 s
+    MO control dropped on wRun2: asleep within 20 orders, replay agrees, 0.0 s
+    MO control jobThrows on wArm: threw within 1 orders, replay agrees, 0.0 s
+    MO control unknownMethod on steady1: threw within 1 orders, replay agrees, 0.0 s
+    MO control ownError on steady1: threw within 1 orders, replay agrees, 0.0 s
+    MO control capped on steady2: refused, stopped after 10 orders, not exhausted
+  MO ok
+GATE leak=size 0/0 findings=0 warnings=0 | gc major=0 minor=0 maxMs=0.00 | alloc=0.01 B/op
+ok

@@ -1,0 +1,141 @@
+== stack-limit-64dc30e0 | 2026-12-22T15:30:30Z | v26.8.2 | load 4.02 5.73 5.22
+engine 64dc30e0 node v26.8.2
+== p2 sweep manual, push, 0 first, order P: 496 tries, 110 threw, bad 0
+   386  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    72  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    11  outside in run  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false
+     7  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     6  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     6  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.StructuredSerializeOptions  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false
+== p2 sweep manual, push, 0 first, order C: 496 tries, 110 threw, bad 14
+   386  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    78  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    10  outside in run  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+     8  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     6  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+== p2 sweep manual, push, 0 first, order 2: 496 tries, 110 threw, bad 0
+   386  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    78  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    10  outside in run  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     8  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     6  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+== p2 sweep manual, push, 0 first, order G: 496 tries, 122 threw, bad 14
+   374  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    80  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    10  outside in run  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C true P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+    10  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     8  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     5  settle{function settle() { if (wv !== null) { var x =}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C true P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+     1  adopt{function adopt() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+== p2 sweep manual, push, 1 first, order P: 496 tries, 113 threw, bad 0
+   383  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    76  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    11  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    10  outside in run  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false
+     8  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false
+== p2 sweep manual, push, 1 first, order C: 496 tries, 116 threw, bad 14
+   380  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    74  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    16  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    10  outside in run  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+     8  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C false P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+== p2 sweep manual, push, 1 first, order 2: 496 tries, 116 threw, bad 0
+   380  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    74  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    16  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    10  outside in run  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     8  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+== p2 sweep manual, push, 1 first, order G: 496 tries, 120 threw, bad 14
+   376  no throw  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    70  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    18  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+    10  outside in run  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C true P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+     8  serve{function serve() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     6  adopt{function adopt() {}  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | last code 0 | undelivered false consumer pending 0 | ack count goes down false | attached C true P true
+     4  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  HANG | last code 1 | undelivered false consumer pending 0 | ack count goes down false | attached C true P false | after 3 drain() by hand: all arrived, next push 1 does not arrive
+== p2 sweep manual, dispose, 0 first, order P: 496 tries, 116 threw, bad 0
+   380  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    70  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    20  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    10  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     8  serve{function serve() {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     2  poke{function poke() { if ((watching || inPass) && }  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+== p2 sweep manual, dispose, 0 first, order C: 496 tries, 116 threw, bad 0
+   380  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    70  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    20  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    10  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     8  serve{function serve() {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     2  poke{function poke() { if ((watching || inPass) && }  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+== p2 sweep manual, dispose, 0 first, order 2: 496 tries, 114 threw, bad 0
+   382  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    68  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    18  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    11  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     8  serve{function serve() {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     3  poke{function poke() { if ((watching || inPass) && }  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+== p2 sweep manual, dispose, 0 first, order G: 496 tries, 122 threw, bad 0
+   374  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    72  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    14  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    12  serve{function serve() {}  =>  no bye | byes 0 | accepted 0 after the dispose() | last code 1
+    10  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     4  poke{function poke() { if ((watching || inPass) && }  =>  no bye | byes 0 | accepted 0 after the dispose() | last code 1
+     4  adopt{function adopt() {}  =>  no bye | byes 0 | accepted 0 after the dispose() | last code 1
+== p2 sweep manual, dispose, 1 first, order P: 496 tries, 114 threw, bad 0
+   382  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    68  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    18  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    10  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     8  serve{function serve() {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+== p2 sweep manual, dispose, 1 first, order C: 496 tries, 114 threw, bad 0
+   382  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    68  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    18  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    10  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     8  serve{function serve() {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+== p2 sweep manual, dispose, 1 first, order 2: 496 tries, 114 threw, bad 0
+   382  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    68  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    18  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    10  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     8  serve{function serve() {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+     4  poke{function poke() { if ((watching || inPass) && }  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+== p2 sweep manual, dispose, 1 first, order G: 496 tries, 122 threw, bad 0
+   374  no throw  =>  ok | byes 1 | accepted 0 after the dispose() | last code 4
+    72  serve{if (why === 0) transport.post("lw:mb:ack", { i} in structuredClone  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    14  serve{if (why === 0) transport.post("lw:mb:ack", { i} in Object.post  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+    12  serve{function serve() {}  =>  no bye | byes 0 | accepted 0 after the dispose() | last code 1
+    10  outside in run  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     6  handler{offSab = onOff("lw:mb:sab", function (m) {}  =>  ok | byes 1 | accepted 0 after the dispose() | last code 1
+     4  poke{function poke() { if ((watching || inPass) && }  =>  no bye | byes 0 | accepted 0 after the dispose() | last code 1
+     4  adopt{function adopt() {}  =>  no bye | byes 0 | accepted 0 after the dispose() | last code 1
+== p2 sweep, record handler: 1476 tries
+  1165  manual outside in at  =>  accepted-arrived 1, last code 0, pending 0
+   303  manual no throw  =>  accepted-arrived 0, last code 0, pending 0
+     8  manual handler{offRec = onOff("lw:mb:rec", function (m) {}  =>  accepted-arrived 1, last code 0, pending 0
+rc 0
