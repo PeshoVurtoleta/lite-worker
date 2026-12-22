@@ -1,0 +1,13 @@
+# scrubbed copy: checkout path x3, tool path x1, process id x6, private folder name x3 replaced by a <placeholder>; nothing else changed
+quiet-lock: host QUIET (load1 1.49, baseline 1.34, 12 cores)
+quiet-lock: BUSY HOST -- lock file <tools>/quiet.lock is unparseable -- inspect it, then delete it
+quiet-lock: host QUIET (load1 1.49, baseline 1.34, 12 cores)
+start  7:47  up 7 days,  7:53, 8 users, load averages: 1.49 2.72 3.83
+steady tier done  7:50  up 7 days,  7:56, 8 users, load averages: 7.80 5.04 4.59
+steady first done  7:52  up 7 days,  7:58, 8 users, load averages: 8.43 6.04 5.03
+bg <n> still ran
+bg <n> still ran
+bg <n> still ran
+<suite>/LiteWorker/<private>/lanes-w8/G/review2/work/go5.sh: line 10: <n> Terminated: 15          node --expose-gc $S/h/test/torture/fx-tears.mjs bg$p 1 1e15 420000 > $L/bg-$p.log 2>&1
+<suite>/LiteWorker/<private>/lanes-w8/G/review2/work/go5.sh: line 10: <n> Terminated: 15          node --expose-gc $S/h/test/torture/fx-tears.mjs bg$p 1 1e15 420000 > $L/bg-$p.log 2>&1
+<suite>/LiteWorker/<private>/lanes-w8/G/review2/work/go5.sh: line 10: <n> Terminated: 15          node --expose-gc $S/h/test/torture/fx-tears.mjs bg$p 1 1e15 420000 > $L/bg-$p.log 2>&1

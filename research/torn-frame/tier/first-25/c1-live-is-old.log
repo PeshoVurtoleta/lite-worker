@@ -1,0 +1,8 @@
+    FT oldText: reads=13602 good=9932 fresh=9520 torn=1 first tear at good read 9932 ms=2 arch=arm64
+    FT live: reads=10306182 good=10000000 fresh=9920626 torn=476 first tear at good read 23242 ms=1164 arch=arm64
+    FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+    FT A4: cycles=64 held=64 fences seen=64 alive=0 tracker.size()=0
+    FT last: live good=10000000 torn=476; oldText first tear at 9932; noCheck first tear at 1
+  FT FAIL: FT: live: torn frame: 476 torn frame(s) returned as good in 10000000 good reads
+    replay: TORTURE_SEED=439041101
+exit 1

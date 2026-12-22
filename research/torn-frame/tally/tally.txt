@@ -1,0 +1,61 @@
+== hosted, every run whose log is kept (hosted/ft-all.txt)
+old text, arm64: 241 of 241 runs tore; 0 did not; latest first tear at good read 7,082,414 (1,949 ms); passed 1.4M good reads before a tear or the end: 30
+  its good reads in all: 151,656,833; runs that passed 2M good reads before a tear: 18, of them in a nightly job: 14; runs in nightly jobs: 140
+fixed text, arm64: 0 torn in 2,362,400,139 good reads of 241 runs; fewest in one run 5,192,189
+no re-check, arm64: 241 of 241 runs tore; 0 did not; latest first tear at good read 181,064 (21 ms); passed 1.4M good reads before a tear or the end: 0
+old text, x64: 0 of 106 runs tore; 106 did not; latest first tear at good read -; passed 1.4M good reads before a tear or the end: 106
+  its good reads in all: 212,000,000; runs that passed 2M good reads before a tear: 0, of them in a nightly job: 0; runs in nightly jobs: 0
+fixed text, x64: 0 torn in 950,929,758 good reads of 106 runs; fewest in one run 616,457
+no re-check, x64: 106 of 106 runs tore; 0 did not; latest first tear at good read 124,196 (20 ms); passed 1.4M good reads before a tear or the end: 0
+fixed text, both: 0 torn in 3,313,329,897 good reads of 347 runs
+FAIL lines:
+  50562356204 | test (ubuntu-latest, node 26) | FT FAIL: FT: live: not enough reads: 616457 good reads < 1400000; live: only 511902 different frames read
+== hosted run 49230746533 (hosted/ci-49230746533.log.gz)
+oldText arm64 node 24: good 103,917, torn 1
+oldText arm64 node 26: good 326,404, torn 1
+oldText arm64 node 22: good 11,042, torn 1
+oldText arm64 node 26.8.2: good 372,146, torn 1
+oldText x64 node 26.8.2: good 2,000,000, torn 0
+oldText x64 node 22: good 2,000,000, torn 0
+oldText x64 node 24: good 2,000,000, torn 0
+oldText x64 node 26: good 2,000,000, torn 0
+live arm64 node 24: good 10,000,000, torn 0
+live arm64 node 26: good 10,000,000, torn 0
+live arm64 node 22: good 10,000,000, torn 0
+live arm64 node 26.8.2: good 10,000,000, torn 0
+live x64 node 26.8.2: good 10,000,000, torn 0
+live x64 node 22: good 10,000,000, torn 0
+live x64 node 24: good 10,000,000, torn 0
+live x64 node 26: good 10,000,000, torn 0
+noCheck arm64 node 24: good 2,048, torn 1
+noCheck arm64 node 26: good 181,064, torn 1
+noCheck arm64 node 22: good 7,225, torn 1
+noCheck arm64 node 26.8.2: good 24, torn 1
+noCheck x64 node 26.8.2: good 1,632, torn 1
+noCheck x64 node 22: good 10, torn 1
+noCheck x64 node 24: good 478, torn 1
+noCheck x64 node 26: good 509, torn 1
+== the set of LEDGER D37 and D38: six runs, 2026-12-17 to 20
+old text, arm64: 20 of 20 runs tore; 0 did not; latest first tear at good read 1,448,584 (561 ms); passed 1.4M good reads before a tear or the end: 1
+fixed text, x64: 21 runs, different frames: 511,902, then 3,177,013 to 9,957,496
+the run with the new limit, 50603016247, arm64: 4 of 4 runs tore; 0 did not; latest first tear at good read 2,393,214 (1,066 ms); passed 1.4M good reads before a tear or the end: 1
+== 25 runs of the tier on 2026-12-13, M4 Pro (tier/first-25)
+old text: 25 of 25 runs tore; 0 did not; latest first tear at good read 55,087 (6 ms); passed 1.4M good reads before a tear or the end: 0
+no re-check: 25 of 25 runs tore; 0 did not; latest first tear at good read 11,184 (2 ms); passed 1.4M good reads before a tear or the end: 0
+fixed text: 0 torn, 25 runs of 10,000,000 good reads
+== the read limit of 20M on the control, M4 Pro (tier/limit/raw.tar.gz)
+alone: 390 of 390 runs tore; 0 did not; latest first tear at good read 2,941,298 (210 ms); passed 1.4M good reads before a tear or the end: 1
+beside 3 pairs that never stop: 944 of 990 runs tore; 46 did not; latest first tear at good read 19,839,796 (2,894 ms); passed 1.4M good reads before a tear or the end: 324
+  without the third variant: 807 of 840 runs tore; 33 did not; latest first tear at good read 19,839,796 (2,894 ms); passed 1.4M good reads before a tear or the end: 260
+4 pairs that start and stop together: 240 of 240 runs tore; 0 did not; latest first tear at good read 204,931 (33 ms); passed 1.4M good reads before a tear or the end: 0
+4 pairs at once, 30M good reads each, no stop at a tear: 120 of 120 tore; latest first tear at good read 20,014,280
+clock only, a probe loop, beside 3 pairs: 300 of 300 tore; most good reads before a tear 51,715,041 (5,207 ms); longest 6,480 ms
+clock only, a probe loop, 4 at once: 1200 of 1200 tore; most good reads before a tear 767,811 (102 ms); longest 102 ms
+after the change, the tier's own text, loaded: 346 of 346 runs tore; 0 did not; latest first tear at good read 27,288,457 (4,564 ms); passed 1.4M good reads before a tear or the end: 21
+  the same with its rule checks taken out: 220 of 220 runs tore; 0 did not; latest first tear at good read 28,296,969 (5,079 ms); passed 1.4M good reads before a tear or the end: 14
+== T3 on the old build under load (tier/t3/m9-head-torture-loaded.log)
+runs 40 + 60 + 50 + 50 = 200; stopped by a torn frame: 1
+== found: 16 cells of 1 s, twice (probes/found/fc.txt)
+shipped: torn in 7 of 32 cells; 568 torn in 222,372,005; at 512 and 4,096 floats 0 torn in 18,617,689
+fence: torn in 0 of 32 cells; 0 torn in 156,962,038; at 512 and 4,096 floats 0 torn in 18,950,386
+noCheck: torn in 32 of 32 cells; 177,714 torn in 289,907,607; at 512 and 4,096 floats 14,337 torn in 21,886,996

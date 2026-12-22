@@ -1,0 +1,7 @@
+    FT oldText: reads=15934 good=13659 fresh=12995 torn=1 first tear at good read 13659 ms=3 arch=arm64
+    FT live: reads=20954128 good=10000000 fresh=9791185 torn=0 first tear at good read none ms=5724 arch=arm64
+    FT noCheck: reads=433 good=433 fresh=411 torn=1 first tear at good read 433 ms=0 arch=arm64
+    FT A4: cycles=64 held=64 fences seen=64 alive=0 tracker.size()=0
+    FT last: live good=10000000 torn=0; oldText first tear at 13659; noCheck first tear at 433
+  FT ok (5973 ms)
+exit 0

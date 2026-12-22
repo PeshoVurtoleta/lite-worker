@@ -1,0 +1,5 @@
+    FT controls: 8 run, 0 wrong, ms=427
+    FT oldText: reads=167354368 good=135408828 fresh=134210472 torn=0 first tear at good read none ms=20001 arch=arm64
+  FT FAIL: FT: oldText: the thread source has the fence store, expected absent; oldText: 0 torn frames in 135408828 good reads on arm64: the tier is decorative
+    replay: TORTURE_SEED=439041101
+rc=1

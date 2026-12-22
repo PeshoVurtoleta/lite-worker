@@ -1,0 +1,114 @@
+  T0 ok
+  T1 ok
+  T2 ok
+    T3 hostile: ops=1000000 readInto-snaps=991752 torn=498773 torn-frames-leaked=0
+    T3 T6-real(shared): 0.00 B/op over a real thread, verdict=pass
+    T3 T6-real(transfer): 20000 real transfers, heap delta -10.2 KiB (-0.5 B/transfer, coarse)
+  T3 ok
+  T4 ok
+    T5: ops=100000 produces=50107 reads=49893
+  T5 ok
+  T6 ok
+  T7 ok
+  T8 ok
+    T9 seqlock-control: ops=300000 readInto-snaps=299966 torn-frames-caught=6611
+  T9 ok
+    MP retention: cycles=64 holds=1280 alive=0 size=0 findings=0 leaks=0 warnings=0 workers+0 urls+0 | control diverged at trace.fc.transfer.f32.latest.after.dropped
+  MP ok
+    M1 lane 1 i32: delivered=100000 accepted=100000 FULL=441 pushes=100441 prologue=32+1 mismatches=0 drains=26638
+    M1 lane 2 f64: delivered=100000 accepted=100000 FULL=468 pushes=100468 prologue=32+1 mismatches=0 drains=25135
+    M1 lane 3 i32: delivered=100000 accepted=100000 FULL=13905 pushes=113905 prologue=32+1 mismatches=0 drains=6026
+    M1 lane 4 f64: delivered=100000 accepted=100000 FULL=13946 pushes=113946 prologue=32+1 mismatches=0 drains=6035
+  M1 ok
+    M3 conformance strides=640/640/1280/3072
+    M3 L3 wrap: start=2147483644 accepted=32 FULL=4 delivered=32 mismatches=0 TAIL=-2147483620 HEAD=-2147483620
+  M3 ok
+    M4 prologue: OK=16 FULL=1 delivered=16 mismatches=0
+    M4 L4: ops=100000 pushes=90085 OK=73214 FULL=16871 drains=9934 delivered=73214 mismatches=0 RETIRED=1
+    M4 retention: cycles=512 tracked=2048 alive=0 size=0 findings=0 leaks=0 warnings=0 | pinned control size=1 alive=3
+  M4 ok
+    M5 d1: K=0/1/7/7(wrapped) delivered=0/1/7/7 controls failed=8/8
+    M5 d2: K=0/1/7/7(wrapped) delivered=0/1/7/7 controls failed=4/4
+    M5 d3: K=0/1/7/7(wrapped) delivered=1/2/8/8 controls failed=4/4
+  M5 ok
+    M8 transfer lane 11 (i32): accepted=16000 FULL=784 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3087 naks=[6] SAB offers=0
+    M8 transfer lane 12 (f64): accepted=16000 FULL=816 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3054 naks=[6] SAB offers=0
+    M8 transfer lane 13 (i32): accepted=16000 FULL=1313 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2392 naks=[6] SAB offers=0
+    M8 transfer lane 14 (f64): accepted=16000 FULL=1338 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2380 naks=[6] SAB offers=0
+    M8 auto-worker lane 11 (i32): accepted=16000 FULL=762 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3049 naks=[6] SAB offers=2
+    M8 auto-worker lane 12 (f64): accepted=16000 FULL=778 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3028 naks=[6] SAB offers=2
+    M8 auto-worker lane 13 (i32): accepted=16000 FULL=1293 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2372 naks=[6] SAB offers=0
+    M8 auto-worker lane 14 (f64): accepted=16000 FULL=1288 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2360 naks=[6] SAB offers=0
+    M8 auto-both lane 11 (i32): accepted=16000 FULL=846 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3067 naks=[6] SAB offers=0
+    M8 auto-both lane 12 (f64): accepted=16000 FULL=860 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=3039 naks=[6] SAB offers=0
+    M8 auto-both lane 13 (i32): accepted=16000 FULL=1289 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2450 naks=[6] SAB offers=0
+    M8 auto-both lane 14 (f64): accepted=16000 FULL=1290 delivered=16000 mismatches=0 prologue=16+4 windowBad=0 drains=2430 naks=[6] SAB offers=0
+    M8 cases (OK/FULL/REJECTED/delivered, naks): 20 byteLength 25/3/0/25 [1], 21 CAP 25/3/0/25 [2], 22 W 25/3/0/25 [3], 23 TYPE 25/3/0/25 [4], 24 GEN 25/3/0/25 [5], 25 byteLength 3/0/4/3 [1], 26 CAP 3/0/4/3 [2], 27 W 3/0/4/3 [3], 28 TYPE 3/0/4/3 [4], 29 GEN 3/0/4/3 [5], 30 held records 28/3/0/28 [], 31 untouched 28/3/0/28 [], 32 C8 25/3/0/25 [6], 33 C8 3/0/4/3 [6]
+    M8 control 34 C8 on a real SAB: consumer mode shared, attached true, naks []
+    M8 control 35 C11: no nak reached the producer
+    M8 control 35 C11 with the nak placed at push 8: accepted 8 != delivered 0
+    M8 control 36 C11-nak: no nak reached the producer
+    M8 control 37 C11-ack: FULL at push 9 with 0 of 8 in flight
+    M8 control 38 C11-credit: OK at push 9 with 8 of 8 in flight
+    M8 control 39 C11-rec: accepted 23 != delivered 22
+    M8 control 40 C11-swap: 25/25/2
+    M8 control 25 judged as auto: REJECTED at push 3 with 3 of 8 in flight
+    M8 control 20 judged as shared: OK at push 3 with 3 of 8 in flight
+    M8 control 21 judged by the nak-why-6 check: naks [2] != [6]
+    M8 control 30 judged by the nak-why-6 check: the lane attached
+  M8 ok
+    FT oldText: reads=56547 good=55087 fresh=53877 torn=1 first tear at good read 55087 ms=6 arch=arm64
+    FT live: reads=12480855 good=10000000 fresh=9948068 torn=0 first tear at good read none ms=1675 arch=arm64
+    FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+    FT A4: cycles=64 held=64 fences seen=64 alive=0 tracker.size()=0
+    FT last: live good=10000000 torn=0; oldText first tear at 55087; noCheck first tear at 1
+  FT ok
+    M2 workers=4 rows=4 exited=4 lane ids held=0
+    M2 lane 41 thread 27 -> 0: accepted=16000 FULL=434637 pushes=450637 prologue=16+1 delivered=16000 mismatches=0 drains=1029 first drain=16
+    M2 lane 42 thread 28 -> 0: accepted=16000 FULL=402398 pushes=418398 prologue=16+1 delivered=16000 mismatches=0 drains=1029 first drain=16
+    M2 lane 43 thread 29 -> 0: accepted=16000 FULL=237181 pushes=253181 prologue=16+1 delivered=16000 mismatches=0 drains=1032 first drain=16
+    M2 lane 44 thread 30 -> 0: accepted=16000 FULL=249442 pushes=265442 prologue=16+1 delivered=16000 mismatches=0 drains=1030 first drain=16
+    M2 lane 45 thread 0 -> 27: accepted=16000 FULL=29 pushes=16029 prologue=16+1 delivered=16000 mismatches=0 drains=537535 first drain=16
+    M2 lane 46 thread 0 -> 28: accepted=16000 FULL=28 pushes=16028 prologue=16+1 delivered=16000 mismatches=0 drains=504604 first drain=16
+    M2 lane 47 thread 0 -> 29: accepted=16000 FULL=32 pushes=16032 prologue=16+1 delivered=16000 mismatches=0 drains=322835 first drain=16
+    M2 lane 48 thread 0 -> 30: accepted=16000 FULL=33 pushes=16033 prologue=16+1 delivered=16000 mismatches=0 drains=333275 first drain=16
+    M2 control half dropped: lane 44: 1 producer and 0 consumer tallies, not 1 and 1
+    M2 control two workers on one thread: 4 isolates, not 5
+    M2 control both ends on one thread: lane 41: both ends on one thread
+    M2 control unknown lane: lane 51 is not one of 41,42,43,44,45,46,47,48
+    M2 control short first drain: lane 45: first drain 15 != 16
+    M2 control one record short: lane 46: oracle accepted=16000 delivered=15999 mismatches=0 (want 16000)
+    M2 control one record wrong: lane 46: oracle accepted=16000 delivered=16000 mismatches=1 (want 16000)
+    M2 control both ends one short: lane 46: oracle accepted=15999 delivered=15999 mismatches=0 (want 16000)
+    M2 control never FULL: lane 48: coverage floor pushes=16033 drains=333275 (>= 1000) OK=16000 FULL=0 (>= 1)
+    M2 control drains under the floor: lane 47: coverage floor pushes=16032 drains=999 (>= 1000) OK=16000 FULL=32 (>= 1)
+    M2 control cross-wire lane 41: record 0 is not the generator's
+    M2 control cross-wire lane 43: record 0 is not the generator's
+    M2 control cross-wire twin lane 41 judged as finished: delivered 16 != 16000 after the producer's last push
+    M2 control cross-wire twin lane 43 judged as finished: delivered 16 != 16000 after the producer's last push
+    M2 control C1-s: P1 accepted 3 delivered 2 mismatches 0 missing [1]
+    M2 control C2-s: record 2 is the sentinel, accepted 4 delivered 4 mismatches 1
+    M2 controls failed=16/16 in-process lane ids held=0
+  M2 ok
+    M9 models: clean=3 controls=29 bad=0
+    M9 L9 push/drain: B/op=0.00/0.00/0.00/0.00/0.00 verdict=pass/pass/pass/pass/pass moved=102000/165328/164757/165669/165070
+    M9 L9 drain/push: B/op=0.00/0.11/0.06/0.12/0.12 verdict=pass/pass/pass/pass/pass moved=2763159/102000/102000/102000/102000
+    M9 L9 drain/push kept: B/op=19.74/19.63/19.52/19.79/19.63 verdict=fail/fail/fail/fail/fail moved=502811/102000/102000/102000/102000
+    M9 GC ok-i32: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC ok-f64: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC reread: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC full: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC empty: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC armed: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC retired: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC box: hits=4000000/4000000 minor=61/61 major=0/0 other=0/0 marks=2/2 warm=8/8 turns=2/2
+    M9 GC object: hits=4000000/4000000 minor=122/122 major=0/0 other=0/0 marks=2/2 warm=8/8 turns=2/2
+    M9 GC box under L9's gate: B/op=0.00/0.08 verdict=pass/pass
+  M9 ok
+    MC C3 mutant: accepted=9 FULL=0 delivered=0 mismatches=0 TAIL=-2147483643 HEAD=2147483644 | twin: accepted=32 FULL=4 delivered=32 mismatches=0 TAIL=-2147483620 HEAD=-2147483620
+    MC C3c mutant: accepted=9 FULL=0 delivered=0 mismatches=0 TAIL=-2147483643 HEAD=2147483644 | twin: accepted=32 FULL=4 delivered=32 mismatches=0 TAIL=-2147483620 HEAD=-2147483620
+    MC C4 mutant: (accepted, FULL, attempted, delivered)=(17,0,17,0) | twin: (16,1,17,16)
+  MC ok
+GATE leak=size 0/0 findings=0 warnings=0 | gc major=0 minor=0 maxMs=0.00 | alloc=0.00 B/op
+ok
+exit 0

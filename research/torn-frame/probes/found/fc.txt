@@ -1,0 +1,100 @@
+quiet-lock: host PRELIMINARY (load1 10.00, baseline 1.34, 12 cores; load1 10.00 >= baseline 1.34 + 1)
+2026-12-13T05:32:18.378Z v26.8.2 arm64
+shipped  count 2 lanes   16 pause   0 mode shared ok 12329081 false 773519 TORN 123 [0]=71174 [12]=71176 last=71176
+shipped  count 2 lanes   16 pause 300 mode shared ok 19652081 false 2519 TORN 0 
+shipped  count 2 lanes   64 pause   0 mode shared ok 5965303 false 319897 TORN 103 [0]=28930 [28]=28932 last=28930
+shipped  count 2 lanes   64 pause 300 mode shared ok 12075219 false 4581 TORN 0 
+shipped  count 2 lanes  512 pause   0 mode shared ok 2200948 false 8652 TORN 0 
+shipped  count 2 lanes  512 pause 300 mode shared ok 2117349 false 2251 TORN 0 
+shipped  count 2 lanes 4096 pause   0 mode shared ok 324491 false 10109 TORN 0 
+shipped  count 2 lanes 4096 pause 300 mode shared ok 373213 false 3187 TORN 0 
+shipped  count 3 lanes   16 pause   0 mode shared ok 13692927 false 338673 TORN 10 [0]=5474904 [10]=5474907 last=5474904
+shipped  count 3 lanes   16 pause 300 mode shared ok 18165174 false 12426 TORN 0 
+shipped  count 3 lanes   64 pause   0 mode shared ok 6150512 false 337888 TORN 0 
+shipped  count 3 lanes   64 pause 300 mode shared ok 11218683 false 11717 TORN 0 
+shipped  count 3 lanes  512 pause   0 mode shared ok 1032695 false 157505 TORN 0 
+shipped  count 3 lanes  512 pause 300 mode shared ok 2081096 false 5904 TORN 0 
+shipped  count 3 lanes 4096 pause   0 mode shared ok 378440 false 2560 TORN 0 
+shipped  count 3 lanes 4096 pause 300 mode shared ok 383775 false 3025 TORN 0 
+fence    count 2 lanes   16 pause   0 mode shared ok 4680247 false 1548153 TORN 0 
+fence    count 2 lanes   16 pause 300 mode shared ok 14680968 false 5232 TORN 0 
+fence    count 2 lanes   64 pause   0 mode shared ok 3962225 false 674975 TORN 0 
+fence    count 2 lanes   64 pause 300 mode shared ok 10654884 false 1516 TORN 0 
+fence    count 2 lanes  512 pause   0 mode shared ok 1918906 false 20294 TORN 0 
+fence    count 2 lanes  512 pause 300 mode shared ok 2089494 false 7906 TORN 0 
+fence    count 2 lanes 4096 pause   0 mode shared ok 286959 false 20441 TORN 0 
+fence    count 2 lanes 4096 pause 300 mode shared ok 356593 false 1607 TORN 0 
+fence    count 3 lanes   16 pause   0 mode shared ok 4848256 false 997544 TORN 0 
+fence    count 3 lanes   16 pause 300 mode shared ok 16659422 false 5178 TORN 0 
+fence    count 3 lanes   64 pause   0 mode shared ok 4968770 false 401830 TORN 0 
+fence    count 3 lanes   64 pause 300 mode shared ok 10794594 false 3006 TORN 0 
+fence    count 3 lanes  512 pause   0 mode shared ok 1919761 false 38439 TORN 0 
+fence    count 3 lanes  512 pause 300 mode shared ok 2202354 false 3246 TORN 0 
+fence    count 3 lanes 4096 pause   0 mode shared ok 328387 false 4213 TORN 0 
+fence    count 3 lanes 4096 pause 300 mode shared ok 357557 false 3643 TORN 0 
+noCheck  count 2 lanes   16 pause   0 mode shared ok 16210380 false 49020 TORN 62447 [0]=3826 [4]=3828 last=3826
+noCheck  count 2 lanes   16 pause 300 mode shared ok 24830547 false 4453 TORN 57 [0]=132211 [12]=132235 last=132235
+noCheck  count 2 lanes   64 pause   0 mode shared ok 10827934 false 18866 TORN 54782 [0]=14934 [26]=14932 last=14932
+noCheck  count 2 lanes   64 pause 300 mode shared ok 13054221 false 4579 TORN 119 [0]=25914 [18]=25932 last=25932
+noCheck  count 2 lanes  512 pause   0 mode shared ok 1809396 false 11004 TORN 1383 [0]=5436 [476]=5434 last=5434
+noCheck  count 2 lanes  512 pause 300 mode shared ok 2478568 false 1432 TORN 218 [0]=296 [508]=298 last=298
+noCheck  count 2 lanes 4096 pause   0 mode shared ok 366627 false 973 TORN 2185 [0]=289 [2564]=291 last=291
+noCheck  count 2 lanes 4096 pause 300 mode shared ok 399653 false 1147 TORN 733 [0]=1279 [2068]=1283 last=1281
+noCheck  count 3 lanes   16 pause   0 mode shared ok 18906249 false 30351 TORN 497 [0]=31841 [12]=31844 last=31844
+noCheck  count 3 lanes   16 pause 300 mode shared ok 25373852 false 6348 TORN 40 [0]=133188 [4]=133203 last=133203
+noCheck  count 3 lanes   64 pause   0 mode shared ok 10436258 false 27742 TORN 975 [0]=18125 [27]=18122 last=18122
+noCheck  count 3 lanes   64 pause 300 mode shared ok 14327325 false 4675 TORN 103 [0]=8713 [44]=8734 last=8734
+noCheck  count 3 lanes  512 pause   0 mode shared ok 2447107 false 5893 TORN 316 [0]=21832 [460]=21838 last=21838
+noCheck  count 3 lanes  512 pause 300 mode shared ok 2485601 false 1999 TORN 198 [0]=1327 [172]=1339 last=1339
+noCheck  count 3 lanes 4096 pause   0 mode shared ok 377942 false 1258 TORN 306 [0]=2853 [438]=2856 last=2856
+noCheck  count 3 lanes 4096 pause 300 mode shared ok 377417 false 1383 TORN 277 [0]=2871 [1910]=2874 last=2874
+2026-12-13T05:33:09.560Z v26.8.2 arm64
+shipped  count 2 lanes   16 pause   0 mode shared ok 11509605 false 551995 TORN 279 [0]=57759 [4]=57757 last=57757
+shipped  count 2 lanes   16 pause 300 mode shared ok 20857236 false 4564 TORN 0 
+shipped  count 2 lanes   64 pause   0 mode shared ok 5909672 false 354928 TORN 47 [0]=27813 [12]=27811 last=27811
+shipped  count 2 lanes   64 pause 300 mode shared ok 12515920 false 6080 TORN 0 
+shipped  count 2 lanes  512 pause   0 mode shared ok 2404107 false 5093 TORN 0 
+shipped  count 2 lanes  512 pause 300 mode shared ok 2223926 false 4074 TORN 0 
+shipped  count 2 lanes 4096 pause   0 mode shared ok 342123 false 3877 TORN 0 
+shipped  count 2 lanes 4096 pause 300 mode shared ok 376823 false 1577 TORN 0 
+shipped  count 3 lanes   16 pause   0 mode shared ok 13687083 false 119917 TORN 5 [0]=775410 [12]=775413 last=775413
+shipped  count 3 lanes   16 pause 300 mode shared ok 21034859 false 4941 TORN 0 
+shipped  count 3 lanes   64 pause   0 mode shared ok 6441239 false 452761 TORN 0 
+shipped  count 3 lanes   64 pause 300 mode shared ok 12549722 false 2878 TORN 1 [0]=1115996 [12]=1115999 last=1115999
+shipped  count 3 lanes  512 pause   0 mode shared ok 1371191 false 40209 TORN 0 
+shipped  count 3 lanes  512 pause 300 mode shared ok 2254963 false 2237 TORN 0 
+shipped  count 3 lanes 4096 pause   0 mode shared ok 359231 false 4569 TORN 0 
+shipped  count 3 lanes 4096 pause 300 mode shared ok 393318 false 4082 TORN 0 
+fence    count 2 lanes   16 pause   0 mode shared ok 2718911 false 2679889 TORN 0 
+fence    count 2 lanes   16 pause 300 mode shared ok 14513959 false 5241 TORN 0 
+fence    count 2 lanes   64 pause   0 mode shared ok 3773983 false 785017 TORN 0 
+fence    count 2 lanes   64 pause 300 mode shared ok 10040259 false 7741 TORN 0 
+fence    count 2 lanes  512 pause   0 mode shared ok 2018975 false 19425 TORN 0 
+fence    count 2 lanes  512 pause 300 mode shared ok 2110598 false 4002 TORN 0 
+fence    count 2 lanes 4096 pause   0 mode shared ok 374841 false 959 TORN 0 
+fence    count 2 lanes 4096 pause 300 mode shared ok 321565 false 2635 TORN 0 
+fence    count 3 lanes   16 pause   0 mode shared ok 3497218 false 1644982 TORN 0 
+fence    count 3 lanes   16 pause 300 mode shared ok 15749112 false 4888 TORN 0 
+fence    count 3 lanes   64 pause   0 mode shared ok 5251681 false 271119 TORN 0 
+fence    count 3 lanes   64 pause 300 mode shared ok 11217163 false 6637 TORN 0 
+fence    count 3 lanes  512 pause   0 mode shared ok 1823187 false 37813 TORN 0 
+fence    count 3 lanes  512 pause 300 mode shared ok 2148605 false 4195 TORN 0 
+fence    count 3 lanes 4096 pause   0 mode shared ok 344666 false 6334 TORN 0 
+fence    count 3 lanes 4096 pause 300 mode shared ok 347938 false 7862 TORN 0 
+noCheck  count 2 lanes   16 pause   0 mode shared ok 15744366 false 22034 TORN 7136 [0]=25216 [10]=25218 last=25216
+noCheck  count 2 lanes   16 pause 300 mode shared ok 24991523 false 2077 TORN 67 [0]=12578 [12]=12594 last=12594
+noCheck  count 2 lanes   64 pause   0 mode shared ok 10807399 false 48201 TORN 35404 [0]=12796 [60]=12794 last=12794
+noCheck  count 2 lanes   64 pause 300 mode shared ok 14388223 false 5777 TORN 132 [0]=10356 [44]=10368 last=10368
+noCheck  count 2 lanes  512 pause   0 mode shared ok 1964088 false 11912 TORN 1184 [0]=3727 [196]=3725 last=3725
+noCheck  count 2 lanes  512 pause 300 mode shared ok 2564442 false 3358 TORN 211 [0]=12916 [144]=12934 last=12934
+noCheck  count 2 lanes 4096 pause   0 mode shared ok 394506 false 3894 TORN 4957 [0]=550 [2092]=554 last=554
+noCheck  count 2 lanes 4096 pause 300 mode shared ok 399617 false 2983 TORN 1383 [0]=1307 [2780]=1311 last=1311
+noCheck  count 3 lanes   16 pause   0 mode shared ok 18132252 false 37948 TORN 358 [0]=115327 [8]=115324 last=115324
+noCheck  count 3 lanes   16 pause 300 mode shared ok 24774911 false 3889 TORN 74 [0]=40207 [12]=40231 last=40231
+noCheck  count 3 lanes   64 pause   0 mode shared ok 10948847 false 26153 TORN 1062 [0]=884 [32]=887 last=887
+noCheck  count 3 lanes   64 pause 300 mode shared ok 14266324 false 4476 TORN 124 [0]=4302 [20]=4323 last=4323
+noCheck  count 3 lanes  512 pause   0 mode shared ok 2494334 false 6466 TORN 239 [0]=2456 [92]=2462 last=2462
+noCheck  count 3 lanes  512 pause 300 mode shared ok 2514090 false 310 TORN 168 [0]=6960 [209]=6957 last=6957
+noCheck  count 3 lanes 4096 pause   0 mode shared ok 399469 false 2331 TORN 287 [0]=2979 [3452]=2976 last=2976
+noCheck  count 3 lanes 4096 pause 300 mode shared ok 414139 false 3061 TORN 292 [0]=783 [1746]=786 last=786
+ql-wait-run: rc=0 (lite-worker main P2 frameChannel)

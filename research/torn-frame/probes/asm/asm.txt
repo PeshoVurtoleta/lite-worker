@@ -1,0 +1,19 @@
+v22.23.4  Worker.js 64dc30e0 live   : load -> load -> load -> set -> store -> load   as expected
+v22.23.4  Worker.js 64dc30e0 oldText: load -> load -> load -> set -> load   as expected
+v22.23.4  Worker.js b2c8ebdd live   : load -> load -> load -> set -> store -> load   as expected
+v22.23.4  Worker.js b2c8ebdd oldText: load -> load -> load -> set -> load   as expected
+v24.22.1  Worker.js 64dc30e0 live   : load -> load -> load -> set -> store -> load   as expected
+v24.22.1  Worker.js 64dc30e0 oldText: load -> load -> load -> set -> load   as expected
+v24.22.1  Worker.js b2c8ebdd live   : load -> load -> load -> set -> store -> load   as expected
+v24.22.1  Worker.js b2c8ebdd oldText: load -> load -> load -> set -> load   as expected
+v26.8.2   Worker.js 64dc30e0 live   : load -> load -> load -> set -> store -> load   as expected
+v26.8.2   Worker.js 64dc30e0 oldText: load -> load -> load -> set -> load   as expected
+v26.8.2   Worker.js b2c8ebdd live   : load -> load -> load -> set -> store -> load   as expected
+v26.8.2   Worker.js b2c8ebdd oldText: load -> load -> load -> set -> load   as expected
+Cellar/node/26.8.2           AtomicsLoad : ldar x4, ldarb x2, ldarh x2
+Cellar/node/26.8.2           AtomicsStore: stlr x4, stlrb x1, stlrh x1
+node-v22.23.4-darwin-arm64   AtomicsLoad : ldar x4, ldarb x2, ldarh x2
+node-v22.23.4-darwin-arm64   AtomicsStore: stlr x2, stlrb x1, stlrh x1
+node-v24.22.1-darwin-arm64   AtomicsLoad : ldar x4, ldarb x2, ldarh x2
+node-v24.22.1-darwin-arm64   AtomicsStore: stlr x4, stlrb x1, stlrh x1
+wrong: 0

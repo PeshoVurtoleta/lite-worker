@@ -1,0 +1,23 @@
+quiet-lock: host PRELIMINARY (load1 4.29, baseline 1.34, 12 cores; load1 4.29 >= baseline 1.34 + 1)
+2026-12-13T08:53:55.101Z v26.8.2 arm64 load 4.29 preliminary
+  16 pause   0 base      Mgood/s 9.38 4.94 11.27 10.66 good 36239820 false 2502180 TORN 13033
+  16 pause   0 f4        Mgood/s 4.9 1.8 3.46 6.11 good 16272761 false 6939439 TORN 0
+  16 pause   0 f256      Mgood/s 1.99 5.2 3.75 1.91 good 12858510 false 7892090 TORN 0
+  16 pause   0 base2     Mgood/s 11.25 9.62 10.55 9.79 good 41207059 false 2100141 TORN 1945
+  16 pause   0 noCheck   Mgood/s 12.69 14.55 16.6 13.87 good 57709875 false 232525 TORN 81007
+  16 pause 300 base      Mgood/s 19.62 21.27 20.29 20.53 good 81702472 false 30128 TORN 2
+  16 pause 300 f4        Mgood/s 14.98 17.4 17.17 16.08 good 65630725 false 26875 TORN 0
+  16 pause 300 f256      Mgood/s 17.04 15.15 17.32 16.53 good 66047716 false 19284 TORN 0
+  16 pause 300 base2     Mgood/s 19.48 19.07 19.49 21.04 good 79080431 false 21969 TORN 2
+  16 pause 300 noCheck   Mgood/s 25.07 24.1 24.55 25.24 good 98964167 false 27033 TORN 331
+  64 pause   0 base      Mgood/s 6.41 5.39 6.4 6.28 good 24486873 false 967927 TORN 1063
+  64 pause   0 f4        Mgood/s 3.61 4.13 3.86 3.52 good 15125186 false 2936414 TORN 0
+  64 pause   0 f256      Mgood/s 3.58 4 3.5 3.4 good 14482374 false 4062226 TORN 0
+  64 pause   0 base2     Mgood/s 7.04 7.09 6.25 6.3 good 26687667 false 1045133 TORN 1081
+  64 pause   0 noCheck   Mgood/s 10.75 10.24 10.85 9.58 good 41414590 false 135010 TORN 197905
+4096 pause   0 base      Mgood/s 0.39 0.39 0.28 0.3 good 1355077 false 61323 TORN 0
+4096 pause   0 f4        Mgood/s 0.24 0.31 0.4 0.4 good 1357670 false 65330 TORN 0
+4096 pause   0 f256      Mgood/s 0.31 0.4 0.3 0.39 good 1392005 false 50595 TORN 0
+4096 pause   0 base2     Mgood/s 0.4 0.27 0.39 0.4 good 1454816 false 47784 TORN 0
+4096 pause   0 noCheck   Mgood/s 0.38 0.43 0.44 0.45 good 1701354 false 15046 TORN 48374
+exit 0

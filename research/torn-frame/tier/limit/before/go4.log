@@ -1,0 +1,4 @@
+quiet-lock: host PRELIMINARY (load1 6.69, baseline 1.34, 12 cores; load1 6.69 >= baseline 1.34 + 1)
+start  7:36  up 7 days,  7:42, 8 users, load averages: 6.69 4.78 5.11
+live alone done  7:44  up 7 days,  7:50, 8 users, load averages: 3.31 3.79 4.45
+first loaded done  7:44  up 7 days,  7:50, 8 users, load averages: 3.53 3.83 4.46

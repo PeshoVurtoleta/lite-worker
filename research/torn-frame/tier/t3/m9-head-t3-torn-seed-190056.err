@@ -1,0 +1,8 @@
+  T0 ok
+  T1 ok
+  T2 ok
+    T3 hostile: ops=1000000 readInto-snaps=418754 torn=643068 torn-frames-leaked=1
+  T3 FAIL: T3: readInto leaked 1 torn frame(s) across a real thread -- the seqlock is BROKEN
+    replay: TORTURE_SEED=190056
+GATE leak=size 0/0 findings=0 warnings=0 | gc major=0 minor=0 maxMs=0.00 | alloc=0.00 B/op
+rc=1

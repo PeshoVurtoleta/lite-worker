@@ -1,0 +1,10 @@
+1.3.0             2a97d5f  2026-07-29 Worker.js 2e7699f9: store NO ; the copy and its checks: the fix without the store; publish: SEQ PUB SEQ FRAMES
+the probed build  894371c  2026-12-13 Worker.js 626e4413: store NO ; the copy and its checks: the fix without the store; publish: SEQ PUB SEQ FRAMES
+before the fix    7f7ba19  2026-12-13 Worker.js 81ce2778: store NO ; the copy and its checks: the fix without the store; publish: SEQ PUB SEQ FRAMES
+the fix           25a8cc9  2026-12-13 Worker.js b2c8ebdd: store yes; the copy and its checks: SAME as the fix; publish: SEQ PUB SEQ FRAMES
+run 49230746533   723a789  2026-12-14 Worker.js 5ace0b4e: store yes; the copy and its checks: SAME as the fix; publish: SEQ PUB SEQ FRAMES
+1.5.0             v1.5.0   2026-12-18 Worker.js 9ee37b9a: store yes; the copy and its checks: SAME as the fix; publish: SEQ PUB FRAMES SEQ
+1.6.0             v1.6.0   2026-12-21 Worker.js ff9a4777: store yes; the copy and its checks: SAME as the fix; publish: SEQ PUB FRAMES SEQ
+after 1.6.0       e305b73  2026-12-22 Worker.js 64dc30e0: store yes; the copy and its checks: SAME as the fix; publish: SEQ PUB FRAMES SEQ
+the 28 commits of the hosted runs with FT rows: 28 have the copy and its checks as the fix has them
+the fix: for (var attempt = 0; attempt < 4; attempt++) { var s0 = Atomics.load(hdr, SEQ); if (s0 & 1) continue; var f = Atomics.load(hdr, FRAMES); if (f === 0) return false; dst.set(slots[Atomics.load(hdr, PUB)]); Atomics.store(fence, 0, 0); if (Atomics.load(hdr, SEQ) === s0) {

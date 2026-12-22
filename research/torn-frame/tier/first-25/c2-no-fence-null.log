@@ -1,0 +1,8 @@
+    FT oldText: reads=22437 good=20686 fresh=20064 torn=1 first tear at good read 20686 ms=3 arch=arm64
+    FT live: reads=11481536 good=10000000 fresh=9887386 torn=0 first tear at good read none ms=1931 arch=arm64
+    FT noCheck: reads=2762 good=2714 fresh=1975 torn=1 first tear at good read 2714 ms=1 arch=arm64
+    FT A4: cycles=64 held=64 fences seen=64 alive=64 tracker.size()=64
+    FT last: live good=10000000 torn=0; oldText first tear at 20686; noCheck first tear at 2714
+  FT FAIL: FT: A4: 64 of 64 fences still alive after dispose() (fence = null missing?); A4: tracker.size() 64 != 0
+    replay: TORTURE_SEED=439041101
+exit 1

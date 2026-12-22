@@ -1,0 +1,4 @@
+  FT FAIL: FT: MP: source drifted -- '        Atomics.store(fence, 0, 0);
+        if (Atomics.load(hdr, SEQ) === s0) {' occurs 0 times, expected 1 (Worker.js no longer holds the fence store above the SEQ re-check; update frame-tear.mjs on purpose)
+    replay: TORTURE_SEED=439041101
+exit 1

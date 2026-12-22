@@ -1,0 +1,19 @@
+r00-none  SURVIVED
+r01-soft-floor-on-good  caught: control a slow producer: stopped at read 1400832 (43776 ms), | control a slow producer: verdicts ["live: only 1167360 diffe | control c dead producer: stopped at read 2564096 (20032 ms), | control d producer that dies: stopped at read 1400832 (43776 | control e a tear at 53 s: stopped at read 1400832 (43776 ms) | control e a tear at 53 s: verdicts ["live: only 1167360 diff
+r02-full-floor-on-good  caught: control c dead producer: stopped at read 10000000 (78125 ms)
+r03-judge-fresh-600k  caught: control d producer that dies: verdicts [], expected ["live:
+r04-judge-good-700k  SURVIVED
+r05-judge-torn-gt1  caught: control e a tear at 53 s: verdicts [], expected ["live: torn
+r06-clock-only-on-good-reads  caught: control g every read refused: still reading at read 5767169,
+r07-refused-counted-good  caught: control g every read refused: verdicts ["live: only 0 differ
+r08-return-value-ignored  caught: control g every read refused: verdicts ["live: only 1 differ
+r09-no-t0  SURVIVED
+r10-full-gt  caught: control f fast producer: stopped at read 10000001 (9766 ms),
+r11-mask-4095  caught: control a slow producer: stopped at read 1683456 (52608 ms), | control b slow producer, 20 s cap: stopped at read 643072 (2 | control b slow producer, 20 s cap: verdicts ["live: not enou | control c dead producer: stopped at read 11522048 (90016 ms) | control e a tear at 53 s: stopped at read 1683456 (52608 ms) | control e a tear at 53 s: verdicts [], expected ["live: torn
+r13-tear-only-lane1  caught: control e a tear at 53 s: verdicts [], expected ["live: torn
+r14-tear-ignored-after-20s  caught: control e a tear at 53 s: verdicts [], expected ["live: torn
+r15-tear-ignored-past-1.4M  caught: control e a tear at 53 s: verdicts [], expected ["live: torn
+r16-no-stop-on-tear  SURVIVED
+r17-tearLim-no-stop  SURVIVED
+r18-hard-60s  caught: control c dead producer: stopped at read 7684096 (60032 ms), | control d producer that dies: stopped at read 1925120 (60160 | control g every read refused: stopped at read 1925120 (60160
+r19-tear-only-if-fresh  caught: control e a tear at 53 s: verdicts [], expected ["live: torn

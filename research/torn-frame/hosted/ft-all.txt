@@ -1,0 +1,1495 @@
+# Every line of tier FT (the three builds, ok, FAIL) in the logs of GitHub Actions, read with `gh run view <run> --log` on 2026-12-22: run | job | line. Unchanged.
+49138807427 | test (ubuntu-latest, node 24) | FT oldText: reads=5274668 good=2000000 fresh=1983766 torn=0 first tear at good read none ms=923 arch=x64
+49138807427 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49138807427 | test (ubuntu-latest, node 24) | FT live: reads=25882315 good=10000000 fresh=9966136 torn=0 first tear at good read none ms=6356 arch=x64
+49138807427 | test (ubuntu-latest, node 24) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=x64
+49138807427 | test (ubuntu-latest, node 24) | FT ok
+49138807427 | test (ubuntu-latest, node 22) | FT oldText: reads=4235699 good=2000000 fresh=1961491 torn=0 first tear at good read none ms=954 arch=x64
+49138807427 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49138807427 | test (ubuntu-latest, node 22) | FT live: reads=18962612 good=10000000 fresh=9955815 torn=0 first tear at good read none ms=5218 arch=x64
+49138807427 | test (ubuntu-latest, node 22) | FT noCheck: reads=5 good=5 fresh=5 torn=1 first tear at good read 5 ms=0 arch=x64
+49138807427 | test (ubuntu-latest, node 22) | FT ok
+49138807427 | test (ubuntu-latest, node 26) | FT oldText: reads=2819384 good=2000000 fresh=1312392 torn=0 first tear at good read none ms=842 arch=x64
+49138807427 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49138807427 | test (ubuntu-latest, node 26) | FT live: reads=15557965 good=10000000 fresh=8176152 torn=0 first tear at good read none ms=3810 arch=x64
+49138807427 | test (ubuntu-latest, node 26) | FT noCheck: reads=10745 good=9830 fresh=7928 torn=1 first tear at good read 9830 ms=5 arch=x64
+49138807427 | test (ubuntu-latest, node 26) | FT ok
+49138807427 | test (macos-latest, node 26.8.2) | FT oldText: reads=264022 good=197728 fresh=148228 torn=1 first tear at good read 197728 ms=67 arch=arm64
+49138807427 | test (macos-latest, node 26.8.2) | FT live: reads=21081610 good=10000000 fresh=7373616 torn=0 first tear at good read none ms=6923 arch=arm64
+49138807427 | test (macos-latest, node 26.8.2) | FT noCheck: reads=10 good=10 fresh=4 torn=1 first tear at good read 10 ms=0 arch=arm64
+49138807427 | test (macos-latest, node 26.8.2) | FT ok
+49138807427 | test (macos-latest, node 26) | FT oldText: reads=70438 good=47482 fresh=32487 torn=1 first tear at good read 47482 ms=34 arch=arm64
+49138807427 | test (macos-latest, node 26) | FT live: reads=18427687 good=10000000 fresh=6816195 torn=0 first tear at good read none ms=5803 arch=arm64
+49138807427 | test (macos-latest, node 26) | FT noCheck: reads=205 good=199 fresh=131 torn=1 first tear at good read 199 ms=1 arch=arm64
+49138807427 | test (macos-latest, node 26) | FT ok
+49138807427 | test (macos-latest, node 22) | FT oldText: reads=1152624 good=847391 fresh=679778 torn=1 first tear at good read 847391 ms=227 arch=arm64
+49138807427 | test (macos-latest, node 22) | FT live: reads=12205716 good=10000000 fresh=9591004 torn=0 first tear at good read none ms=2352 arch=arm64
+49138807427 | test (macos-latest, node 22) | FT noCheck: reads=85288 good=80829 fresh=76525 torn=1 first tear at good read 80829 ms=15 arch=arm64
+49138807427 | test (macos-latest, node 22) | FT ok
+49138807427 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=3715134 good=2000000 fresh=1447281 torn=0 first tear at good read none ms=867 arch=x64
+49138807427 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49138807427 | test (ubuntu-latest, node 26.8.2) | FT live: reads=15521299 good=10000000 fresh=7928493 torn=0 first tear at good read none ms=6164 arch=x64
+49138807427 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=3913 good=3558 fresh=2513 torn=1 first tear at good read 3558 ms=2 arch=x64
+49138807427 | test (ubuntu-latest, node 26.8.2) | FT ok
+49138807427 | test (macos-latest, node 24) | FT oldText: reads=424674 good=360198 fresh=352211 torn=1 first tear at good read 360198 ms=61 arch=arm64
+49138807427 | test (macos-latest, node 24) | FT live: reads=11395020 good=10000000 fresh=9157220 torn=0 first tear at good read none ms=2026 arch=arm64
+49138807427 | test (macos-latest, node 24) | FT noCheck: reads=7390 good=7010 fresh=6131 torn=1 first tear at good read 7010 ms=2 arch=arm64
+49138807427 | test (macos-latest, node 24) | FT ok
+49157102369 | test (macos-latest, node 26.8.2) | FT oldText: reads=4452866 good=4138540 fresh=3860679 torn=1 first tear at good read 4138540 ms=760 arch=arm64
+49157102369 | test (macos-latest, node 26.8.2) | FT live: reads=11182737 good=10000000 fresh=9761649 torn=0 first tear at good read none ms=1917 arch=arm64
+49157102369 | test (macos-latest, node 26.8.2) | FT noCheck: reads=96313 good=95315 fresh=86620 torn=1 first tear at good read 95315 ms=11 arch=arm64
+49157102369 | test (macos-latest, node 26.8.2) | FT ok
+49157102369 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=4197124 good=2000000 fresh=1972816 torn=0 first tear at good read none ms=860 arch=x64
+49157102369 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49157102369 | test (ubuntu-latest, node 26.8.2) | FT live: reads=49750016 good=4335037 fresh=3975724 torn=0 first tear at good read none ms=20001 arch=x64
+49157102369 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=435 good=435 fresh=427 torn=1 first tear at good read 435 ms=1 arch=x64
+49157102369 | test (ubuntu-latest, node 26.8.2) | FT ok
+49157102369 | test (macos-latest, node 24) | FT oldText: reads=1261304 good=964356 fresh=521240 torn=1 first tear at good read 964356 ms=301 arch=arm64
+49157102369 | test (macos-latest, node 24) | FT live: reads=18684518 good=10000000 fresh=8435990 torn=0 first tear at good read none ms=4952 arch=arm64
+49157102369 | test (macos-latest, node 24) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+49157102369 | test (macos-latest, node 24) | FT ok
+49157102369 | test (macos-latest, node 26) | FT oldText: reads=3587162 good=3442238 fresh=3329833 torn=1 first tear at good read 3442238 ms=590 arch=arm64
+49157102369 | test (macos-latest, node 26) | FT live: reads=18165901 good=10000000 fresh=8001958 torn=0 first tear at good read none ms=5401 arch=arm64
+49157102369 | test (macos-latest, node 26) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=arm64
+49157102369 | test (macos-latest, node 26) | FT ok
+49157102369 | test (ubuntu-latest, node 24) | FT oldText: reads=2611356 good=2000000 fresh=1363193 torn=0 first tear at good read none ms=677 arch=x64
+49157102369 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49157102369 | test (ubuntu-latest, node 24) | FT live: reads=16890360 good=10000000 fresh=7404896 torn=0 first tear at good read none ms=3827 arch=x64
+49157102369 | test (ubuntu-latest, node 24) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+49157102369 | test (ubuntu-latest, node 24) | FT ok
+49157102369 | test (ubuntu-latest, node 26) | FT oldText: reads=3262416 good=2000000 fresh=1783181 torn=0 first tear at good read none ms=419 arch=x64
+49157102369 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49157102369 | test (ubuntu-latest, node 26) | FT live: reads=17036961 good=10000000 fresh=9669679 torn=0 first tear at good read none ms=2568 arch=x64
+49157102369 | test (ubuntu-latest, node 26) | FT noCheck: reads=12217 good=12138 fresh=11322 torn=1 first tear at good read 12138 ms=4 arch=x64
+49157102369 | test (ubuntu-latest, node 26) | FT ok
+49157102369 | test (ubuntu-latest, node 22) | FT oldText: reads=5595688 good=2000000 fresh=1708661 torn=0 first tear at good read none ms=1430 arch=x64
+49157102369 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49157102369 | test (ubuntu-latest, node 22) | FT live: reads=51385918 good=10000000 fresh=8780118 torn=0 first tear at good read none ms=10118 arch=x64
+49157102369 | test (ubuntu-latest, node 22) | FT noCheck: reads=850 good=832 fresh=745 torn=1 first tear at good read 832 ms=1 arch=x64
+49157102369 | test (ubuntu-latest, node 22) | FT ok
+49157102369 | test (macos-latest, node 22) | FT oldText: reads=193556 good=160668 fresh=115232 torn=1 first tear at good read 160668 ms=31 arch=arm64
+49157102369 | test (macos-latest, node 22) | FT live: reads=16722822 good=10000000 fresh=8147845 torn=0 first tear at good read none ms=4111 arch=arm64
+49157102369 | test (macos-latest, node 22) | FT noCheck: reads=19057 good=18838 fresh=15144 torn=1 first tear at good read 18838 ms=5 arch=arm64
+49157102369 | test (macos-latest, node 22) | FT ok
+49230746533 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=4314395 good=2000000 fresh=1985500 torn=0 first tear at good read none ms=881 arch=x64
+49230746533 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49230746533 | test (ubuntu-latest, node 26.8.2) | FT live: reads=30351337 good=10000000 fresh=9767195 torn=0 first tear at good read none ms=8561 arch=x64
+49230746533 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=1749 good=1632 fresh=1268 torn=1 first tear at good read 1632 ms=4 arch=x64
+49230746533 | test (ubuntu-latest, node 26.8.2) | FT ok
+49230746533 | test (ubuntu-latest, node 22) | FT oldText: reads=3539431 good=2000000 fresh=1920972 torn=0 first tear at good read none ms=644 arch=x64
+49230746533 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49230746533 | test (ubuntu-latest, node 22) | FT live: reads=17520118 good=10000000 fresh=9897760 torn=0 first tear at good read none ms=4536 arch=x64
+49230746533 | test (ubuntu-latest, node 22) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=x64
+49230746533 | test (ubuntu-latest, node 22) | FT ok
+49230746533 | test (macos-latest, node 24) | FT oldText: reads=130289 good=103917 fresh=89764 torn=1 first tear at good read 103917 ms=29 arch=arm64
+49230746533 | test (macos-latest, node 24) | FT live: reads=15210872 good=10000000 fresh=7333314 torn=0 first tear at good read none ms=3940 arch=arm64
+49230746533 | test (macos-latest, node 24) | FT noCheck: reads=2048 good=2048 fresh=949 torn=1 first tear at good read 2048 ms=1 arch=arm64
+49230746533 | test (macos-latest, node 24) | FT ok
+49230746533 | test (ubuntu-latest, node 24) | FT oldText: reads=3932244 good=2000000 fresh=1876916 torn=0 first tear at good read none ms=559 arch=x64
+49230746533 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49230746533 | test (ubuntu-latest, node 24) | FT live: reads=18062005 good=10000000 fresh=9406124 torn=0 first tear at good read none ms=3137 arch=x64
+49230746533 | test (ubuntu-latest, node 24) | FT noCheck: reads=494 good=478 fresh=449 torn=1 first tear at good read 478 ms=1 arch=x64
+49230746533 | test (ubuntu-latest, node 24) | FT ok
+49230746533 | test (macos-latest, node 26) | FT oldText: reads=426280 good=326404 fresh=259358 torn=1 first tear at good read 326404 ms=92 arch=arm64
+49230746533 | test (macos-latest, node 26) | FT live: reads=17134265 good=10000000 fresh=8480718 torn=0 first tear at good read none ms=4298 arch=arm64
+49230746533 | test (macos-latest, node 26) | FT noCheck: reads=187605 good=181064 fresh=173381 torn=1 first tear at good read 181064 ms=21 arch=arm64
+49230746533 | test (macos-latest, node 26) | FT ok
+49230746533 | test (ubuntu-latest, node 26) | FT oldText: reads=5669819 good=2000000 fresh=1408061 torn=0 first tear at good read none ms=1669 arch=x64
+49230746533 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49230746533 | test (ubuntu-latest, node 26) | FT live: reads=28754909 good=10000000 fresh=7468566 torn=0 first tear at good read none ms=6559 arch=x64
+49230746533 | test (ubuntu-latest, node 26) | FT noCheck: reads=555 good=509 fresh=487 torn=1 first tear at good read 509 ms=1 arch=x64
+49230746533 | test (ubuntu-latest, node 26) | FT ok
+49230746533 | test (macos-latest, node 22) | FT oldText: reads=13601 good=11042 fresh=8898 torn=1 first tear at good read 11042 ms=10 arch=arm64
+49230746533 | test (macos-latest, node 22) | FT live: reads=17367761 good=10000000 fresh=8280866 torn=0 first tear at good read none ms=4807 arch=arm64
+49230746533 | test (macos-latest, node 22) | FT noCheck: reads=12720 good=7225 fresh=7036 torn=1 first tear at good read 7225 ms=6 arch=arm64
+49230746533 | test (macos-latest, node 22) | FT ok
+49230746533 | test (macos-latest, node 26.8.2) | FT oldText: reads=495048 good=372146 fresh=312199 torn=1 first tear at good read 372146 ms=140 arch=arm64
+49230746533 | test (macos-latest, node 26.8.2) | FT live: reads=14837275 good=10000000 fresh=7951786 torn=0 first tear at good read none ms=3812 arch=arm64
+49230746533 | test (macos-latest, node 26.8.2) | FT noCheck: reads=24 good=24 fresh=23 torn=1 first tear at good read 24 ms=0 arch=arm64
+49230746533 | test (macos-latest, node 26.8.2) | FT ok
+49436640039 | test (macos-latest, node 26) | FT oldText: reads=39589 good=24084 fresh=12817 torn=1 first tear at good read 24084 ms=25 arch=arm64
+49436640039 | test (macos-latest, node 26) | FT live: reads=16933602 good=10000000 fresh=6698425 torn=0 first tear at good read none ms=5048 arch=arm64
+49436640039 | test (macos-latest, node 26) | FT noCheck: reads=13959 good=13945 fresh=4340 torn=1 first tear at good read 13945 ms=25 arch=arm64
+49436640039 | test (macos-latest, node 26) | FT ok
+49436640039 | test (ubuntu-latest, node 22) | FT oldText: reads=3708242 good=2000000 fresh=1879448 torn=0 first tear at good read none ms=513 arch=x64
+49436640039 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49436640039 | test (ubuntu-latest, node 22) | FT live: reads=19327068 good=10000000 fresh=9650934 torn=0 first tear at good read none ms=3045 arch=x64
+49436640039 | test (ubuntu-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+49436640039 | test (ubuntu-latest, node 22) | FT ok
+49436640039 | test (ubuntu-latest, node 24) | FT oldText: reads=3650597 good=2000000 fresh=1875304 torn=0 first tear at good read none ms=521 arch=x64
+49436640039 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49436640039 | test (ubuntu-latest, node 24) | FT live: reads=14587234 good=10000000 fresh=9426823 torn=0 first tear at good read none ms=2517 arch=x64
+49436640039 | test (ubuntu-latest, node 24) | FT noCheck: reads=3404 good=3207 fresh=3023 torn=1 first tear at good read 3207 ms=2 arch=x64
+49436640039 | test (ubuntu-latest, node 24) | FT ok
+49436640039 | test (macos-latest, node 22) | FT oldText: reads=239693 good=205258 fresh=107891 torn=1 first tear at good read 205258 ms=49 arch=arm64
+49436640039 | test (macos-latest, node 22) | FT live: reads=18350927 good=10000000 fresh=7073176 torn=0 first tear at good read none ms=4872 arch=arm64
+49436640039 | test (macos-latest, node 22) | FT noCheck: reads=4 good=4 fresh=4 torn=1 first tear at good read 4 ms=1 arch=arm64
+49436640039 | test (macos-latest, node 22) | FT ok
+49436640039 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=4337319 good=2000000 fresh=1802162 torn=0 first tear at good read none ms=1091 arch=x64
+49436640039 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49436640039 | test (ubuntu-latest, node 26.8.2) | FT live: reads=25712065 good=10000000 fresh=9635892 torn=0 first tear at good read none ms=7870 arch=x64
+49436640039 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=10857 good=9648 fresh=7797 torn=1 first tear at good read 9648 ms=5 arch=x64
+49436640039 | test (ubuntu-latest, node 26.8.2) | FT ok
+49436640039 | test (macos-latest, node 26.8.2) | FT oldText: reads=86943 good=82482 fresh=77561 torn=1 first tear at good read 82482 ms=22 arch=arm64
+49436640039 | test (macos-latest, node 26.8.2) | FT live: reads=28825729 good=10000000 fresh=9353273 torn=0 first tear at good read none ms=9594 arch=arm64
+49436640039 | test (macos-latest, node 26.8.2) | FT noCheck: reads=41108 good=40722 fresh=39213 torn=1 first tear at good read 40722 ms=6 arch=arm64
+49436640039 | test (macos-latest, node 26.8.2) | FT ok
+49436640039 | test (macos-latest, node 24) | FT oldText: reads=10177 good=7850 fresh=5902 torn=1 first tear at good read 7850 ms=6 arch=arm64
+49436640039 | test (macos-latest, node 24) | FT live: reads=19072571 good=10000000 fresh=7193128 torn=0 first tear at good read none ms=5851 arch=arm64
+49436640039 | test (macos-latest, node 24) | FT noCheck: reads=204 good=201 fresh=109 torn=1 first tear at good read 201 ms=1 arch=arm64
+49436640039 | test (macos-latest, node 24) | FT ok
+49436640039 | test (ubuntu-latest, node 26) | FT oldText: reads=4454397 good=2000000 fresh=1986435 torn=0 first tear at good read none ms=848 arch=x64
+49436640039 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49436640039 | test (ubuntu-latest, node 26) | FT live: reads=45676733 good=10000000 fresh=9863454 torn=0 first tear at good read none ms=13733 arch=x64
+49436640039 | test (ubuntu-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+49436640039 | test (ubuntu-latest, node 26) | FT ok
+49448946576 | test (macos-latest, node 26.8.2) | FT oldText: reads=1438095 good=1414368 fresh=1394497 torn=1 first tear at good read 1414368 ms=218 arch=arm64
+49448946576 | test (macos-latest, node 26.8.2) | FT live: reads=16316309 good=10000000 fresh=9492529 torn=0 first tear at good read none ms=3821 arch=arm64
+49448946576 | test (macos-latest, node 26.8.2) | FT noCheck: reads=267 good=256 fresh=205 torn=1 first tear at good read 256 ms=2 arch=arm64
+49448946576 | test (macos-latest, node 26.8.2) | FT ok
+49448946576 | test (ubuntu-latest, node 22) | FT oldText: reads=8846578 good=2000000 fresh=1806517 torn=0 first tear at good read none ms=1718 arch=x64
+49448946576 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49448946576 | test (ubuntu-latest, node 22) | FT live: reads=45412770 good=10000000 fresh=8597751 torn=0 first tear at good read none ms=10759 arch=x64
+49448946576 | test (ubuntu-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+49448946576 | test (ubuntu-latest, node 22) | FT ok
+49448946576 | test (ubuntu-latest, node 26) | FT oldText: reads=3302098 good=2000000 fresh=1760002 torn=0 first tear at good read none ms=412 arch=x64
+49448946576 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49448946576 | test (ubuntu-latest, node 26) | FT live: reads=17294981 good=10000000 fresh=9805674 torn=0 first tear at good read none ms=2548 arch=x64
+49448946576 | test (ubuntu-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=1 arch=x64
+49448946576 | test (ubuntu-latest, node 26) | FT ok
+49448946576 | test (macos-latest, node 24) | FT oldText: reads=1896974 good=1564508 fresh=1256076 torn=1 first tear at good read 1564508 ms=363 arch=arm64
+49448946576 | test (macos-latest, node 24) | FT live: reads=12481854 good=10000000 fresh=8725979 torn=0 first tear at good read none ms=2631 arch=arm64
+49448946576 | test (macos-latest, node 24) | FT noCheck: reads=380 good=380 fresh=364 torn=1 first tear at good read 380 ms=1 arch=arm64
+49448946576 | test (macos-latest, node 24) | FT ok
+49448946576 | test (macos-latest, node 22) | FT oldText: reads=535069 good=490106 fresh=459413 torn=1 first tear at good read 490106 ms=80 arch=arm64
+49448946576 | test (macos-latest, node 22) | FT live: reads=12800351 good=10000000 fresh=8569386 torn=0 first tear at good read none ms=2757 arch=arm64
+49448946576 | test (macos-latest, node 22) | FT noCheck: reads=2388 good=2388 fresh=2190 torn=1 first tear at good read 2388 ms=1 arch=arm64
+49448946576 | test (macos-latest, node 22) | FT ok
+49448946576 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=2555341 good=2000000 fresh=1869701 torn=0 first tear at good read none ms=639 arch=x64
+49448946576 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49448946576 | test (ubuntu-latest, node 26.8.2) | FT live: reads=12980420 good=10000000 fresh=9455072 torn=0 first tear at good read none ms=2852 arch=x64
+49448946576 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=6674 good=6603 fresh=5115 torn=1 first tear at good read 6603 ms=3 arch=x64
+49448946576 | test (ubuntu-latest, node 26.8.2) | FT ok
+49448946576 | test (ubuntu-latest, node 24) | FT oldText: reads=3290453 good=2000000 fresh=1178635 torn=0 first tear at good read none ms=628 arch=x64
+49448946576 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49448946576 | test (ubuntu-latest, node 24) | FT live: reads=31775862 good=10000000 fresh=9523798 torn=0 first tear at good read none ms=9004 arch=x64
+49448946576 | test (ubuntu-latest, node 24) | FT noCheck: reads=25655 good=21152 fresh=19131 torn=1 first tear at good read 21152 ms=11 arch=x64
+49448946576 | test (ubuntu-latest, node 24) | FT ok
+49448946576 | test (macos-latest, node 26) | FT oldText: reads=397717 good=285288 fresh=226405 torn=1 first tear at good read 285288 ms=99 arch=arm64
+49448946576 | test (macos-latest, node 26) | FT live: reads=17425363 good=10000000 fresh=8519915 torn=0 first tear at good read none ms=5148 arch=arm64
+49448946576 | test (macos-latest, node 26) | FT noCheck: reads=305 good=305 fresh=289 torn=1 first tear at good read 305 ms=2 arch=arm64
+49448946576 | test (macos-latest, node 26) | FT ok
+49448990998 | test (macos-latest, node 22) | FT oldText: reads=74793 good=44636 fresh=42023 torn=1 first tear at good read 44636 ms=13 arch=arm64
+49448990998 | test (macos-latest, node 22) | FT live: reads=13437646 good=10000000 fresh=8449988 torn=0 first tear at good read none ms=2917 arch=arm64
+49448990998 | test (macos-latest, node 22) | FT noCheck: reads=568 good=568 fresh=564 torn=1 first tear at good read 568 ms=1 arch=arm64
+49448990998 | test (macos-latest, node 22) | FT ok
+49448990998 | test (ubuntu-latest, node 22) | FT oldText: reads=2522096 good=2000000 fresh=1965256 torn=0 first tear at good read none ms=503 arch=x64
+49448990998 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49448990998 | test (ubuntu-latest, node 22) | FT live: reads=12865094 good=10000000 fresh=9525512 torn=0 first tear at good read none ms=2200 arch=x64
+49448990998 | test (ubuntu-latest, node 22) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=x64
+49448990998 | test (ubuntu-latest, node 22) | FT ok
+49448990998 | test (macos-latest, node 24) | FT oldText: reads=3479539 good=3278760 fresh=3134451 torn=1 first tear at good read 3278760 ms=499 arch=arm64
+49448990998 | test (macos-latest, node 24) | FT live: reads=15000977 good=10000000 fresh=9326339 torn=0 first tear at good read none ms=3160 arch=arm64
+49448990998 | test (macos-latest, node 24) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49448990998 | test (macos-latest, node 24) | FT ok
+49448990998 | test (ubuntu-latest, node 24) | FT oldText: reads=3392356 good=2000000 fresh=1959242 torn=0 first tear at good read none ms=606 arch=x64
+49448990998 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49448990998 | test (ubuntu-latest, node 24) | FT live: reads=12193132 good=10000000 fresh=9212641 torn=0 first tear at good read none ms=1807 arch=x64
+49448990998 | test (ubuntu-latest, node 24) | FT noCheck: reads=4626 good=4297 fresh=3903 torn=1 first tear at good read 4297 ms=2 arch=x64
+49448990998 | test (ubuntu-latest, node 24) | FT ok
+49448990998 | test (macos-latest, node 26.8.2) | FT oldText: reads=1005801 good=876228 fresh=784456 torn=1 first tear at good read 876228 ms=210 arch=arm64
+49448990998 | test (macos-latest, node 26.8.2) | FT live: reads=15679369 good=10000000 fresh=7756099 torn=0 first tear at good read none ms=3994 arch=arm64
+49448990998 | test (macos-latest, node 26.8.2) | FT noCheck: reads=11267 good=9555 fresh=4692 torn=1 first tear at good read 9555 ms=4 arch=arm64
+49448990998 | test (macos-latest, node 26.8.2) | FT ok
+49448990998 | test (macos-latest, node 26) | FT oldText: reads=237839 good=224584 fresh=207761 torn=1 first tear at good read 224584 ms=41 arch=arm64
+49448990998 | test (macos-latest, node 26) | FT live: reads=16941776 good=10000000 fresh=9093646 torn=0 first tear at good read none ms=4018 arch=arm64
+49448990998 | test (macos-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49448990998 | test (macos-latest, node 26) | FT ok
+49448990998 | test (ubuntu-latest, node 26) | FT oldText: reads=2680630 good=2000000 fresh=1899256 torn=0 first tear at good read none ms=544 arch=x64
+49448990998 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49448990998 | test (ubuntu-latest, node 26) | FT live: reads=13239156 good=10000000 fresh=9515363 torn=0 first tear at good read none ms=2340 arch=x64
+49448990998 | test (ubuntu-latest, node 26) | FT noCheck: reads=16712 good=15773 fresh=14174 torn=1 first tear at good read 15773 ms=5 arch=x64
+49448990998 | test (ubuntu-latest, node 26) | FT ok
+49448990998 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=3990188 good=2000000 fresh=1983946 torn=0 first tear at good read none ms=883 arch=x64
+49448990998 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49448990998 | test (ubuntu-latest, node 26.8.2) | FT live: reads=34921666 good=10000000 fresh=9788407 torn=0 first tear at good read none ms=10890 arch=x64
+49448990998 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=6779 good=6527 fresh=5318 torn=1 first tear at good read 6527 ms=2 arch=x64
+49448990998 | test (ubuntu-latest, node 26.8.2) | FT ok
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=336650 good=268362 fresh=140399 torn=1 first tear at good read 268362 ms=101 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=13913839 good=10000000 fresh=6085499 torn=0 first tear at good read none ms=3501 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=134263 good=131164 fresh=6183 torn=1 first tear at good read 131164 ms=28 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (4208 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=439710 good=327655 fresh=243263 torn=1 first tear at good read 327655 ms=90 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=14600608 good=10000000 fresh=7491280 torn=0 first tear at good read none ms=4034 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=23283 good=22749 fresh=21932 torn=1 first tear at good read 22749 ms=8 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (4594 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=479749 good=396374 fresh=327704 torn=1 first tear at good read 396374 ms=119 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=15988887 good=10000000 fresh=7790883 torn=0 first tear at good read none ms=3965 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=464 good=464 fresh=438 torn=1 first tear at good read 464 ms=1 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (4547 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=510162 good=426113 fresh=376979 torn=1 first tear at good read 426113 ms=120 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=13205807 good=10000000 fresh=8245423 torn=0 first tear at good read none ms=2858 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=5151 good=5086 fresh=3857 torn=1 first tear at good read 5086 ms=1 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (3360 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=359502 good=330325 fresh=300681 torn=1 first tear at good read 330325 ms=59 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=11148742 good=10000000 fresh=9461648 torn=0 first tear at good read none ms=1949 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (2336 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=499513 good=460588 fresh=411383 torn=1 first tear at good read 460588 ms=81 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=12053081 good=10000000 fresh=8925002 torn=0 first tear at good read none ms=2439 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (2867 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=41092 good=39020 fresh=29605 torn=1 first tear at good read 39020 ms=10 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=16171140 good=10000000 fresh=7169582 torn=0 first tear at good read none ms=4360 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=70183 good=31975 fresh=4226 torn=1 first tear at good read 31975 ms=10 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (4760 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=113225 good=81315 fresh=62324 torn=1 first tear at good read 81315 ms=40 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=15607177 good=10000000 fresh=7052512 torn=0 first tear at good read none ms=4048 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (4521 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=63720 good=53558 fresh=42109 torn=1 first tear at good read 53558 ms=22 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=19347096 good=10000000 fresh=6808767 torn=0 first tear at good read none ms=5738 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=5280 good=4803 fresh=2309 torn=1 first tear at good read 4803 ms=3 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (6240 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=579019 good=414105 fresh=245827 torn=1 first tear at good read 414105 ms=146 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=18722502 good=10000000 fresh=6695007 torn=0 first tear at good read none ms=6213 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=2 good=2 fresh=2 torn=1 first tear at good read 2 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (6884 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=1510 good=1329 fresh=1232 torn=1 first tear at good read 1329 ms=1 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=18415694 good=10000000 fresh=6572102 torn=0 first tear at good read none ms=6079 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=11438 good=11267 fresh=2021 torn=1 first tear at good read 11267 ms=5 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (6636 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=254717 good=184452 fresh=133222 torn=1 first tear at good read 184452 ms=64 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=18268678 good=10000000 fresh=5693808 torn=0 first tear at good read none ms=5762 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=7 good=7 fresh=7 torn=1 first tear at good read 7 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (6355 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=284797 good=195867 fresh=145286 torn=1 first tear at good read 195867 ms=74 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=16365706 good=10000000 fresh=6234143 torn=0 first tear at good read none ms=4969 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=267 good=267 fresh=241 torn=1 first tear at good read 267 ms=1 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (5543 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=1323546 good=941276 fresh=492452 torn=1 first tear at good read 941276 ms=324 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=18904920 good=10000000 fresh=6610428 torn=0 first tear at good read none ms=5971 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=6 good=5 fresh=5 torn=1 first tear at good read 5 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (6769 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=463481 good=360219 fresh=249701 torn=1 first tear at good read 360219 ms=120 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=13889442 good=10000000 fresh=7609934 torn=0 first tear at good read none ms=3388 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=10302 good=10277 fresh=8262 torn=1 first tear at good read 10277 ms=2 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (3923 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=207666 good=172372 fresh=122481 torn=1 first tear at good read 172372 ms=47 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=16947423 good=10000000 fresh=7915732 torn=0 first tear at good read none ms=4259 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=30 good=30 fresh=30 torn=1 first tear at good read 30 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (4702 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=385035 good=305676 fresh=233834 torn=1 first tear at good read 305676 ms=95 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=13974423 good=10000000 fresh=8025359 torn=0 first tear at good read none ms=3340 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (3834 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=428874 good=273920 fresh=120218 torn=1 first tear at good read 273920 ms=121 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=12711712 good=10000000 fresh=8667050 torn=0 first tear at good read none ms=2700 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (3257 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=144371 good=128423 fresh=102121 torn=1 first tear at good read 128423 ms=33 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=17027293 good=10000000 fresh=7792556 torn=0 first tear at good read none ms=4487 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=39263 good=38217 fresh=13332 torn=1 first tear at good read 38217 ms=11 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (4935 ms)
+49449006844 | frame-tear (macos-latest) | FT oldText: reads=760169 good=599682 fresh=495852 torn=1 first tear at good read 599682 ms=143 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT live: reads=13451564 good=10000000 fresh=8552532 torn=0 first tear at good read none ms=3134 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT noCheck: reads=12 good=12 fresh=12 torn=1 first tear at good read 12 ms=1 arch=arm64
+49449006844 | frame-tear (macos-latest) | FT ok (3745 ms)
+49463539720 | test (macos-latest, node 22) | FT oldText: reads=40214 good=33313 fresh=27227 torn=1 first tear at good read 33313 ms=18 arch=arm64
+49463539720 | test (macos-latest, node 22) | FT live: reads=15190992 good=10000000 fresh=7915674 torn=0 first tear at good read none ms=3892 arch=arm64
+49463539720 | test (macos-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49463539720 | test (macos-latest, node 22) | FT ok
+49463539720 | test (ubuntu-latest, node 26) | FT oldText: reads=3947914 good=2000000 fresh=1974795 torn=0 first tear at good read none ms=768 arch=x64
+49463539720 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49463539720 | test (ubuntu-latest, node 26) | FT live: reads=40482253 good=10000000 fresh=9824758 torn=0 first tear at good read none ms=10519 arch=x64
+49463539720 | test (ubuntu-latest, node 26) | FT noCheck: reads=329 good=329 fresh=294 torn=1 first tear at good read 329 ms=0 arch=x64
+49463539720 | test (ubuntu-latest, node 26) | FT ok
+49463539720 | test (macos-latest, node 24) | FT oldText: reads=98556 good=69553 fresh=50465 torn=1 first tear at good read 69553 ms=31 arch=arm64
+49463539720 | test (macos-latest, node 24) | FT live: reads=17855265 good=10000000 fresh=7062655 torn=0 first tear at good read none ms=4888 arch=arm64
+49463539720 | test (macos-latest, node 24) | FT noCheck: reads=10 good=10 fresh=5 torn=1 first tear at good read 10 ms=0 arch=arm64
+49463539720 | test (macos-latest, node 24) | FT ok
+49463539720 | test (macos-latest, node 26) | FT oldText: reads=819587 good=636063 fresh=521677 torn=1 first tear at good read 636063 ms=180 arch=arm64
+49463539720 | test (macos-latest, node 26) | FT live: reads=18810967 good=10000000 fresh=7554751 torn=0 first tear at good read none ms=5621 arch=arm64
+49463539720 | test (macos-latest, node 26) | FT noCheck: reads=17020 good=16950 fresh=8807 torn=1 first tear at good read 16950 ms=5 arch=arm64
+49463539720 | test (macos-latest, node 26) | FT ok
+49463539720 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=2469074 good=2000000 fresh=1843762 torn=0 first tear at good read none ms=460 arch=x64
+49463539720 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49463539720 | test (ubuntu-latest, node 26.8.2) | FT live: reads=12873150 good=10000000 fresh=9492836 torn=0 first tear at good read none ms=2336 arch=x64
+49463539720 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=155 good=155 fresh=139 torn=1 first tear at good read 155 ms=0 arch=x64
+49463539720 | test (ubuntu-latest, node 26.8.2) | FT ok
+49463539720 | test (ubuntu-latest, node 22) | FT oldText: reads=2686809 good=2000000 fresh=1847587 torn=0 first tear at good read none ms=660 arch=x64
+49463539720 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49463539720 | test (ubuntu-latest, node 22) | FT live: reads=11651232 good=10000000 fresh=9525390 torn=0 first tear at good read none ms=2738 arch=x64
+49463539720 | test (ubuntu-latest, node 22) | FT noCheck: reads=11776 good=11414 fresh=9945 torn=1 first tear at good read 11414 ms=7 arch=x64
+49463539720 | test (ubuntu-latest, node 22) | FT ok
+49463539720 | test (macos-latest, node 26.8.2) | FT oldText: reads=1371984 good=1163417 fresh=1124452 torn=1 first tear at good read 1163417 ms=184 arch=arm64
+49463539720 | test (macos-latest, node 26.8.2) | FT live: reads=15610718 good=10000000 fresh=9477564 torn=0 first tear at good read none ms=3323 arch=arm64
+49463539720 | test (macos-latest, node 26.8.2) | FT noCheck: reads=80225 good=41967 fresh=38433 torn=1 first tear at good read 41967 ms=8 arch=arm64
+49463539720 | test (macos-latest, node 26.8.2) | FT ok
+49463539720 | test (ubuntu-latest, node 24) | FT oldText: reads=4161683 good=2000000 fresh=1894465 torn=0 first tear at good read none ms=674 arch=x64
+49463539720 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49463539720 | test (ubuntu-latest, node 24) | FT live: reads=18809121 good=10000000 fresh=9883931 torn=0 first tear at good read none ms=4255 arch=x64
+49463539720 | test (ubuntu-latest, node 24) | FT noCheck: reads=11 good=11 fresh=6 torn=1 first tear at good read 11 ms=0 arch=x64
+49463539720 | test (ubuntu-latest, node 24) | FT ok
+49467839479 | test (macos-latest, node 24) | FT oldText: reads=1053473 good=648128 fresh=643681 torn=1 first tear at good read 648128 ms=137 arch=arm64
+49467839479 | test (macos-latest, node 24) | FT live: reads=14000293 good=10000000 fresh=9762753 torn=0 first tear at good read none ms=3610 arch=arm64
+49467839479 | test (macos-latest, node 24) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49467839479 | test (macos-latest, node 24) | FT ok
+49467839479 | test (ubuntu-latest, node 22) | FT oldText: reads=3933245 good=2000000 fresh=1967430 torn=0 first tear at good read none ms=788 arch=x64
+49467839479 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49467839479 | test (ubuntu-latest, node 22) | FT live: reads=16058953 good=10000000 fresh=9918270 torn=0 first tear at good read none ms=4304 arch=x64
+49467839479 | test (ubuntu-latest, node 22) | FT noCheck: reads=9754 good=9389 fresh=8054 torn=1 first tear at good read 9389 ms=6 arch=x64
+49467839479 | test (ubuntu-latest, node 22) | FT ok
+49467839479 | test (ubuntu-latest, node 24) | FT oldText: reads=4354813 good=2000000 fresh=1920719 torn=0 first tear at good read none ms=741 arch=x64
+49467839479 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49467839479 | test (ubuntu-latest, node 24) | FT live: reads=26834328 good=10000000 fresh=9953223 torn=0 first tear at good read none ms=5945 arch=x64
+49467839479 | test (ubuntu-latest, node 24) | FT noCheck: reads=347 good=347 fresh=330 torn=1 first tear at good read 347 ms=1 arch=x64
+49467839479 | test (ubuntu-latest, node 24) | FT ok
+49467839479 | test (macos-latest, node 26) | FT oldText: reads=156569 good=102814 fresh=51895 torn=1 first tear at good read 102814 ms=50 arch=arm64
+49467839479 | test (macos-latest, node 26) | FT live: reads=18105350 good=10000000 fresh=7324800 torn=0 first tear at good read none ms=5383 arch=arm64
+49467839479 | test (macos-latest, node 26) | FT noCheck: reads=2396 good=2391 fresh=1993 torn=1 first tear at good read 2391 ms=2 arch=arm64
+49467839479 | test (macos-latest, node 26) | FT ok
+49467839479 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=2767280 good=2000000 fresh=1992681 torn=0 first tear at good read none ms=1061 arch=x64
+49467839479 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49467839479 | test (ubuntu-latest, node 26.8.2) | FT live: reads=20247963 good=10000000 fresh=8537940 torn=0 first tear at good read none ms=5557 arch=x64
+49467839479 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=11854 good=10392 fresh=8401 torn=1 first tear at good read 10392 ms=5 arch=x64
+49467839479 | test (ubuntu-latest, node 26.8.2) | FT ok
+49467839479 | test (ubuntu-latest, node 26) | FT oldText: reads=3780857 good=2000000 fresh=1216672 torn=0 first tear at good read none ms=865 arch=x64
+49467839479 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49467839479 | test (ubuntu-latest, node 26) | FT live: reads=31245732 good=10000000 fresh=8180124 torn=0 first tear at good read none ms=9850 arch=x64
+49467839479 | test (ubuntu-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+49467839479 | test (ubuntu-latest, node 26) | FT ok
+49467839479 | test (macos-latest, node 26.8.2) | FT oldText: reads=647148 good=459647 fresh=316692 torn=1 first tear at good read 459647 ms=167 arch=arm64
+49467839479 | test (macos-latest, node 26.8.2) | FT live: reads=14564189 good=10000000 fresh=6990883 torn=0 first tear at good read none ms=3648 arch=arm64
+49467839479 | test (macos-latest, node 26.8.2) | FT noCheck: reads=10049 good=10020 fresh=1461 torn=1 first tear at good read 10020 ms=4 arch=arm64
+49467839479 | test (macos-latest, node 26.8.2) | FT ok
+49467839479 | test (macos-latest, node 22) | FT oldText: reads=9961 good=7365 fresh=6837 torn=1 first tear at good read 7365 ms=5 arch=arm64
+49467839479 | test (macos-latest, node 22) | FT live: reads=40698774 good=10000000 fresh=9294634 torn=0 first tear at good read none ms=12000 arch=arm64
+49467839479 | test (macos-latest, node 22) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=arm64
+49467839479 | test (macos-latest, node 22) | FT ok
+49467888107 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=2875731 good=2000000 fresh=1747060 torn=0 first tear at good read none ms=475 arch=x64
+49467888107 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49467888107 | test (ubuntu-latest, node 26.8.2) | FT live: reads=13203858 good=10000000 fresh=9703048 torn=0 first tear at good read none ms=2293 arch=x64
+49467888107 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=5 good=5 fresh=5 torn=1 first tear at good read 5 ms=0 arch=x64
+49467888107 | test (ubuntu-latest, node 26.8.2) | FT ok
+49467888107 | test (ubuntu-latest, node 22) | FT oldText: reads=5342984 good=2000000 fresh=1982145 torn=0 first tear at good read none ms=1044 arch=x64
+49467888107 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49467888107 | test (ubuntu-latest, node 22) | FT live: reads=19620504 good=10000000 fresh=9949802 torn=0 first tear at good read none ms=5601 arch=x64
+49467888107 | test (ubuntu-latest, node 22) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=x64
+49467888107 | test (ubuntu-latest, node 22) | FT ok
+49467888107 | test (macos-latest, node 26.8.2) | FT oldText: reads=98809 good=68226 fresh=64449 torn=1 first tear at good read 68226 ms=16 arch=arm64
+49467888107 | test (macos-latest, node 26.8.2) | FT live: reads=23675863 good=10000000 fresh=9034696 torn=0 first tear at good read none ms=4410 arch=arm64
+49467888107 | test (macos-latest, node 26.8.2) | FT noCheck: reads=7268 good=7216 fresh=5989 torn=1 first tear at good read 7216 ms=1 arch=arm64
+49467888107 | test (macos-latest, node 26.8.2) | FT ok
+49467888107 | test (macos-latest, node 26) | FT oldText: reads=992227 good=870382 fresh=835838 torn=1 first tear at good read 870382 ms=134 arch=arm64
+49467888107 | test (macos-latest, node 26) | FT live: reads=11279472 good=10000000 fresh=9656996 torn=0 first tear at good read none ms=1953 arch=arm64
+49467888107 | test (macos-latest, node 26) | FT noCheck: reads=616 good=616 fresh=588 torn=1 first tear at good read 616 ms=0 arch=arm64
+49467888107 | test (macos-latest, node 26) | FT ok
+49467888107 | test (ubuntu-latest, node 24) | FT oldText: reads=3483117 good=2000000 fresh=1865557 torn=0 first tear at good read none ms=749 arch=x64
+49467888107 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49467888107 | test (ubuntu-latest, node 24) | FT live: reads=11439197 good=10000000 fresh=9519955 torn=0 first tear at good read none ms=2281 arch=x64
+49467888107 | test (ubuntu-latest, node 24) | FT noCheck: reads=1608 good=1555 fresh=1497 torn=1 first tear at good read 1555 ms=1 arch=x64
+49467888107 | test (ubuntu-latest, node 24) | FT ok
+49467888107 | test (macos-latest, node 22) | FT oldText: reads=219957 good=157079 fresh=106716 torn=1 first tear at good read 157079 ms=79 arch=arm64
+49467888107 | test (macos-latest, node 22) | FT live: reads=18169776 good=10000000 fresh=6166037 torn=0 first tear at good read none ms=5445 arch=arm64
+49467888107 | test (macos-latest, node 22) | FT noCheck: reads=932 good=932 fresh=873 torn=1 first tear at good read 932 ms=1 arch=arm64
+49467888107 | test (macos-latest, node 22) | FT ok
+49467888107 | test (ubuntu-latest, node 26) | FT oldText: reads=3194410 good=2000000 fresh=1753567 torn=0 first tear at good read none ms=419 arch=x64
+49467888107 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49467888107 | test (ubuntu-latest, node 26) | FT live: reads=21344057 good=10000000 fresh=9757386 torn=0 first tear at good read none ms=2329 arch=x64
+49467888107 | test (ubuntu-latest, node 26) | FT noCheck: reads=3175 good=3135 fresh=2337 torn=1 first tear at good read 3135 ms=1 arch=x64
+49467888107 | test (ubuntu-latest, node 26) | FT ok
+49467888107 | test (macos-latest, node 24) | FT oldText: reads=593843 good=515144 fresh=494932 torn=1 first tear at good read 515144 ms=100 arch=arm64
+49467888107 | test (macos-latest, node 24) | FT live: reads=12171054 good=10000000 fresh=9140470 torn=0 first tear at good read none ms=2517 arch=arm64
+49467888107 | test (macos-latest, node 24) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49467888107 | test (macos-latest, node 24) | FT ok
+49468540965 | test (macos-latest, node 24) | FT oldText: reads=622381 good=572636 fresh=539180 torn=1 first tear at good read 572636 ms=97 arch=arm64
+49468540965 | test (macos-latest, node 24) | FT live: reads=11888551 good=10000000 fresh=9278419 torn=0 first tear at good read none ms=2259 arch=arm64
+49468540965 | test (macos-latest, node 24) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+49468540965 | test (macos-latest, node 24) | FT ok
+49468540965 | test (ubuntu-latest, node 24) | FT oldText: reads=3187372 good=2000000 fresh=1845679 torn=0 first tear at good read none ms=511 arch=x64
+49468540965 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49468540965 | test (ubuntu-latest, node 24) | FT live: reads=15060595 good=10000000 fresh=9017421 torn=0 first tear at good read none ms=2553 arch=x64
+49468540965 | test (ubuntu-latest, node 24) | FT noCheck: reads=9186 good=8955 fresh=8530 torn=1 first tear at good read 8955 ms=3 arch=x64
+49468540965 | test (ubuntu-latest, node 24) | FT ok
+49468540965 | test (macos-latest, node 26) | FT oldText: reads=972466 good=798949 fresh=654069 torn=1 first tear at good read 798949 ms=222 arch=arm64
+49468540965 | test (macos-latest, node 26) | FT live: reads=13299788 good=10000000 fresh=8255374 torn=0 first tear at good read none ms=2998 arch=arm64
+49468540965 | test (macos-latest, node 26) | FT noCheck: reads=117 good=117 fresh=117 torn=1 first tear at good read 117 ms=0 arch=arm64
+49468540965 | test (macos-latest, node 26) | FT ok
+49468540965 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=4038799 good=2000000 fresh=1441998 torn=0 first tear at good read none ms=1230 arch=x64
+49468540965 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49468540965 | test (ubuntu-latest, node 26.8.2) | FT live: reads=28301488 good=10000000 fresh=7931821 torn=0 first tear at good read none ms=8157 arch=x64
+49468540965 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=416 good=366 fresh=366 torn=1 first tear at good read 366 ms=1 arch=x64
+49468540965 | test (ubuntu-latest, node 26.8.2) | FT ok
+49468540965 | test (ubuntu-latest, node 26) | FT oldText: reads=4722036 good=2000000 fresh=1229445 torn=0 first tear at good read none ms=1133 arch=x64
+49468540965 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49468540965 | test (ubuntu-latest, node 26) | FT live: reads=23855844 good=10000000 fresh=7893169 torn=0 first tear at good read none ms=7750 arch=x64
+49468540965 | test (ubuntu-latest, node 26) | FT noCheck: reads=10896 good=9097 fresh=6548 torn=1 first tear at good read 9097 ms=3 arch=x64
+49468540965 | test (ubuntu-latest, node 26) | FT ok
+49468540965 | test (ubuntu-latest, node 22) | FT oldText: reads=2979270 good=2000000 fresh=1920026 torn=0 first tear at good read none ms=488 arch=x64
+49468540965 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49468540965 | test (ubuntu-latest, node 22) | FT live: reads=12797501 good=10000000 fresh=9417003 torn=0 first tear at good read none ms=2439 arch=x64
+49468540965 | test (ubuntu-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+49468540965 | test (ubuntu-latest, node 22) | FT ok
+49468540965 | test (macos-latest, node 22) | FT oldText: reads=53074 good=26040 fresh=22602 torn=1 first tear at good read 26040 ms=14 arch=arm64
+49468540965 | test (macos-latest, node 22) | FT live: reads=14414327 good=10000000 fresh=8488675 torn=0 first tear at good read none ms=3643 arch=arm64
+49468540965 | test (macos-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49468540965 | test (macos-latest, node 22) | FT ok
+49468540965 | test (macos-latest, node 26.8.2) | FT oldText: reads=23041 good=18307 fresh=12482 torn=1 first tear at good read 18307 ms=8 arch=arm64
+49468540965 | test (macos-latest, node 26.8.2) | FT live: reads=30203426 good=10000000 fresh=8513365 torn=0 first tear at good read none ms=9053 arch=arm64
+49468540965 | test (macos-latest, node 26.8.2) | FT noCheck: reads=48435 good=46777 fresh=43751 torn=1 first tear at good read 46777 ms=7 arch=arm64
+49468540965 | test (macos-latest, node 26.8.2) | FT ok
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=794411 good=674649 fresh=576822 torn=1 first tear at good read 674649 ms=180 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=16471192 good=10000000 fresh=8063088 torn=0 first tear at good read none ms=4448 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=7464 good=1 fresh=1 torn=1 first tear at good read 1 ms=2 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5062 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=1990768 good=1574160 fresh=1165805 torn=1 first tear at good read 1574160 ms=460 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=16998046 good=10000000 fresh=7185367 torn=0 first tear at good read none ms=4285 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=11167 good=11165 fresh=9495 torn=1 first tear at good read 11165 ms=3 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5169 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=591307 good=490593 fresh=392121 torn=1 first tear at good read 490593 ms=126 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=14212150 good=10000000 fresh=8269924 torn=0 first tear at good read none ms=3528 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=85 good=85 fresh=85 torn=1 first tear at good read 85 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (4053 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=341284 good=271310 fresh=254070 torn=1 first tear at good read 271310 ms=50 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=13962199 good=10000000 fresh=8521042 torn=0 first tear at good read none ms=3306 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=722 good=722 fresh=667 torn=1 first tear at good read 722 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (3705 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=1191909 good=1004222 fresh=899084 torn=1 first tear at good read 1004222 ms=240 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17750465 good=10000000 fresh=8031870 torn=0 first tear at good read none ms=4922 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=10115 good=10115 fresh=2112 torn=1 first tear at good read 10115 ms=5 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5612 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=129583 good=107593 fresh=71972 torn=1 first tear at good read 107593 ms=36 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17753225 good=10000000 fresh=9014218 torn=0 first tear at good read none ms=4540 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=2631 good=2631 fresh=2556 torn=1 first tear at good read 2631 ms=1 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (4940 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=4553723 good=4039301 fresh=3600714 torn=1 first tear at good read 4039301 ms=850 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=13795417 good=10000000 fresh=8291526 torn=0 first tear at good read none ms=3207 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=197 good=134 fresh=101 torn=1 first tear at good read 134 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (4433 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=2701231 good=2159153 fresh=1648084 torn=1 first tear at good read 2159153 ms=608 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17626309 good=10000000 fresh=8352527 torn=0 first tear at good read none ms=4868 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5858 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=904074 good=715864 fresh=587584 torn=1 first tear at good read 715864 ms=203 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=16885309 good=10000000 fresh=8657564 torn=0 first tear at good read none ms=4218 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=146045 good=107598 fresh=103888 torn=1 first tear at good read 107598 ms=15 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (4785 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=20264 good=16938 fresh=9786 torn=1 first tear at good read 16938 ms=7 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17710872 good=10000000 fresh=8753193 torn=0 first tear at good read none ms=4596 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=8193 good=8155 fresh=4578 torn=1 first tear at good read 8155 ms=2 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (4984 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=299165 good=249300 fresh=217745 torn=1 first tear at good read 249300 ms=53 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17345450 good=10000000 fresh=8608566 torn=0 first tear at good read none ms=4427 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=11707 good=11705 fresh=1850 torn=1 first tear at good read 11705 ms=4 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (4870 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=1910100 good=1564476 fresh=1316759 torn=1 first tear at good read 1564476 ms=442 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=18148433 good=10000000 fresh=8701126 torn=0 first tear at good read none ms=4889 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=22104 good=20742 fresh=12164 torn=1 first tear at good read 20742 ms=8 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5759 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=702829 good=597192 fresh=569843 torn=1 first tear at good read 597192 ms=122 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=12191441 good=10000000 fresh=9067322 torn=0 first tear at good read none ms=2507 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=47 good=47 fresh=47 torn=1 first tear at good read 47 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (3004 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=39251 good=29974 fresh=27025 torn=1 first tear at good read 29974 ms=12 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=12745305 good=10000000 fresh=9010993 torn=0 first tear at good read none ms=2794 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=4 good=4 fresh=4 torn=1 first tear at good read 4 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (3172 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=1389400 good=1216051 fresh=1147035 torn=1 first tear at good read 1216051 ms=277 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17393638 good=10000000 fresh=8419650 torn=0 first tear at good read none ms=4774 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5412 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=1013270 good=913916 fresh=845380 torn=1 first tear at good read 913916 ms=192 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=12886869 good=10000000 fresh=9150172 torn=0 first tear at good read none ms=2861 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=10188 good=10188 fresh=1629 torn=1 first tear at good read 10188 ms=5 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (3449 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=6497400 good=5598507 fresh=5048157 torn=1 first tear at good read 5598507 ms=1239 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=18066236 good=10000000 fresh=8968243 torn=0 first tear at good read none ms=4960 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=36 good=36 fresh=32 torn=1 first tear at good read 36 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (6542 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=106908 good=92163 fresh=66197 torn=1 first tear at good read 92163 ms=30 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17947305 good=10000000 fresh=8515960 torn=0 first tear at good read none ms=5171 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5633 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=141352 good=113952 fresh=105225 torn=1 first tear at good read 113952 ms=36 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=17852875 good=10000000 fresh=7907295 torn=0 first tear at good read none ms=4988 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=8 good=8 fresh=6 torn=1 first tear at good read 8 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5422 ms)
+49468553498 | frame-tear (macos-latest) | FT oldText: reads=87654 good=63529 fresh=38781 torn=1 first tear at good read 63529 ms=29 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT live: reads=18050682 good=10000000 fresh=8481979 torn=0 first tear at good read none ms=5008 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49468553498 | frame-tear (macos-latest) | FT ok (5426 ms)
+49481881214 | test (macos-latest, node 24) | FT oldText: reads=196428 good=174540 fresh=120840 torn=1 first tear at good read 174540 ms=47 arch=arm64
+49481881214 | test (macos-latest, node 24) | FT live: reads=18088043 good=10000000 fresh=7556763 torn=0 first tear at good read none ms=5272 arch=arm64
+49481881214 | test (macos-latest, node 24) | FT noCheck: reads=8770 good=8068 fresh=2082 torn=1 first tear at good read 8068 ms=3 arch=arm64
+49481881214 | test (macos-latest, node 24) | FT ok
+49481881214 | test (ubuntu-latest, node 26) | FT oldText: reads=3278887 good=2000000 fresh=1782650 torn=0 first tear at good read none ms=443 arch=x64
+49481881214 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49481881214 | test (ubuntu-latest, node 26) | FT live: reads=18195692 good=10000000 fresh=9684811 torn=0 first tear at good read none ms=2533 arch=x64
+49481881214 | test (ubuntu-latest, node 26) | FT noCheck: reads=408 good=407 fresh=373 torn=1 first tear at good read 407 ms=1 arch=x64
+49481881214 | test (ubuntu-latest, node 26) | FT ok
+49481881214 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=3124094 good=2000000 fresh=1919078 torn=0 first tear at good read none ms=621 arch=x64
+49481881214 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49481881214 | test (ubuntu-latest, node 26.8.2) | FT live: reads=13599813 good=10000000 fresh=9341023 torn=0 first tear at good read none ms=2342 arch=x64
+49481881214 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=11667 good=10226 fresh=7660 torn=1 first tear at good read 10226 ms=3 arch=x64
+49481881214 | test (ubuntu-latest, node 26.8.2) | FT ok
+49481881214 | test (ubuntu-latest, node 24) | FT oldText: reads=3994561 good=2000000 fresh=1859651 torn=0 first tear at good read none ms=655 arch=x64
+49481881214 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49481881214 | test (ubuntu-latest, node 24) | FT live: reads=31449525 good=10000000 fresh=9961172 torn=0 first tear at good read none ms=6723 arch=x64
+49481881214 | test (ubuntu-latest, node 24) | FT noCheck: reads=602 good=557 fresh=547 torn=1 first tear at good read 557 ms=1 arch=x64
+49481881214 | test (ubuntu-latest, node 24) | FT ok
+49481881214 | test (macos-latest, node 26.8.2) | FT oldText: reads=137069 good=120885 fresh=93471 torn=1 first tear at good read 120885 ms=32 arch=arm64
+49481881214 | test (macos-latest, node 26.8.2) | FT live: reads=12965057 good=10000000 fresh=8643097 torn=0 first tear at good read none ms=2997 arch=arm64
+49481881214 | test (macos-latest, node 26.8.2) | FT noCheck: reads=481 good=434 fresh=410 torn=1 first tear at good read 434 ms=1 arch=arm64
+49481881214 | test (macos-latest, node 26.8.2) | FT ok
+49481881214 | test (ubuntu-latest, node 22) | FT oldText: reads=2653791 good=2000000 fresh=1356475 torn=0 first tear at good read none ms=650 arch=x64
+49481881214 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49481881214 | test (ubuntu-latest, node 22) | FT live: reads=24109900 good=10000000 fresh=8565990 torn=0 first tear at good read none ms=6421 arch=x64
+49481881214 | test (ubuntu-latest, node 22) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=x64
+49481881214 | test (ubuntu-latest, node 22) | FT ok
+49481881214 | test (macos-latest, node 26) | FT oldText: reads=629458 good=521500 fresh=439538 torn=1 first tear at good read 521500 ms=125 arch=arm64
+49481881214 | test (macos-latest, node 26) | FT live: reads=14186582 good=10000000 fresh=8235804 torn=0 first tear at good read none ms=3414 arch=arm64
+49481881214 | test (macos-latest, node 26) | FT noCheck: reads=714 good=714 fresh=667 torn=1 first tear at good read 714 ms=1 arch=arm64
+49481881214 | test (macos-latest, node 26) | FT ok
+49481881214 | test (macos-latest, node 22) | FT oldText: reads=33710 good=24741 fresh=16364 torn=1 first tear at good read 24741 ms=19 arch=arm64
+49481881214 | test (macos-latest, node 22) | FT live: reads=18066433 good=10000000 fresh=7887886 torn=0 first tear at good read none ms=4669 arch=arm64
+49481881214 | test (macos-latest, node 22) | FT noCheck: reads=6009 good=5367 fresh=2850 torn=1 first tear at good read 5367 ms=6 arch=arm64
+49481881214 | test (macos-latest, node 22) | FT ok
+49578474970 | test (ubuntu-latest, node 24) | FT oldText: reads=4917013 good=2000000 fresh=1859116 torn=0 first tear at good read none ms=1694 arch=x64
+49578474970 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49578474970 | test (ubuntu-latest, node 24) | FT live: reads=58351048 good=10000000 fresh=9064603 torn=0 first tear at good read none ms=15452 arch=x64
+49578474970 | test (ubuntu-latest, node 24) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=x64
+49578474970 | test (ubuntu-latest, node 24) | FT ok
+49578474970 | test (macos-latest, node 26.8.2) | FT oldText: reads=1146204 good=1058991 fresh=973726 torn=1 first tear at good read 1058991 ms=192 arch=arm64
+49578474970 | test (macos-latest, node 26.8.2) | FT live: reads=16458143 good=10000000 fresh=8698930 torn=0 first tear at good read none ms=3623 arch=arm64
+49578474970 | test (macos-latest, node 26.8.2) | FT noCheck: reads=2 good=2 fresh=2 torn=1 first tear at good read 2 ms=0 arch=arm64
+49578474970 | test (macos-latest, node 26.8.2) | FT ok
+49578474970 | test (macos-latest, node 22) | FT oldText: reads=216821 good=159185 fresh=125913 torn=1 first tear at good read 159185 ms=52 arch=arm64
+49578474970 | test (macos-latest, node 22) | FT live: reads=20040256 good=10000000 fresh=7941272 torn=0 first tear at good read none ms=5986 arch=arm64
+49578474970 | test (macos-latest, node 22) | FT noCheck: reads=847 good=803 fresh=791 torn=1 first tear at good read 803 ms=1 arch=arm64
+49578474970 | test (macos-latest, node 22) | FT ok
+49580946300 | test (ubuntu-latest, node 26) | FT oldText: reads=3593340 good=2000000 fresh=1740335 torn=0 first tear at good read none ms=1428 arch=x64
+49580946300 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49580946300 | test (ubuntu-latest, node 26) | FT live: reads=11925191 good=10000000 fresh=6290259 torn=0 first tear at good read none ms=3186 arch=x64
+49580946300 | test (ubuntu-latest, node 26) | FT noCheck: reads=21652 good=19825 fresh=16667 torn=1 first tear at good read 19825 ms=9 arch=x64
+49580946300 | test (ubuntu-latest, node 26) | FT ok
+49580946300 | test (macos-latest, node 26) | FT oldText: reads=377686 good=341213 fresh=294225 torn=1 first tear at good read 341213 ms=78 arch=arm64
+49580946300 | test (macos-latest, node 26) | FT live: reads=13018045 good=10000000 fresh=8866633 torn=0 first tear at good read none ms=2830 arch=arm64
+49580946300 | test (macos-latest, node 26) | FT noCheck: reads=9574 good=6517 fresh=1099 torn=1 first tear at good read 6517 ms=2 arch=arm64
+49580946300 | test (macos-latest, node 26) | FT ok
+49580946300 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=4312746 good=2000000 fresh=1964414 torn=0 first tear at good read none ms=847 arch=x64
+49580946300 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49580946300 | test (ubuntu-latest, node 26.8.2) | FT live: reads=31172947 good=10000000 fresh=9838887 torn=0 first tear at good read none ms=7696 arch=x64
+49580946300 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=7940 good=7895 fresh=6764 torn=1 first tear at good read 7895 ms=3 arch=x64
+49580946300 | test (ubuntu-latest, node 26.8.2) | FT ok
+49664293255 | test (ubuntu-latest, node 24) | FT oldText: reads=3142183 good=2000000 fresh=1816810 torn=0 first tear at good read none ms=576 arch=x64
+49664293255 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49664293255 | test (ubuntu-latest, node 24) | FT live: reads=23810642 good=10000000 fresh=9958667 torn=0 first tear at good read none ms=5620 arch=x64
+49664293255 | test (ubuntu-latest, node 24) | FT noCheck: reads=11089 good=11032 fresh=10711 torn=1 first tear at good read 11032 ms=6 arch=x64
+49664293255 | test (ubuntu-latest, node 24) | FT ok
+49664293255 | test (macos-latest, node 22) | FT oldText: reads=4963 good=3730 fresh=3519 torn=1 first tear at good read 3730 ms=3 arch=arm64
+49664293255 | test (macos-latest, node 22) | FT live: reads=15921542 good=10000000 fresh=9576736 torn=0 first tear at good read none ms=4060 arch=arm64
+49664293255 | test (macos-latest, node 22) | FT noCheck: reads=3182 good=3096 fresh=3025 torn=1 first tear at good read 3096 ms=2 arch=arm64
+49664293255 | test (macos-latest, node 22) | FT ok
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=46763 good=28006 fresh=19528 torn=1 first tear at good read 28006 ms=13 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=18622881 good=10000000 fresh=6020810 torn=0 first tear at good read none ms=5400 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=5631 good=4678 fresh=2624 torn=1 first tear at good read 4678 ms=15 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5946 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=4083540 good=3002413 fresh=2027198 torn=1 first tear at good read 3002413 ms=1117 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=16857344 good=10000000 fresh=5079328 torn=0 first tear at good read none ms=5165 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (6874 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=1568243 good=1224757 fresh=734476 torn=1 first tear at good read 1224757 ms=396 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=19122947 good=10000000 fresh=6058316 torn=0 first tear at good read none ms=6460 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (7463 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=1164957 good=844681 fresh=525532 torn=1 first tear at good read 844681 ms=292 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=17966772 good=10000000 fresh=6106328 torn=0 first tear at good read none ms=5159 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5958 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=67071 good=37326 fresh=13853 torn=1 first tear at good read 37326 ms=19 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=19047821 good=10000000 fresh=6372988 torn=0 first tear at good read none ms=5032 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=280 good=274 fresh=149 torn=1 first tear at good read 274 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5580 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=192457 good=140430 fresh=99952 torn=1 first tear at good read 140430 ms=60 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=17249811 good=10000000 fresh=6620822 torn=0 first tear at good read none ms=5284 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=17434 good=10187 fresh=7078 torn=1 first tear at good read 10187 ms=5 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5875 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=306838 good=214951 fresh=132595 torn=1 first tear at good read 214951 ms=75 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=17866427 good=10000000 fresh=6251681 torn=0 first tear at good read none ms=4926 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=57 good=57 fresh=49 torn=1 first tear at good read 57 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5494 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=724470 good=552221 fresh=364401 torn=1 first tear at good read 552221 ms=204 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=15667757 good=10000000 fresh=7558529 torn=0 first tear at good read none ms=4334 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=66285 good=30562 fresh=22756 torn=1 first tear at good read 30562 ms=8 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5003 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=2966244 good=2785427 fresh=2622433 torn=1 first tear at good read 2785427 ms=499 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=17936519 good=10000000 fresh=7298222 torn=0 first tear at good read none ms=5013 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5920 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=2234499 good=1839407 fresh=1425604 torn=1 first tear at good read 1839407 ms=374 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=17668863 good=10000000 fresh=7918122 torn=0 first tear at good read none ms=4627 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=10439 good=10178 fresh=4348 torn=1 first tear at good read 10178 ms=3 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5416 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=280378 good=221710 fresh=191309 torn=1 first tear at good read 221710 ms=47 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=18225051 good=10000000 fresh=8258799 torn=0 first tear at good read none ms=4962 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=1571 good=1329 fresh=1119 torn=1 first tear at good read 1329 ms=2 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5405 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=700189 good=560304 fresh=449155 torn=1 first tear at good read 560304 ms=147 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=17470365 good=10000000 fresh=7415265 torn=0 first tear at good read none ms=5025 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=1885 good=1882 fresh=429 torn=1 first tear at good read 1882 ms=1 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (5618 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=357243 good=339578 fresh=320352 torn=1 first tear at good read 339578 ms=54 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=14524861 good=10000000 fresh=8029228 torn=0 first tear at good read none ms=3533 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=10632 good=9816 fresh=3780 torn=1 first tear at good read 9816 ms=3 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (4008 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=164593 good=121303 fresh=81456 torn=1 first tear at good read 121303 ms=36 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=16605521 good=10000000 fresh=8098986 torn=0 first tear at good read none ms=4539 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=4 good=4 fresh=4 torn=1 first tear at good read 4 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (4973 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=624784 good=552412 fresh=360642 torn=1 first tear at good read 552412 ms=123 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=16208427 good=10000000 fresh=8180400 torn=0 first tear at good read none ms=3942 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=423 good=423 fresh=395 torn=1 first tear at good read 423 ms=0 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (4462 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=129540 good=126088 fresh=117193 torn=1 first tear at good read 126088 ms=21 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=11540803 good=10000000 fresh=9252133 torn=0 first tear at good read none ms=2034 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=13278 good=13048 fresh=4552 torn=1 first tear at good read 13048 ms=4 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (2395 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=331831 good=249972 fresh=224315 torn=1 first tear at good read 249972 ms=49 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=11288067 good=10000000 fresh=9343315 torn=0 first tear at good read none ms=1965 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=622 good=622 fresh=603 torn=1 first tear at good read 622 ms=1 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (2358 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=700780 good=619398 fresh=513993 torn=1 first tear at good read 619398 ms=136 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=12815523 good=10000000 fresh=8653539 torn=0 first tear at good read none ms=2764 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=15839 good=14476 fresh=7474 torn=1 first tear at good read 14476 ms=4 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (3282 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=197980 good=137352 fresh=108016 torn=1 first tear at good read 137352 ms=62 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=19243907 good=10000000 fresh=7751851 torn=0 first tear at good read none ms=5806 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=238 good=163 fresh=147 torn=1 first tear at good read 163 ms=1 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (6271 ms)
+49673968748 | frame-tear (macos-latest) | FT oldText: reads=124465 good=95015 fresh=54471 torn=1 first tear at good read 95015 ms=36 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT live: reads=18546522 good=10000000 fresh=6077436 torn=0 first tear at good read none ms=5641 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT noCheck: reads=35519 good=14674 fresh=7407 torn=1 first tear at good read 14674 ms=16 arch=arm64
+49673968748 | frame-tear (macos-latest) | FT ok (6206 ms)
+49680221831 | test (macos-latest, node 22) | FT oldText: reads=1145681 good=659646 fresh=588622 torn=1 first tear at good read 659646 ms=208 arch=arm64
+49680221831 | test (macos-latest, node 22) | FT live: reads=25018575 good=10000000 fresh=8576623 torn=0 first tear at good read none ms=4759 arch=arm64
+49680221831 | test (macos-latest, node 22) | FT noCheck: reads=21303 good=11854 fresh=11625 torn=1 first tear at good read 11854 ms=6 arch=arm64
+49680221831 | test (macos-latest, node 22) | FT ok
+49680221831 | test (ubuntu-latest, node 26) | FT oldText: reads=12411834 good=2000000 fresh=1973615 torn=0 first tear at good read none ms=1536 arch=x64
+49680221831 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49680221831 | test (ubuntu-latest, node 26) | FT live: reads=102325500 good=10000000 fresh=9856051 torn=0 first tear at good read none ms=11258 arch=x64
+49680221831 | test (ubuntu-latest, node 26) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=x64
+49680221831 | test (ubuntu-latest, node 26) | FT ok
+49680221831 | test (ubuntu-latest, node 24) | FT oldText: reads=7407327 good=2000000 fresh=1977921 torn=0 first tear at good read none ms=901 arch=x64
+49680221831 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49680221831 | test (ubuntu-latest, node 24) | FT live: reads=68498885 good=10000000 fresh=9946343 torn=0 first tear at good read none ms=10829 arch=x64
+49680221831 | test (ubuntu-latest, node 24) | FT noCheck: reads=12404 good=9490 fresh=9043 torn=1 first tear at good read 9490 ms=6 arch=x64
+49680221831 | test (ubuntu-latest, node 24) | FT ok
+49680221831 | test (macos-latest, node 26.8.2) | FT oldText: reads=4755514 good=1881178 fresh=1618256 torn=1 first tear at good read 1881178 ms=904 arch=arm64
+49680221831 | test (macos-latest, node 26.8.2) | FT live: reads=74711040 good=8304503 fresh=2840285 torn=0 first tear at good read none ms=20003 arch=arm64
+49680221831 | test (macos-latest, node 26.8.2) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+49680221831 | test (macos-latest, node 26.8.2) | FT ok
+49680221831 | test (macos-latest, node 24) | FT oldText: reads=308464 good=140780 fresh=52279 torn=1 first tear at good read 140780 ms=66 arch=arm64
+49680221831 | test (macos-latest, node 24) | FT live: reads=56873068 good=10000000 fresh=4840609 torn=0 first tear at good read none ms=16430 arch=arm64
+49680221831 | test (macos-latest, node 24) | FT noCheck: reads=8384 good=6635 fresh=5805 torn=1 first tear at good read 6635 ms=4 arch=arm64
+49680221831 | test (macos-latest, node 24) | FT ok
+49680221831 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=16851802 good=2000000 fresh=1925137 torn=0 first tear at good read none ms=1910 arch=x64
+49680221831 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49680221831 | test (ubuntu-latest, node 26.8.2) | FT live: reads=86040496 good=10000000 fresh=9794548 torn=0 first tear at good read none ms=11713 arch=x64
+49680221831 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=541 good=509 fresh=486 torn=1 first tear at good read 509 ms=1 arch=x64
+49680221831 | test (ubuntu-latest, node 26.8.2) | FT ok
+49680221831 | test (ubuntu-latest, node 22) | FT oldText: reads=4470582 good=2000000 fresh=1980076 torn=0 first tear at good read none ms=881 arch=x64
+49680221831 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49680221831 | test (ubuntu-latest, node 22) | FT live: reads=13207782 good=10000000 fresh=9951688 torn=0 first tear at good read none ms=2884 arch=x64
+49680221831 | test (ubuntu-latest, node 22) | FT noCheck: reads=7624 good=6627 fresh=6177 torn=1 first tear at good read 6627 ms=5 arch=x64
+49680221831 | test (ubuntu-latest, node 22) | FT ok
+49680221831 | test (macos-latest, node 26) | FT oldText: reads=1356583 good=686691 fresh=653234 torn=1 first tear at good read 686691 ms=192 arch=arm64
+49680221831 | test (macos-latest, node 26) | FT live: reads=36830137 good=10000000 fresh=6530483 torn=0 first tear at good read none ms=8970 arch=arm64
+49680221831 | test (macos-latest, node 26) | FT noCheck: reads=991 good=990 fresh=254 torn=1 first tear at good read 990 ms=1 arch=arm64
+49680221831 | test (macos-latest, node 26) | FT ok
+49686841380 | test (macos-latest, node 22) | FT oldText: reads=2005625 good=848574 fresh=710273 torn=1 first tear at good read 848574 ms=365 arch=arm64
+49686841380 | test (macos-latest, node 22) | FT live: reads=28864202 good=10000000 fresh=8812786 torn=0 first tear at good read none ms=6176 arch=arm64
+49686841380 | test (macos-latest, node 22) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+49686841380 | test (macos-latest, node 22) | FT ok
+49686841380 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=16153298 good=2000000 fresh=1986060 torn=0 first tear at good read none ms=1677 arch=x64
+49686841380 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49686841380 | test (ubuntu-latest, node 26.8.2) | FT live: reads=80075128 good=10000000 fresh=9878076 torn=0 first tear at good read none ms=10999 arch=x64
+49686841380 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=380 good=367 fresh=327 torn=1 first tear at good read 367 ms=0 arch=x64
+49686841380 | test (ubuntu-latest, node 26.8.2) | FT ok
+49686841380 | test (ubuntu-latest, node 24) | FT oldText: reads=5264733 good=2000000 fresh=1957339 torn=0 first tear at good read none ms=645 arch=x64
+49686841380 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49686841380 | test (ubuntu-latest, node 24) | FT live: reads=18799551 good=10000000 fresh=9976671 torn=0 first tear at good read none ms=2787 arch=x64
+49686841380 | test (ubuntu-latest, node 24) | FT noCheck: reads=690 good=644 fresh=620 torn=1 first tear at good read 644 ms=1 arch=x64
+49686841380 | test (ubuntu-latest, node 24) | FT ok
+49686841380 | test (macos-latest, node 26.8.2) | FT oldText: reads=1359594 good=933519 fresh=929118 torn=1 first tear at good read 933519 ms=198 arch=arm64
+49686841380 | test (macos-latest, node 26.8.2) | FT live: reads=25662177 good=10000000 fresh=9817598 torn=0 first tear at good read none ms=4899 arch=arm64
+49686841380 | test (macos-latest, node 26.8.2) | FT noCheck: reads=2639 good=2385 fresh=1825 torn=1 first tear at good read 2385 ms=0 arch=arm64
+49686841380 | test (macos-latest, node 26.8.2) | FT ok
+49686841380 | test (ubuntu-latest, node 26) | FT oldText: reads=11341218 good=2000000 fresh=1988315 torn=0 first tear at good read none ms=1163 arch=x64
+49686841380 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49686841380 | test (ubuntu-latest, node 26) | FT live: reads=125952428 good=10000000 fresh=9854179 torn=0 first tear at good read none ms=16258 arch=x64
+49686841380 | test (ubuntu-latest, node 26) | FT noCheck: reads=407 good=351 fresh=349 torn=1 first tear at good read 351 ms=1 arch=x64
+49686841380 | test (ubuntu-latest, node 26) | FT ok
+49686841380 | test (ubuntu-latest, node 22) | FT oldText: reads=9019814 good=2000000 fresh=1981016 torn=0 first tear at good read none ms=1075 arch=x64
+49686841380 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49686841380 | test (ubuntu-latest, node 22) | FT live: reads=65700092 good=10000000 fresh=9891608 torn=0 first tear at good read none ms=10127 arch=x64
+49686841380 | test (ubuntu-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+49686841380 | test (ubuntu-latest, node 22) | FT ok
+49686841380 | test (macos-latest, node 24) | FT oldText: reads=80697 good=38658 fresh=25552 torn=1 first tear at good read 38658 ms=16 arch=arm64
+49686841380 | test (macos-latest, node 24) | FT live: reads=57231450 good=10000000 fresh=4183842 torn=0 first tear at good read none ms=13115 arch=arm64
+49686841380 | test (macos-latest, node 24) | FT noCheck: reads=1576 good=1543 fresh=416 torn=1 first tear at good read 1543 ms=2 arch=arm64
+49686841380 | test (macos-latest, node 24) | FT ok
+49686841380 | test (macos-latest, node 26) | FT oldText: reads=2514150 good=873775 fresh=773267 torn=1 first tear at good read 873775 ms=495 arch=arm64
+49686841380 | test (macos-latest, node 26) | FT live: reads=44641071 good=10000000 fresh=7483723 torn=0 first tear at good read none ms=10749 arch=arm64
+49686841380 | test (macos-latest, node 26) | FT noCheck: reads=11392 good=11372 fresh=163 torn=1 first tear at good read 11372 ms=8 arch=arm64
+49686841380 | test (macos-latest, node 26) | FT ok
+49747625862 | test (macos-latest, node 24) | FT oldText: reads=43806 good=28830 fresh=23529 torn=1 first tear at good read 28830 ms=8 arch=arm64
+49747625862 | test (macos-latest, node 24) | FT live: reads=81412096 good=9265706 fresh=4689876 torn=0 first tear at good read none ms=20002 arch=arm64
+49747625862 | test (macos-latest, node 24) | FT noCheck: reads=4 good=3 fresh=3 torn=1 first tear at good read 3 ms=0 arch=arm64
+49747625862 | test (macos-latest, node 24) | FT ok
+49747625862 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=21364872 good=2000000 fresh=1913436 torn=0 first tear at good read none ms=2411 arch=x64
+49747625862 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+49747625862 | test (ubuntu-latest, node 26.8.2) | FT live: reads=57763336 good=10000000 fresh=9842661 torn=0 first tear at good read none ms=8670 arch=x64
+49747625862 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=19 good=18 fresh=18 torn=1 first tear at good read 18 ms=0 arch=x64
+49747625862 | test (ubuntu-latest, node 26.8.2) | FT ok
+49747625862 | test (ubuntu-latest, node 22) | FT oldText: reads=9617552 good=2000000 fresh=1125878 torn=0 first tear at good read none ms=1410 arch=x64
+49747625862 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+49747625862 | test (ubuntu-latest, node 22) | FT live: reads=57701640 good=10000000 fresh=9112367 torn=0 first tear at good read none ms=19972 arch=x64
+49747625862 | test (ubuntu-latest, node 22) | FT noCheck: reads=1175 good=1098 fresh=1074 torn=1 first tear at good read 1098 ms=1 arch=x64
+49747625862 | test (ubuntu-latest, node 22) | FT ok
+49747625862 | test (ubuntu-latest, node 26) | FT oldText: reads=30691570 good=2000000 fresh=1871488 torn=0 first tear at good read none ms=7128 arch=x64
+49747625862 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+49747625862 | test (ubuntu-latest, node 26) | FT live: reads=69853184 good=1698581 fresh=1549333 torn=0 first tear at good read none ms=20001 arch=x64
+49747625862 | test (ubuntu-latest, node 26) | FT noCheck: reads=148 good=148 fresh=148 torn=1 first tear at good read 148 ms=0 arch=x64
+49747625862 | test (ubuntu-latest, node 26) | FT ok
+49747625862 | test (ubuntu-latest, node 24) | FT oldText: reads=19439783 good=2000000 fresh=1971819 torn=0 first tear at good read none ms=3178 arch=x64
+49747625862 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+49747625862 | test (ubuntu-latest, node 24) | FT live: reads=99950592 good=8497844 fresh=8392379 torn=0 first tear at good read none ms=20002 arch=x64
+49747625862 | test (ubuntu-latest, node 24) | FT noCheck: reads=599 good=599 fresh=571 torn=1 first tear at good read 599 ms=1 arch=x64
+49747625862 | test (ubuntu-latest, node 24) | FT ok
+49747625862 | test (macos-latest, node 26) | FT oldText: reads=3906180 good=1782998 fresh=1664574 torn=1 first tear at good read 1782998 ms=706 arch=arm64
+49747625862 | test (macos-latest, node 26) | FT live: reads=27431719 good=10000000 fresh=9002056 torn=0 first tear at good read none ms=5569 arch=arm64
+49747625862 | test (macos-latest, node 26) | FT noCheck: reads=297 good=296 fresh=267 torn=1 first tear at good read 296 ms=1 arch=arm64
+49747625862 | test (macos-latest, node 26) | FT ok
+49747625862 | test (macos-latest, node 22) | FT oldText: reads=356545 good=184609 fresh=140447 torn=1 first tear at good read 184609 ms=57 arch=arm64
+49747625862 | test (macos-latest, node 22) | FT live: reads=26537143 good=10000000 fresh=8260398 torn=0 first tear at good read none ms=5481 arch=arm64
+49747625862 | test (macos-latest, node 22) | FT noCheck: reads=689 good=689 fresh=626 torn=1 first tear at good read 689 ms=1 arch=arm64
+49747625862 | test (macos-latest, node 22) | FT ok
+49747625862 | test (macos-latest, node 26.8.2) | FT oldText: reads=1752566 good=713462 fresh=488352 torn=1 first tear at good read 713462 ms=318 arch=arm64
+49747625862 | test (macos-latest, node 26.8.2) | FT live: reads=34661983 good=10000000 fresh=7219195 torn=0 first tear at good read none ms=7876 arch=arm64
+49747625862 | test (macos-latest, node 26.8.2) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=arm64
+49747625862 | test (macos-latest, node 26.8.2) | FT ok
+50001944101 | test (ubuntu-latest, node 22) | FT oldText: reads=11092703 good=2000000 fresh=1827925 torn=0 first tear at good read none ms=3170 arch=x64
+50001944101 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50001944101 | test (ubuntu-latest, node 22) | FT live: reads=51310688 good=10000000 fresh=9556400 torn=0 first tear at good read none ms=10127 arch=x64
+50001944101 | test (ubuntu-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+50001944101 | test (ubuntu-latest, node 22) | FT ok
+50001944101 | test (ubuntu-latest, node 26) | FT oldText: reads=10583663 good=2000000 fresh=1975652 torn=0 first tear at good read none ms=1651 arch=x64
+50001944101 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50001944101 | test (ubuntu-latest, node 26) | FT live: reads=46026524 good=10000000 fresh=9546549 torn=0 first tear at good read none ms=7696 arch=x64
+50001944101 | test (ubuntu-latest, node 26) | FT noCheck: reads=136363 good=124196 fresh=122420 torn=1 first tear at good read 124196 ms=20 arch=x64
+50001944101 | test (ubuntu-latest, node 26) | FT ok
+50001944101 | test (macos-latest, node 26) | FT oldText: reads=27486 good=20014 fresh=4515 torn=1 first tear at good read 20014 ms=10 arch=arm64
+50001944101 | test (macos-latest, node 26) | FT live: reads=68033479 good=10000000 fresh=3814428 torn=0 first tear at good read none ms=18563 arch=arm64
+50001944101 | test (macos-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50001944101 | test (macos-latest, node 26) | FT ok
+50001944101 | test (ubuntu-latest, node 24) | FT oldText: reads=9308670 good=2000000 fresh=1991096 torn=0 first tear at good read none ms=1572 arch=x64
+50001944101 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50001944101 | test (ubuntu-latest, node 24) | FT live: reads=83004484 good=10000000 fresh=9912352 torn=0 first tear at good read none ms=17802 arch=x64
+50001944101 | test (ubuntu-latest, node 24) | FT noCheck: reads=275 good=238 fresh=221 torn=1 first tear at good read 238 ms=0 arch=x64
+50001944101 | test (ubuntu-latest, node 24) | FT ok
+50001944101 | test (macos-latest, node 22) | FT oldText: reads=173973 good=67431 fresh=52460 torn=1 first tear at good read 67431 ms=42 arch=arm64
+50001944101 | test (macos-latest, node 22) | FT live: reads=47771531 good=10000000 fresh=5933769 torn=0 first tear at good read none ms=11304 arch=arm64
+50001944101 | test (macos-latest, node 22) | FT noCheck: reads=11 good=11 fresh=11 torn=1 first tear at good read 11 ms=0 arch=arm64
+50001944101 | test (macos-latest, node 22) | FT ok
+50001944101 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=9120995 good=2000000 fresh=1791462 torn=0 first tear at good read none ms=1869 arch=x64
+50001944101 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50001944101 | test (ubuntu-latest, node 26.8.2) | FT live: reads=55551252 good=10000000 fresh=9759394 torn=0 first tear at good read none ms=16184 arch=x64
+50001944101 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=1736 good=1567 fresh=1172 torn=1 first tear at good read 1567 ms=1 arch=x64
+50001944101 | test (ubuntu-latest, node 26.8.2) | FT ok
+50001944101 | test (macos-latest, node 24) | FT oldText: reads=64034 good=32299 fresh=25144 torn=1 first tear at good read 32299 ms=13 arch=arm64
+50001944101 | test (macos-latest, node 24) | FT live: reads=57216406 good=10000000 fresh=5073008 torn=0 first tear at good read none ms=14562 arch=arm64
+50001944101 | test (macos-latest, node 24) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=arm64
+50001944101 | test (macos-latest, node 24) | FT ok
+50001944101 | test (macos-latest, node 26.8.2) | FT oldText: reads=838937 good=306909 fresh=234629 torn=1 first tear at good read 306909 ms=199 arch=arm64
+50001944101 | test (macos-latest, node 26.8.2) | FT live: reads=74629120 good=8377712 fresh=3464788 torn=0 first tear at good read none ms=20003 arch=arm64
+50001944101 | test (macos-latest, node 26.8.2) | FT noCheck: reads=13 good=13 fresh=13 torn=1 first tear at good read 13 ms=1 arch=arm64
+50001944101 | test (macos-latest, node 26.8.2) | FT ok
+50172083599 | test (ubuntu-latest, node 26) | FT oldText: reads=14940472 good=2000000 fresh=1820194 torn=0 first tear at good read none ms=3286 arch=x64
+50172083599 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50172083599 | test (ubuntu-latest, node 26) | FT live: reads=67144938 good=10000000 fresh=9140155 torn=0 first tear at good read none ms=17924 arch=x64
+50172083599 | test (ubuntu-latest, node 26) | FT noCheck: reads=299 good=285 fresh=256 torn=1 first tear at good read 285 ms=0 arch=x64
+50172083599 | test (ubuntu-latest, node 26) | FT ok
+50185326328 | test (macos-latest, node 26.8.2) | FT oldText: reads=469465 good=192144 fresh=168716 torn=1 first tear at good read 192144 ms=99 arch=arm64
+50185326328 | test (macos-latest, node 26.8.2) | FT live: reads=38937420 good=10000000 fresh=7891374 torn=0 first tear at good read none ms=9037 arch=arm64
+50185326328 | test (macos-latest, node 26.8.2) | FT noCheck: reads=1036 good=1003 fresh=930 torn=1 first tear at good read 1003 ms=1 arch=arm64
+50185326328 | test (macos-latest, node 26.8.2) | FT ok
+50185326328 | test (ubuntu-latest, node 22) | FT oldText: reads=8576164 good=2000000 fresh=1920167 torn=0 first tear at good read none ms=1254 arch=x64
+50185326328 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50185326328 | test (ubuntu-latest, node 22) | FT live: reads=53530132 good=10000000 fresh=9198079 torn=0 first tear at good read none ms=10036 arch=x64
+50185326328 | test (ubuntu-latest, node 22) | FT noCheck: reads=4278 good=3708 fresh=3529 torn=1 first tear at good read 3708 ms=2 arch=x64
+50185326328 | test (ubuntu-latest, node 22) | FT ok
+50185326328 | test (ubuntu-latest, node 26) | FT oldText: reads=28210266 good=2000000 fresh=1888347 torn=0 first tear at good read none ms=5693 arch=x64
+50185326328 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50185326328 | test (ubuntu-latest, node 26) | FT live: reads=61669376 good=3698090 fresh=3402466 torn=0 first tear at good read none ms=20003 arch=x64
+50185326328 | test (ubuntu-latest, node 26) | FT noCheck: reads=7409 good=7013 fresh=6438 torn=1 first tear at good read 7013 ms=3 arch=x64
+50185326328 | test (ubuntu-latest, node 26) | FT ok
+50185326328 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=8299479 good=2000000 fresh=1889405 torn=0 first tear at good read none ms=1910 arch=x64
+50185326328 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50185326328 | test (ubuntu-latest, node 26.8.2) | FT live: reads=48422145 good=10000000 fresh=9349478 torn=0 first tear at good read none ms=15297 arch=x64
+50185326328 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=7775 good=6692 fresh=5951 torn=1 first tear at good read 6692 ms=3 arch=x64
+50185326328 | test (ubuntu-latest, node 26.8.2) | FT ok
+50185326328 | test (macos-latest, node 24) | FT oldText: reads=129253 good=44415 fresh=41581 torn=1 first tear at good read 44415 ms=15 arch=arm64
+50185326328 | test (macos-latest, node 24) | FT live: reads=85032960 good=8038585 fresh=3766830 torn=0 first tear at good read none ms=20002 arch=arm64
+50185326328 | test (macos-latest, node 24) | FT noCheck: reads=189 good=187 fresh=152 torn=1 first tear at good read 187 ms=0 arch=arm64
+50185326328 | test (macos-latest, node 24) | FT ok
+50185326328 | test (ubuntu-latest, node 24) | FT oldText: reads=4713934 good=2000000 fresh=1974723 torn=0 first tear at good read none ms=660 arch=x64
+50185326328 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50185326328 | test (ubuntu-latest, node 24) | FT live: reads=16184486 good=10000000 fresh=9957496 torn=0 first tear at good read none ms=2470 arch=x64
+50185326328 | test (ubuntu-latest, node 24) | FT noCheck: reads=8539 good=7212 fresh=6807 torn=1 first tear at good read 7212 ms=2 arch=x64
+50185326328 | test (ubuntu-latest, node 24) | FT ok
+50185326328 | test (macos-latest, node 26) | FT oldText: reads=863034 good=285613 fresh=186125 torn=1 first tear at good read 285613 ms=156 arch=arm64
+50185326328 | test (macos-latest, node 26) | FT live: reads=32123894 good=10000000 fresh=6611694 torn=0 first tear at good read none ms=7769 arch=arm64
+50185326328 | test (macos-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50185326328 | test (macos-latest, node 26) | FT ok
+50185326328 | test (macos-latest, node 22) | FT oldText: reads=228904 good=98836 fresh=54613 torn=1 first tear at good read 98836 ms=64 arch=arm64
+50185326328 | test (macos-latest, node 22) | FT live: reads=48703062 good=10000000 fresh=5051514 torn=0 first tear at good read none ms=11025 arch=arm64
+50185326328 | test (macos-latest, node 22) | FT noCheck: reads=899 good=852 fresh=852 torn=1 first tear at good read 852 ms=1 arch=arm64
+50185326328 | test (macos-latest, node 22) | FT ok
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=34113 good=13899 fresh=12476 torn=1 first tear at good read 13899 ms=15 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=39744221 good=10000000 fresh=4864668 torn=0 first tear at good read none ms=9621 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=34636 good=31932 fresh=27331 torn=1 first tear at good read 31932 ms=9 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (10181 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=86956 good=18019 fresh=15024 torn=1 first tear at good read 18019 ms=24 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=46161775 good=10000000 fresh=2625749 torn=0 first tear at good read none ms=13631 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=1421 good=1178 fresh=545 torn=1 first tear at good read 1178 ms=1 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (14220 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=773146 good=242310 fresh=159873 torn=1 first tear at good read 242310 ms=171 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=49690682 good=10000000 fresh=4305990 torn=0 first tear at good read none ms=12350 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=3744 good=3541 fresh=783 torn=1 first tear at good read 3541 ms=2 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (13042 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=6660811 good=2217269 fresh=1627289 torn=1 first tear at good read 2217269 ms=1346 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=49779664 good=10000000 fresh=5393327 torn=0 first tear at good read none ms=12642 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=107 good=107 fresh=88 torn=1 first tear at good read 107 ms=0 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (14421 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=1596400 good=725170 fresh=379471 torn=1 first tear at good read 725170 ms=279 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=42960252 good=10000000 fresh=5706147 torn=0 first tear at good read none ms=10620 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=10235 good=8115 fresh=5160 torn=1 first tear at good read 8115 ms=4 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (11344 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=78999 good=40790 fresh=11306 torn=1 first tear at good read 40790 ms=22 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=70587083 good=10000000 fresh=3128457 torn=0 first tear at good read none ms=18775 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=12698 good=10902 fresh=2682 torn=1 first tear at good read 10902 ms=6 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (19260 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=1142393 good=363522 fresh=266053 torn=1 first tear at good read 363522 ms=252 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=41473756 good=10000000 fresh=4941965 torn=0 first tear at good read none ms=11446 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (12239 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=87701 good=39812 fresh=16959 torn=1 first tear at good read 39812 ms=41 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=42564984 good=10000000 fresh=5393063 torn=0 first tear at good read none ms=11607 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (12162 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=729241 good=246642 fresh=176156 torn=1 first tear at good read 246642 ms=161 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=57298320 good=10000000 fresh=4869918 torn=0 first tear at good read none ms=14024 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=18056 good=16070 fresh=10709 torn=1 first tear at good read 16070 ms=7 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (14671 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=43772 good=17448 fresh=5410 torn=1 first tear at good read 17448 ms=21 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=34460534 good=10000000 fresh=8181404 torn=0 first tear at good read none ms=6961 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=9717 good=8255 fresh=7002 torn=1 first tear at good read 8255 ms=2 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (7360 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=5814424 good=2875793 fresh=2555308 torn=1 first tear at good read 2875793 ms=946 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=46627353 good=10000000 fresh=6248039 torn=0 first tear at good read none ms=12047 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=54 good=54 fresh=46 torn=1 first tear at good read 54 ms=0 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (13410 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=241607 good=61123 fresh=42877 torn=1 first tear at good read 61123 ms=70 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=64537285 good=10000000 fresh=4267224 torn=0 first tear at good read none ms=17594 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=33 good=33 fresh=28 torn=1 first tear at good read 33 ms=0 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (18176 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=2640686 good=1055130 fresh=832060 torn=1 first tear at good read 1055130 ms=515 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=65074607 good=10000000 fresh=4882183 torn=0 first tear at good read none ms=17116 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (18040 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=216923 good=94659 fresh=62354 torn=1 first tear at good read 94659 ms=49 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=74440704 good=9514937 fresh=3501899 torn=0 first tear at good read none ms=20001 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=1 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (20482 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=1050988 good=426871 fresh=161058 torn=1 first tear at good read 426871 ms=243 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=57238520 good=10000000 fresh=4591196 torn=0 first tear at good read none ms=15588 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (16281 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=219931 good=76801 fresh=57028 torn=1 first tear at good read 76801 ms=57 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=39197888 good=10000000 fresh=5697438 torn=0 first tear at good read none ms=9812 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=178 good=177 fresh=158 torn=1 first tear at good read 177 ms=1 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (10333 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=303794 good=114744 fresh=82658 torn=1 first tear at good read 114744 ms=85 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=39344948 good=10000000 fresh=5858069 torn=0 first tear at good read none ms=9562 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=10290 good=10088 fresh=980 torn=1 first tear at good read 10088 ms=3 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (10100 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=131968 good=37226 fresh=29131 torn=1 first tear at good read 37226 ms=37 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=67235811 good=10000000 fresh=3688014 torn=0 first tear at good read none ms=17580 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=24431 good=14772 fresh=6616 torn=1 first tear at good read 14772 ms=16 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (18078 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=1362245 good=657740 fresh=354134 torn=1 first tear at good read 657740 ms=254 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=54888027 good=10000000 fresh=4474679 torn=0 first tear at good read none ms=14210 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=9367 good=7415 fresh=2102 torn=1 first tear at good read 7415 ms=3 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (14890 ms)
+50270154867 | frame-tear (macos-latest) | FT oldText: reads=289251 good=131918 fresh=116562 torn=1 first tear at good read 131918 ms=50 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT live: reads=63264497 good=10000000 fresh=5223039 torn=0 first tear at good read none ms=17274 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT noCheck: reads=20918 good=18641 fresh=14206 torn=1 first tear at good read 18641 ms=7 arch=arm64
+50270154867 | frame-tear (macos-latest) | FT ok (17757 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=2799932 good=1393457 fresh=1242212 torn=1 first tear at good read 1393457 ms=430 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=40121761 good=10000000 fresh=6390236 torn=0 first tear at good read none ms=9909 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=30 good=30 fresh=8 torn=1 first tear at good read 30 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (10850 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=34917 good=17957 fresh=11534 torn=1 first tear at good read 17957 ms=10 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=50544791 good=10000000 fresh=5283741 torn=0 first tear at good read none ms=13465 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=31461 good=31264 fresh=31057 torn=1 first tear at good read 31264 ms=9 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (13930 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=3431932 good=1692735 fresh=1582778 torn=1 first tear at good read 1692735 ms=572 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=73515008 good=7703886 fresh=3463919 torn=0 first tear at good read none ms=20003 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=4 good=4 fresh=4 torn=1 first tear at good read 4 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (21025 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=1922574 good=1074790 fresh=1023068 torn=1 first tear at good read 1074790 ms=286 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=78528512 good=7953743 fresh=4727902 torn=0 first tear at good read none ms=20001 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=45939 good=38554 fresh=32554 torn=1 first tear at good read 38554 ms=12 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20674 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=1349086 good=792962 fresh=734345 torn=1 first tear at good read 792962 ms=184 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=42323710 good=10000000 fresh=8139834 torn=0 first tear at good read none ms=9912 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=62077 good=39047 fresh=26225 torn=1 first tear at good read 39047 ms=8 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (10476 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=352733 good=163345 fresh=110929 torn=1 first tear at good read 163345 ms=73 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=40868516 good=10000000 fresh=7598973 torn=0 first tear at good read none ms=9623 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (10070 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=3979258 good=2014637 fresh=1823863 torn=1 first tear at good read 2014637 ms=608 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=38087842 good=10000000 fresh=8285885 torn=0 first tear at good read none ms=8292 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=603 good=603 fresh=556 torn=1 first tear at good read 603 ms=1 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (9252 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=226218 good=74642 fresh=62493 torn=1 first tear at good read 74642 ms=42 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=75309056 good=8404488 fresh=3946729 torn=0 first tear at good read none ms=20004 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=6 good=6 fresh=5 torn=1 first tear at good read 6 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20466 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=220487 good=129735 fresh=116573 torn=1 first tear at good read 129735 ms=37 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=48374038 good=10000000 fresh=8172842 torn=0 first tear at good read none ms=12636 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=17891 good=17038 fresh=8187 torn=1 first tear at good read 17038 ms=4 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (13107 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=1375216 good=748190 fresh=694950 torn=1 first tear at good read 748190 ms=232 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=73383936 good=8744775 fresh=4282226 torn=0 first tear at good read none ms=20001 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=10963 good=10962 fresh=11 torn=1 first tear at good read 10962 ms=10 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20652 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=412201 good=181521 fresh=63055 torn=1 first tear at good read 181521 ms=68 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=30032806 good=10000000 fresh=8565032 torn=0 first tear at good read none ms=6208 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=7 good=7 fresh=7 torn=1 first tear at good read 7 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (6677 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=1821867 good=713063 fresh=655713 torn=1 first tear at good read 713063 ms=305 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=78921728 good=7895364 fresh=3661850 torn=0 first tear at good read none ms=20003 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20699 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=852043 good=507699 fresh=491665 torn=1 first tear at good read 507699 ms=126 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=74940416 good=8534273 fresh=4181231 torn=0 first tear at good read none ms=20003 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=8449 good=8381 fresh=8345 torn=1 first tear at good read 8381 ms=6 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20495 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=218760 good=91493 fresh=79355 torn=1 first tear at good read 91493 ms=47 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=29955863 good=10000000 fresh=9381432 torn=0 first tear at good read none ms=5931 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=60511 good=31338 fresh=27506 torn=1 first tear at good read 31338 ms=12 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (6362 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=189243 good=77043 fresh=67496 torn=1 first tear at good read 77043 ms=47 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=74301440 good=9530060 fresh=5053674 torn=0 first tear at good read none ms=20002 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=39162 good=27424 fresh=23735 torn=1 first tear at good read 27424 ms=11 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20480 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=28499 good=13377 fresh=10355 torn=1 first tear at good read 13377 ms=11 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=72310784 good=9832641 fresh=5399808 torn=0 first tear at good read none ms=20003 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20435 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=902803 good=334470 fresh=135403 torn=1 first tear at good read 334470 ms=187 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=61778832 good=10000000 fresh=4716773 torn=0 first tear at good read none ms=16918 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=15051 good=15034 fresh=4035 torn=1 first tear at good read 15034 ms=6 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (17634 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=372465 good=154559 fresh=116850 torn=1 first tear at good read 154559 ms=84 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=74784768 good=8383312 fresh=4529825 torn=0 first tear at good read none ms=20005 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=14477 good=8751 fresh=5438 torn=1 first tear at good read 8751 ms=7 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (20549 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=49855 good=18681 fresh=13418 torn=1 first tear at good read 18681 ms=22 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=32448081 good=10000000 fresh=7898150 torn=0 first tear at good read none ms=7147 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=47139 good=32181 fresh=28428 torn=1 first tear at good read 32181 ms=25 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (7634 ms)
+50470664542 | frame-tear (macos-latest) | FT oldText: reads=1810285 good=732311 fresh=597091 torn=1 first tear at good read 732311 ms=367 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT live: reads=32119574 good=10000000 fresh=8491072 torn=0 first tear at good read none ms=6998 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50470664542 | frame-tear (macos-latest) | FT ok (7773 ms)
+50548918548 | test (macos-latest, node 24) | FT oldText: reads=282427 good=127691 fresh=113958 torn=1 first tear at good read 127691 ms=56 arch=arm64
+50548918548 | test (macos-latest, node 24) | FT live: reads=71426048 good=7335263 fresh=3446417 torn=0 first tear at good read none ms=20004 arch=arm64
+50548918548 | test (macos-latest, node 24) | FT noCheck: reads=19 good=16 fresh=16 torn=1 first tear at good read 16 ms=0 arch=arm64
+50548918548 | test (macos-latest, node 24) | FT ok
+50548918548 | test (macos-latest, node 26) | FT oldText: reads=28709 good=17887 fresh=8705 torn=1 first tear at good read 17887 ms=8 arch=arm64
+50548918548 | test (macos-latest, node 26) | FT live: reads=77529088 good=9805545 fresh=4277036 torn=0 first tear at good read none ms=20005 arch=arm64
+50548918548 | test (macos-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50548918548 | test (macos-latest, node 26) | FT ok
+50548918548 | test (macos-latest, node 26.8.2) | FT oldText: reads=156615 good=85649 fresh=75633 torn=1 first tear at good read 85649 ms=26 arch=arm64
+50548918548 | test (macos-latest, node 26.8.2) | FT live: reads=74858496 good=7873639 fresh=4009233 torn=0 first tear at good read none ms=20003 arch=arm64
+50548918548 | test (macos-latest, node 26.8.2) | FT noCheck: reads=12638 good=12609 fresh=4649 torn=1 first tear at good read 12609 ms=3 arch=arm64
+50548918548 | test (macos-latest, node 26.8.2) | FT ok
+50548918548 | test (macos-latest, node 22) | FT oldText: reads=591793 good=313150 fresh=302294 torn=1 first tear at good read 313150 ms=81 arch=arm64
+50548918548 | test (macos-latest, node 22) | FT live: reads=56582314 good=10000000 fresh=7425534 torn=0 first tear at good read none ms=11803 arch=arm64
+50548918548 | test (macos-latest, node 22) | FT noCheck: reads=1160 good=1129 fresh=783 torn=1 first tear at good read 1129 ms=1 arch=arm64
+50548918548 | test (macos-latest, node 22) | FT ok
+50548918548 | test (ubuntu-latest, node 24) | FT oldText: reads=12099714 good=2000000 fresh=1966145 torn=0 first tear at good read none ms=1650 arch=x64
+50548918548 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50548918548 | test (ubuntu-latest, node 24) | FT live: reads=62173527 good=10000000 fresh=9870831 torn=0 first tear at good read none ms=8967 arch=x64
+50548918548 | test (ubuntu-latest, node 24) | FT noCheck: reads=305 good=296 fresh=267 torn=1 first tear at good read 296 ms=0 arch=x64
+50548918548 | test (ubuntu-latest, node 24) | FT ok
+50548918548 | test (ubuntu-latest, node 22) | FT oldText: reads=13740260 good=2000000 fresh=1962888 torn=0 first tear at good read none ms=2051 arch=x64
+50548918548 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50548918548 | test (ubuntu-latest, node 22) | FT live: reads=75644226 good=10000000 fresh=9804774 torn=0 first tear at good read none ms=11213 arch=x64
+50548918548 | test (ubuntu-latest, node 22) | FT noCheck: reads=4856 good=4544 fresh=4133 torn=1 first tear at good read 4544 ms=3 arch=x64
+50548918548 | test (ubuntu-latest, node 22) | FT ok
+50548918548 | test (ubuntu-latest, node 26) | FT oldText: reads=11369533 good=2000000 fresh=1760306 torn=0 first tear at good read none ms=2131 arch=x64
+50548918548 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50548918548 | test (ubuntu-latest, node 26) | FT live: reads=84471503 good=10000000 fresh=9631441 torn=0 first tear at good read none ms=18278 arch=x64
+50548918548 | test (ubuntu-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+50548918548 | test (ubuntu-latest, node 26) | FT ok
+50548918548 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=26719421 good=2000000 fresh=1967054 torn=0 first tear at good read none ms=4449 arch=x64
+50548918548 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50548918548 | test (ubuntu-latest, node 26.8.2) | FT live: reads=62226432 good=3302174 fresh=3177013 torn=0 first tear at good read none ms=20002 arch=x64
+50548918548 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=9435 good=8236 fresh=7126 torn=1 first tear at good read 8236 ms=4 arch=x64
+50548918548 | test (ubuntu-latest, node 26.8.2) | FT ok
+50562356204 | test (macos-latest, node 22) | FT oldText: reads=186400 good=123809 fresh=119398 torn=1 first tear at good read 123809 ms=33 arch=arm64
+50562356204 | test (macos-latest, node 22) | FT live: reads=20180495 good=10000000 fresh=9007964 torn=0 first tear at good read none ms=3748 arch=arm64
+50562356204 | test (macos-latest, node 22) | FT noCheck: reads=4 good=4 fresh=4 torn=1 first tear at good read 4 ms=0 arch=arm64
+50562356204 | test (macos-latest, node 22) | FT ok
+50562356204 | test (ubuntu-latest, node 24) | FT oldText: reads=10488595 good=2000000 fresh=1930527 torn=0 first tear at good read none ms=2566 arch=x64
+50562356204 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50562356204 | test (ubuntu-latest, node 24) | FT live: reads=92055435 good=10000000 fresh=9743218 torn=0 first tear at good read none ms=17907 arch=x64
+50562356204 | test (ubuntu-latest, node 24) | FT noCheck: reads=1795 good=1496 fresh=1376 torn=1 first tear at good read 1496 ms=1 arch=x64
+50562356204 | test (ubuntu-latest, node 24) | FT ok
+50562356204 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=9205462 good=2000000 fresh=1861845 torn=0 first tear at good read none ms=2582 arch=x64
+50562356204 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50562356204 | test (ubuntu-latest, node 26.8.2) | FT live: reads=57083416 good=10000000 fresh=9518245 torn=0 first tear at good read none ms=16856 arch=x64
+50562356204 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=4684 good=3951 fresh=2763 torn=1 first tear at good read 3951 ms=2 arch=x64
+50562356204 | test (ubuntu-latest, node 26.8.2) | FT ok
+50562356204 | test (macos-latest, node 24) | FT oldText: reads=51637 good=22432 fresh=14311 torn=1 first tear at good read 22432 ms=20 arch=arm64
+50562356204 | test (macos-latest, node 24) | FT live: reads=28546441 good=10000000 fresh=9115223 torn=0 first tear at good read none ms=5840 arch=arm64
+50562356204 | test (macos-latest, node 24) | FT noCheck: reads=787 good=785 fresh=622 torn=1 first tear at good read 785 ms=1 arch=arm64
+50562356204 | test (macos-latest, node 24) | FT ok
+50562356204 | test (ubuntu-latest, node 26) | FT oldText: reads=23318769 good=2000000 fresh=1944133 torn=0 first tear at good read none ms=4708 arch=x64
+50562356204 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50562356204 | test (ubuntu-latest, node 26) | FT live: reads=52944896 good=616457 fresh=511902 torn=0 first tear at good read none ms=20003 arch=x64
+50562356204 | test (ubuntu-latest, node 26) | FT noCheck: reads=9997 good=8796 fresh=4882 torn=1 first tear at good read 8796 ms=5 arch=x64
+50562356204 | test (ubuntu-latest, node 26) | FT FAIL: FT: live: not enough reads: 616457 good reads < 1400000; live: only 511902 different frames read
+50562356204 | test (macos-latest, node 26) | FT oldText: reads=105814 good=49212 fresh=35597 torn=1 first tear at good read 49212 ms=14 arch=arm64
+50562356204 | test (macos-latest, node 26) | FT live: reads=31635971 good=10000000 fresh=8705949 torn=0 first tear at good read none ms=6771 arch=arm64
+50562356204 | test (macos-latest, node 26) | FT noCheck: reads=174 good=164 fresh=158 torn=1 first tear at good read 164 ms=0 arch=arm64
+50562356204 | test (macos-latest, node 26) | FT ok
+50562356204 | test (macos-latest, node 26.8.2) | FT oldText: reads=437921 good=157983 fresh=143112 torn=1 first tear at good read 157983 ms=86 arch=arm64
+50562356204 | test (macos-latest, node 26.8.2) | FT live: reads=71442432 good=7888618 fresh=4800244 torn=0 first tear at good read none ms=20003 arch=arm64
+50562356204 | test (macos-latest, node 26.8.2) | FT noCheck: reads=150 good=127 fresh=127 torn=1 first tear at good read 127 ms=1 arch=arm64
+50562356204 | test (macos-latest, node 26.8.2) | FT ok
+50562356204 | test (ubuntu-latest, node 22) | FT oldText: reads=22029369 good=2000000 fresh=1971640 torn=0 first tear at good read none ms=2049 arch=x64
+50562356204 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50562356204 | test (ubuntu-latest, node 22) | FT live: reads=99334782 good=10000000 fresh=9828259 torn=0 first tear at good read none ms=12231 arch=x64
+50562356204 | test (ubuntu-latest, node 22) | FT noCheck: reads=4768 good=4540 fresh=4360 torn=1 first tear at good read 4540 ms=2 arch=x64
+50562356204 | test (ubuntu-latest, node 22) | FT ok
+50573561780 | test (macos-latest, node 26.8.2) | FT oldText: reads=922491 good=413716 fresh=397282 torn=1 first tear at good read 413716 ms=165 arch=arm64
+50573561780 | test (macos-latest, node 26.8.2) | FT live: reads=77774848 good=7182415 fresh=3894169 torn=0 first tear at good read none ms=20003 arch=arm64
+50573561780 | test (macos-latest, node 26.8.2) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+50573561780 | test (macos-latest, node 26.8.2) | FT ok
+50573561780 | test (ubuntu-latest, node 26) | FT oldText: reads=10798341 good=2000000 fresh=1932237 torn=0 first tear at good read none ms=2577 arch=x64
+50573561780 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50573561780 | test (ubuntu-latest, node 26) | FT live: reads=71118695 good=10000000 fresh=9701523 torn=0 first tear at good read none ms=16380 arch=x64
+50573561780 | test (ubuntu-latest, node 26) | FT noCheck: reads=81 good=68 fresh=68 torn=1 first tear at good read 68 ms=1 arch=x64
+50573561780 | test (ubuntu-latest, node 26) | FT ok
+50573561780 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=9022872 good=2000000 fresh=1813330 torn=0 first tear at good read none ms=1959 arch=x64
+50573561780 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50573561780 | test (ubuntu-latest, node 26.8.2) | FT live: reads=55144880 good=10000000 fresh=9429448 torn=0 first tear at good read none ms=13486 arch=x64
+50573561780 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=6778 good=5397 fresh=4255 torn=1 first tear at good read 5397 ms=3 arch=x64
+50573561780 | test (ubuntu-latest, node 26.8.2) | FT ok
+50573561780 | test (macos-latest, node 22) | FT oldText: reads=1886468 good=1043699 fresh=1002916 torn=1 first tear at good read 1043699 ms=304 arch=arm64
+50573561780 | test (macos-latest, node 22) | FT live: reads=29644580 good=10000000 fresh=8728771 torn=0 first tear at good read none ms=6004 arch=arm64
+50573561780 | test (macos-latest, node 22) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+50573561780 | test (macos-latest, node 22) | FT ok
+50573561780 | test (macos-latest, node 24) | FT oldText: reads=725912 good=357880 fresh=351615 torn=1 first tear at good read 357880 ms=90 arch=arm64
+50573561780 | test (macos-latest, node 24) | FT live: reads=22622197 good=10000000 fresh=9649051 torn=0 first tear at good read none ms=3915 arch=arm64
+50573561780 | test (macos-latest, node 24) | FT noCheck: reads=190 good=190 fresh=166 torn=1 first tear at good read 190 ms=0 arch=arm64
+50573561780 | test (macos-latest, node 24) | FT ok
+50573561780 | test (ubuntu-latest, node 24) | FT oldText: reads=18159705 good=2000000 fresh=1845492 torn=0 first tear at good read none ms=3913 arch=x64
+50573561780 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50573561780 | test (ubuntu-latest, node 24) | FT live: reads=88219648 good=9960038 fresh=9462857 torn=0 first tear at good read none ms=20002 arch=x64
+50573561780 | test (ubuntu-latest, node 24) | FT noCheck: reads=374 good=287 fresh=287 torn=1 first tear at good read 287 ms=0 arch=x64
+50573561780 | test (ubuntu-latest, node 24) | FT ok
+50573561780 | test (macos-latest, node 26) | FT oldText: reads=3354163 good=1448584 fresh=1294436 torn=1 first tear at good read 1448584 ms=561 arch=arm64
+50573561780 | test (macos-latest, node 26) | FT live: reads=40251078 good=10000000 fresh=6728034 torn=0 first tear at good read none ms=10427 arch=arm64
+50573561780 | test (macos-latest, node 26) | FT noCheck: reads=10 good=10 fresh=10 torn=1 first tear at good read 10 ms=0 arch=arm64
+50573561780 | test (macos-latest, node 26) | FT ok
+50573561780 | test (ubuntu-latest, node 22) | FT oldText: reads=27072451 good=2000000 fresh=1965269 torn=0 first tear at good read none ms=4375 arch=x64
+50573561780 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50573561780 | test (ubuntu-latest, node 22) | FT live: reads=70909952 good=3566857 fresh=3358938 torn=0 first tear at good read none ms=20001 arch=x64
+50573561780 | test (ubuntu-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+50573561780 | test (ubuntu-latest, node 22) | FT ok
+50583973034 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=8233472 good=2000000 fresh=1903550 torn=0 first tear at good read none ms=1836 arch=x64
+50583973034 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50583973034 | test (ubuntu-latest, node 26.8.2) | FT live: reads=49059550 good=10000000 fresh=9854396 torn=0 first tear at good read none ms=8870 arch=x64
+50583973034 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=51001 good=32275 fresh=25075 torn=1 first tear at good read 32275 ms=12 arch=x64
+50583973034 | test (ubuntu-latest, node 26.8.2) | FT ok
+50583973034 | test (ubuntu-latest, node 26) | FT oldText: reads=14716993 good=2000000 fresh=1942333 torn=0 first tear at good read none ms=2709 arch=x64
+50583973034 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50583973034 | test (ubuntu-latest, node 26) | FT live: reads=79912960 good=3170823 fresh=2856800 torn=0 first tear at good read none ms=20001 arch=x64
+50583973034 | test (ubuntu-latest, node 26) | FT noCheck: reads=10728 good=9018 fresh=4835 torn=1 first tear at good read 9018 ms=5 arch=x64
+50583973034 | test (ubuntu-latest, node 26) | FT ok
+50583973034 | test (ubuntu-latest, node 24) | FT oldText: reads=25918219 good=2000000 fresh=1968806 torn=0 first tear at good read none ms=3739 arch=x64
+50583973034 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50583973034 | test (ubuntu-latest, node 24) | FT live: reads=106332160 good=4252089 fresh=4068206 torn=0 first tear at good read none ms=20001 arch=x64
+50583973034 | test (ubuntu-latest, node 24) | FT noCheck: reads=259 good=254 fresh=233 torn=1 first tear at good read 254 ms=0 arch=x64
+50583973034 | test (ubuntu-latest, node 24) | FT ok
+50583973034 | test (macos-latest, node 26.8.2) | FT oldText: reads=2811117 good=1215442 fresh=1199810 torn=1 first tear at good read 1215442 ms=358 arch=arm64
+50583973034 | test (macos-latest, node 26.8.2) | FT live: reads=29255785 good=10000000 fresh=9197672 torn=0 first tear at good read none ms=5582 arch=arm64
+50583973034 | test (macos-latest, node 26.8.2) | FT noCheck: reads=5793 good=5786 fresh=2170 torn=1 first tear at good read 5786 ms=3 arch=arm64
+50583973034 | test (macos-latest, node 26.8.2) | FT ok
+50583973034 | test (macos-latest, node 24) | FT oldText: reads=99642 good=41310 fresh=35939 torn=1 first tear at good read 41310 ms=25 arch=arm64
+50583973034 | test (macos-latest, node 24) | FT live: reads=34818984 good=10000000 fresh=8753810 torn=0 first tear at good read none ms=7454 arch=arm64
+50583973034 | test (macos-latest, node 24) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+50583973034 | test (macos-latest, node 24) | FT ok
+50583973034 | test (ubuntu-latest, node 22) | FT oldText: reads=9366969 good=2000000 fresh=1929220 torn=0 first tear at good read none ms=1278 arch=x64
+50583973034 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50583973034 | test (ubuntu-latest, node 22) | FT live: reads=98973585 good=10000000 fresh=9857784 torn=0 first tear at good read none ms=19006 arch=x64
+50583973034 | test (ubuntu-latest, node 22) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=x64
+50583973034 | test (ubuntu-latest, node 22) | FT ok
+50583973034 | test (macos-latest, node 22) | FT oldText: reads=28426 good=10872 fresh=7680 torn=1 first tear at good read 10872 ms=16 arch=arm64
+50583973034 | test (macos-latest, node 22) | FT live: reads=54926127 good=10000000 fresh=8009848 torn=0 first tear at good read none ms=12212 arch=arm64
+50583973034 | test (macos-latest, node 22) | FT noCheck: reads=21905 good=18451 fresh=13328 torn=1 first tear at good read 18451 ms=7 arch=arm64
+50583973034 | test (macos-latest, node 22) | FT ok
+50583973034 | test (macos-latest, node 26) | FT oldText: reads=160792 good=86761 fresh=72642 torn=1 first tear at good read 86761 ms=28 arch=arm64
+50583973034 | test (macos-latest, node 26) | FT live: reads=51506585 good=10000000 fresh=7931811 torn=0 first tear at good read none ms=12611 arch=arm64
+50583973034 | test (macos-latest, node 26) | FT noCheck: reads=146895 good=145881 fresh=136384 torn=1 first tear at good read 145881 ms=14 arch=arm64
+50583973034 | test (macos-latest, node 26) | FT ok
+50603016247 | test (ubuntu-latest, node 26) | FT oldText: reads=19502402 good=2000000 fresh=1915878 torn=0 first tear at good read none ms=4097 arch=x64
+50603016247 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50603016247 | test (ubuntu-latest, node 26) | FT live: reads=73972519 good=10000000 fresh=9570900 torn=0 first tear at good read none ms=17521 arch=x64
+50603016247 | test (ubuntu-latest, node 26) | FT noCheck: reads=107 good=107 fresh=88 torn=1 first tear at good read 107 ms=0 arch=x64
+50603016247 | test (ubuntu-latest, node 26) | FT ok
+50603016247 | test (ubuntu-latest, node 22) | FT oldText: reads=9414406 good=2000000 fresh=1765251 torn=0 first tear at good read none ms=1794 arch=x64
+50603016247 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50603016247 | test (ubuntu-latest, node 22) | FT live: reads=59870578 good=10000000 fresh=8768393 torn=0 first tear at good read none ms=13534 arch=x64
+50603016247 | test (ubuntu-latest, node 22) | FT noCheck: reads=3782 good=3153 fresh=2856 torn=1 first tear at good read 3153 ms=3 arch=x64
+50603016247 | test (ubuntu-latest, node 22) | FT ok
+50603016247 | test (macos-latest, node 26) | FT oldText: reads=6067065 good=2393214 fresh=2216912 torn=1 first tear at good read 2393214 ms=1066 arch=arm64
+50603016247 | test (macos-latest, node 26) | FT live: reads=72069784 good=10000000 fresh=6904352 torn=0 first tear at good read none ms=18177 arch=arm64
+50603016247 | test (macos-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50603016247 | test (macos-latest, node 26) | FT ok
+50603016247 | test (ubuntu-latest, node 24) | FT oldText: reads=25833766 good=2000000 fresh=1982368 torn=0 first tear at good read none ms=2566 arch=x64
+50603016247 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50603016247 | test (ubuntu-latest, node 24) | FT live: reads=149862468 good=10000000 fresh=9794268 torn=0 first tear at good read none ms=16187 arch=x64
+50603016247 | test (ubuntu-latest, node 24) | FT noCheck: reads=630 good=620 fresh=559 torn=1 first tear at good read 620 ms=1 arch=x64
+50603016247 | test (ubuntu-latest, node 24) | FT ok
+50603016247 | test (macos-latest, node 22) | FT oldText: reads=238576 good=175177 fresh=173414 torn=1 first tear at good read 175177 ms=38 arch=arm64
+50603016247 | test (macos-latest, node 22) | FT live: reads=26342901 good=10000000 fresh=9096853 torn=0 first tear at good read none ms=4922 arch=arm64
+50603016247 | test (macos-latest, node 22) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50603016247 | test (macos-latest, node 22) | FT ok
+50603016247 | test (macos-latest, node 26.8.2) | FT oldText: reads=193241 good=82418 fresh=43581 torn=1 first tear at good read 82418 ms=49 arch=arm64
+50603016247 | test (macos-latest, node 26.8.2) | FT live: reads=31573159 good=10000000 fresh=7222271 torn=0 first tear at good read none ms=6772 arch=arm64
+50603016247 | test (macos-latest, node 26.8.2) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50603016247 | test (macos-latest, node 26.8.2) | FT ok
+50603016247 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=22248826 good=2000000 fresh=1918003 torn=0 first tear at good read none ms=5402 arch=x64
+50603016247 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50603016247 | test (ubuntu-latest, node 26.8.2) | FT live: reads=75497472 good=2170003 fresh=1943502 torn=0 first tear at good read none ms=20002 arch=x64
+50603016247 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=2 good=2 fresh=2 torn=1 first tear at good read 2 ms=0 arch=x64
+50603016247 | test (ubuntu-latest, node 26.8.2) | FT ok
+50603016247 | test (macos-latest, node 24) | FT oldText: reads=206071 good=117760 fresh=101727 torn=1 first tear at good read 117760 ms=24 arch=arm64
+50603016247 | test (macos-latest, node 24) | FT live: reads=59280634 good=10000000 fresh=8519364 torn=0 first tear at good read none ms=12510 arch=arm64
+50603016247 | test (macos-latest, node 24) | FT noCheck: reads=1495 good=1474 fresh=1438 torn=1 first tear at good read 1474 ms=1 arch=arm64
+50603016247 | test (macos-latest, node 24) | FT ok
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=3227911 good=1473041 fresh=1408936 torn=1 first tear at good read 1473041 ms=449 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=23206210 good=10000000 fresh=9049714 torn=0 first tear at good read none ms=3952 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=8436 good=8412 fresh=4974 torn=1 first tear at good read 8412 ms=1 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (5622 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1873152 good=872988 fresh=847410 torn=1 first tear at good read 872988 ms=258 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=24742799 good=10000000 fresh=9591476 torn=0 first tear at good read none ms=4131 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=7 good=7 fresh=7 torn=1 first tear at good read 7 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (5426 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=6575780 good=3513801 fresh=3441835 torn=1 first tear at good read 3513801 ms=858 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=35567982 good=10000000 fresh=8917188 torn=0 first tear at good read none ms=7016 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (9029 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1298715 good=604631 fresh=570474 torn=1 first tear at good read 604631 ms=181 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=46883931 good=10000000 fresh=8467892 torn=0 first tear at good read none ms=10308 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=35373 good=33997 fresh=28693 torn=1 first tear at good read 33997 ms=7 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (11628 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1621160 good=868111 fresh=799034 torn=1 first tear at good read 868111 ms=210 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=35578071 good=10000000 fresh=8976340 torn=0 first tear at good read none ms=7129 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=78298 good=75274 fresh=69056 torn=1 first tear at good read 75274 ms=10 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (8459 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=7938913 good=4566217 fresh=4379247 torn=1 first tear at good read 4566217 ms=1029 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=39209097 good=10000000 fresh=9239943 torn=0 first tear at good read none ms=8044 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=660 good=628 fresh=607 torn=1 first tear at good read 628 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (10241 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1430595 good=838114 fresh=813521 torn=1 first tear at good read 838114 ms=183 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=24391552 good=10000000 fresh=9463433 torn=0 first tear at good read none ms=3731 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=59319 good=58945 fresh=52967 torn=1 first tear at good read 58945 ms=8 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (5027 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1616928 good=833249 fresh=788398 torn=1 first tear at good read 833249 ms=245 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=83025920 good=6684131 fresh=2990165 torn=0 first tear at good read none ms=20003 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=56284 good=55348 fresh=46438 torn=1 first tear at good read 55348 ms=8 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (21366 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1108328 good=556575 fresh=524751 torn=1 first tear at good read 556575 ms=163 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=57227589 good=10000000 fresh=8434233 torn=0 first tear at good read none ms=13006 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=148 good=148 fresh=133 torn=1 first tear at good read 148 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (14277 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=3363961 good=1764456 fresh=1673071 torn=1 first tear at good read 1764456 ms=448 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=37239745 good=10000000 fresh=8826141 torn=0 first tear at good read none ms=7589 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (9271 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1045343 good=443040 fresh=418848 torn=1 first tear at good read 443040 ms=141 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=25086580 good=10000000 fresh=9469718 torn=0 first tear at good read none ms=4063 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (5332 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=6982367 good=3180272 fresh=3039121 torn=1 first tear at good read 3180272 ms=971 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=25575647 good=10000000 fresh=9625012 torn=0 first tear at good read none ms=4155 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=50337 good=50095 fresh=29461 torn=1 first tear at good read 50095 ms=7 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (6211 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1368636 good=688742 fresh=644085 torn=1 first tear at good read 688742 ms=218 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=34200881 good=10000000 fresh=8493987 torn=0 first tear at good read none ms=6827 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=144721 good=123255 fresh=117806 torn=1 first tear at good read 123255 ms=14 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (8194 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1274915 good=606164 fresh=584480 torn=1 first tear at good read 606164 ms=183 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=83591168 good=5192189 fresh=2635620 torn=0 first tear at good read none ms=20003 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=384 good=384 fresh=377 torn=1 first tear at good read 384 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (21332 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=32437 good=9467 fresh=8608 torn=1 first tear at good read 9467 ms=12 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=39651184 good=10000000 fresh=8728898 torn=0 first tear at good read none ms=7881 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=76327 good=73997 fresh=68034 torn=1 first tear at good read 73997 ms=10 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (9039 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=15928038 good=7082414 fresh=6652713 torn=1 first tear at good read 7082414 ms=1949 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=87941120 good=7609551 fresh=2789730 torn=0 first tear at good read none ms=20001 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=518 good=507 fresh=490 torn=1 first tear at good read 507 ms=0 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (23111 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=921381 good=544231 fresh=537272 torn=1 first tear at good read 544231 ms=110 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=39071456 good=10000000 fresh=8904663 torn=0 first tear at good read none ms=8064 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=726 good=721 fresh=674 torn=1 first tear at good read 721 ms=1 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (9286 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=1563659 good=779177 fresh=745521 torn=1 first tear at good read 779177 ms=232 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=48048996 good=10000000 fresh=9031431 torn=0 first tear at good read none ms=10855 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=43908 good=16519 fresh=12911 torn=1 first tear at good read 16519 ms=4 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (12251 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=175156 good=102386 fresh=90027 torn=1 first tear at good read 102386 ms=24 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=24526574 good=10000000 fresh=9194192 torn=0 first tear at good read none ms=3904 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=35312 good=3061 fresh=3028 torn=1 first tear at good read 3061 ms=5 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (5050 ms)
+50608195407 | frame-tear (macos-latest) | FT oldText: reads=4423816 good=2056592 fresh=1967233 torn=1 first tear at good read 2056592 ms=514 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT live: reads=85565440 good=6950383 fresh=3000281 torn=0 first tear at good read none ms=20002 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT noCheck: reads=767 good=710 fresh=694 torn=1 first tear at good read 710 ms=1 arch=arm64
+50608195407 | frame-tear (macos-latest) | FT ok (21654 ms)
+50695810477 | test (macos-latest, node 22) | FT oldText: reads=118240 good=35812 fresh=22557 torn=1 first tear at good read 35812 ms=25 arch=arm64
+50695810477 | test (macos-latest, node 22) | FT live: reads=61936150 good=10000000 fresh=5222027 torn=0 first tear at good read none ms=15106 arch=arm64
+50695810477 | test (macos-latest, node 22) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=arm64
+50695810477 | test (macos-latest, node 22) | FT ok
+50695810477 | test (ubuntu-latest, node 26) | FT oldText: reads=6445168 good=2000000 fresh=1856476 torn=0 first tear at good read none ms=1486 arch=x64
+50695810477 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50695810477 | test (ubuntu-latest, node 26) | FT live: reads=39659253 good=10000000 fresh=9547490 torn=0 first tear at good read none ms=8787 arch=x64
+50695810477 | test (ubuntu-latest, node 26) | FT noCheck: reads=135618 good=113462 fresh=107230 torn=1 first tear at good read 113462 ms=28 arch=x64
+50695810477 | test (ubuntu-latest, node 26) | FT ok
+50695810477 | test (macos-latest, node 26) | FT oldText: reads=723001 good=382095 fresh=271497 torn=1 first tear at good read 382095 ms=135 arch=arm64
+50695810477 | test (macos-latest, node 26) | FT live: reads=27705843 good=10000000 fresh=7930025 torn=0 first tear at good read none ms=6045 arch=arm64
+50695810477 | test (macos-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50695810477 | test (macos-latest, node 26) | FT ok
+50695810477 | test (macos-latest, node 24) | FT oldText: reads=100964 good=49936 fresh=14344 torn=1 first tear at good read 49936 ms=19 arch=arm64
+50695810477 | test (macos-latest, node 24) | FT live: reads=60456032 good=10000000 fresh=5602486 torn=0 first tear at good read none ms=15326 arch=arm64
+50695810477 | test (macos-latest, node 24) | FT noCheck: reads=9814 good=9415 fresh=1657 torn=1 first tear at good read 9415 ms=8 arch=arm64
+50695810477 | test (macos-latest, node 24) | FT ok
+50695810477 | test (macos-latest, node 26.8.2) | FT oldText: reads=480586 good=202374 fresh=164462 torn=1 first tear at good read 202374 ms=111 arch=arm64
+50695810477 | test (macos-latest, node 26.8.2) | FT live: reads=39108866 good=10000000 fresh=6461816 torn=0 first tear at good read none ms=10682 arch=arm64
+50695810477 | test (macos-latest, node 26.8.2) | FT noCheck: reads=5 good=5 fresh=5 torn=1 first tear at good read 5 ms=0 arch=arm64
+50695810477 | test (macos-latest, node 26.8.2) | FT ok
+50695810477 | test (ubuntu-latest, node 22) | FT oldText: reads=2768163 good=2000000 fresh=1996240 torn=0 first tear at good read none ms=456 arch=x64
+50695810477 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50695810477 | test (ubuntu-latest, node 22) | FT live: reads=13206236 good=10000000 fresh=9970581 torn=0 first tear at good read none ms=2186 arch=x64
+50695810477 | test (ubuntu-latest, node 22) | FT noCheck: reads=8 good=8 fresh=8 torn=1 first tear at good read 8 ms=0 arch=x64
+50695810477 | test (ubuntu-latest, node 22) | FT ok
+50695810477 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=11623371 good=2000000 fresh=1847324 torn=0 first tear at good read none ms=1698 arch=x64
+50695810477 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50695810477 | test (ubuntu-latest, node 26.8.2) | FT live: reads=72008683 good=10000000 fresh=9106312 torn=0 first tear at good read none ms=17754 arch=x64
+50695810477 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=19336 good=13261 fresh=11230 torn=1 first tear at good read 13261 ms=7 arch=x64
+50695810477 | test (ubuntu-latest, node 26.8.2) | FT ok
+50695810477 | test (ubuntu-latest, node 24) | FT oldText: reads=15505990 good=2000000 fresh=1849425 torn=0 first tear at good read none ms=2516 arch=x64
+50695810477 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50695810477 | test (ubuntu-latest, node 24) | FT live: reads=82984960 good=6944569 fresh=6363353 torn=0 first tear at good read none ms=20002 arch=x64
+50695810477 | test (ubuntu-latest, node 24) | FT noCheck: reads=7734 good=5464 fresh=5037 torn=1 first tear at good read 5464 ms=2 arch=x64
+50695810477 | test (ubuntu-latest, node 24) | FT ok
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=1768505 good=571123 fresh=448564 torn=1 first tear at good read 571123 ms=424 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=43949133 good=10000000 fresh=7145160 torn=0 first tear at good read none ms=10967 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=5483 good=4790 fresh=4426 torn=1 first tear at good read 4790 ms=3 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (12975 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=250332 good=94932 fresh=68062 torn=1 first tear at good read 94932 ms=59 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=67569759 good=10000000 fresh=5472999 torn=0 first tear at good read none ms=17742 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=55118 good=40642 fresh=34232 torn=1 first tear at good read 40642 ms=13 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (19229 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=32010 good=10376 fresh=9410 torn=1 first tear at good read 10376 ms=11 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=34136021 good=10000000 fresh=8014306 torn=0 first tear at good read none ms=8973 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=9082 good=8091 fresh=4504 torn=1 first tear at good read 8091 ms=2 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (10480 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=807609 good=292748 fresh=203789 torn=1 first tear at good read 292748 ms=165 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=69325671 good=10000000 fresh=6240126 torn=0 first tear at good read none ms=19661 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=6142 good=4841 fresh=1715 torn=1 first tear at good read 4841 ms=2 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (21353 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=913015 good=428017 fresh=311749 torn=1 first tear at good read 428017 ms=191 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=37441174 good=10000000 fresh=7972000 torn=0 first tear at good read none ms=8858 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=10 good=10 fresh=9 torn=1 first tear at good read 10 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (10531 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=2231262 good=780173 fresh=639729 torn=1 first tear at good read 780173 ms=475 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=44234445 good=10000000 fresh=7017275 torn=0 first tear at good read none ms=11884 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=10784 good=8264 fresh=4587 torn=1 first tear at good read 8264 ms=5 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (13930 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=1810634 good=656888 fresh=580917 torn=1 first tear at good read 656888 ms=380 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=69828608 good=8238897 fresh=3488865 torn=0 first tear at good read none ms=20002 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=7 good=7 fresh=7 torn=1 first tear at good read 7 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (21883 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=7384135 good=2695375 fresh=2331171 torn=1 first tear at good read 2695375 ms=1506 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=44630745 good=10000000 fresh=8050419 torn=0 first tear at good read none ms=11750 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=13104 good=9547 fresh=4783 torn=1 first tear at good read 9547 ms=3 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (14673 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=66834 good=33978 fresh=28339 torn=1 first tear at good read 33978 ms=14 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=60492240 good=10000000 fresh=5979213 torn=0 first tear at good read none ms=16696 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=220 good=190 fresh=150 torn=1 first tear at good read 190 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (18244 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=487107 good=171184 fresh=121198 torn=1 first tear at good read 171184 ms=108 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=42246562 good=10000000 fresh=7662495 torn=0 first tear at good read none ms=11222 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=539 good=494 fresh=403 torn=1 first tear at good read 494 ms=1 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (12870 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=104784 good=53789 fresh=45438 torn=1 first tear at good read 53789 ms=21 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=35251994 good=10000000 fresh=7099535 torn=0 first tear at good read none ms=8359 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=1951 good=1907 fresh=1766 torn=1 first tear at good read 1907 ms=2 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (9909 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=5654 good=1665 fresh=717 torn=1 first tear at good read 1665 ms=6 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=72671232 good=7825534 fresh=3812261 torn=0 first tear at good read none ms=20001 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=8802 good=8684 fresh=1714 torn=1 first tear at good read 8684 ms=2 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (21425 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=1080425 good=368768 fresh=310047 torn=1 first tear at good read 368768 ms=248 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=44441427 good=10000000 fresh=7617461 torn=0 first tear at good read none ms=11673 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=199 good=198 fresh=192 torn=1 first tear at good read 198 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (13290 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=101034 good=42274 fresh=33023 torn=1 first tear at good read 42274 ms=25 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=35478559 good=10000000 fresh=8005295 torn=0 first tear at good read none ms=8926 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=10 good=10 fresh=9 torn=1 first tear at good read 10 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (10483 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=316245 good=125104 fresh=117425 torn=1 first tear at good read 125104 ms=49 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=62125650 good=10000000 fresh=4635383 torn=0 first tear at good read none ms=17269 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=12197 good=5613 fresh=4541 torn=1 first tear at good read 5613 ms=4 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (18855 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=684924 good=238514 fresh=197180 torn=1 first tear at good read 238514 ms=165 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=38481546 good=10000000 fresh=5941783 torn=0 first tear at good read none ms=10156 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=719 good=719 fresh=686 torn=1 first tear at good read 719 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (11888 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=484698 good=190031 fresh=156569 torn=1 first tear at good read 190031 ms=114 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=37220221 good=10000000 fresh=7948559 torn=0 first tear at good read none ms=8941 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (10690 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=1904622 good=717399 fresh=640018 torn=1 first tear at good read 717399 ms=429 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=34031048 good=10000000 fresh=8364014 torn=0 first tear at good read none ms=7989 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=196 good=183 fresh=153 torn=1 first tear at good read 183 ms=1 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (9915 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=408966 good=179267 fresh=162379 torn=1 first tear at good read 179267 ms=73 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=62021674 good=10000000 fresh=6990904 torn=0 first tear at good read none ms=16474 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (17927 ms)
+50784656386 | frame-tear (macos-latest) | FT oldText: reads=240072 good=107464 fresh=88823 torn=1 first tear at good read 107464 ms=49 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT live: reads=38449624 good=10000000 fresh=6720555 torn=0 first tear at good read none ms=9941 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT noCheck: reads=43 good=43 fresh=43 torn=1 first tear at good read 43 ms=1 arch=arm64
+50784656386 | frame-tear (macos-latest) | FT ok (11488 ms)
+50853581931 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=13551820 good=2000000 fresh=1942941 torn=0 first tear at good read none ms=1614 arch=x64
+50853581931 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50853581931 | test (ubuntu-latest, node 26.8.2) | FT live: reads=116359168 good=8324000 fresh=7943161 torn=0 first tear at good read none ms=20001 arch=x64
+50853581931 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=518 good=511 fresh=481 torn=1 first tear at good read 511 ms=0 arch=x64
+50853581931 | test (ubuntu-latest, node 26.8.2) | FT ok
+50853581931 | test (ubuntu-latest, node 22) | FT oldText: reads=11704097 good=2000000 fresh=1950906 torn=0 first tear at good read none ms=2383 arch=x64
+50853581931 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50853581931 | test (ubuntu-latest, node 22) | FT live: reads=140476416 good=6366463 fresh=6079529 torn=0 first tear at good read none ms=20001 arch=x64
+50853581931 | test (ubuntu-latest, node 22) | FT noCheck: reads=9 good=9 fresh=9 torn=1 first tear at good read 9 ms=0 arch=x64
+50853581931 | test (ubuntu-latest, node 22) | FT ok
+50853581931 | test (ubuntu-latest, node 24) | FT oldText: reads=17280641 good=2000000 fresh=1941806 torn=0 first tear at good read none ms=3247 arch=x64
+50853581931 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50853581931 | test (ubuntu-latest, node 24) | FT live: reads=101285888 good=2240451 fresh=1971270 torn=0 first tear at good read none ms=20001 arch=x64
+50853581931 | test (ubuntu-latest, node 24) | FT noCheck: reads=446 good=345 fresh=344 torn=1 first tear at good read 345 ms=1 arch=x64
+50853581931 | test (ubuntu-latest, node 24) | FT ok
+50853581931 | test (macos-latest, node 26) | FT oldText: reads=158784 good=47896 fresh=39139 torn=1 first tear at good read 47896 ms=41 arch=arm64
+50853581931 | test (macos-latest, node 26) | FT live: reads=32624249 good=10000000 fresh=8165054 torn=0 first tear at good read none ms=7127 arch=arm64
+50853581931 | test (macos-latest, node 26) | FT noCheck: reads=129 good=129 fresh=119 torn=1 first tear at good read 129 ms=0 arch=arm64
+50853581931 | test (macos-latest, node 26) | FT ok
+50896386215 | test (macos-latest, node 26.8.2) | FT oldText: reads=249208 good=82890 fresh=68238 torn=1 first tear at good read 82890 ms=43 arch=arm64
+50896386215 | test (macos-latest, node 26.8.2) | FT live: reads=26774329 good=10000000 fresh=8331974 torn=0 first tear at good read none ms=5039 arch=arm64
+50896386215 | test (macos-latest, node 26.8.2) | FT noCheck: reads=10155 good=8747 fresh=5679 torn=1 first tear at good read 8747 ms=2 arch=arm64
+50896386215 | test (macos-latest, node 26.8.2) | FT ok
+50896386215 | test (macos-latest, node 26) | FT oldText: reads=165955 good=84455 fresh=59758 torn=1 first tear at good read 84455 ms=120 arch=arm64
+50896386215 | test (macos-latest, node 26) | FT live: reads=34474691 good=10000000 fresh=5917678 torn=0 first tear at good read none ms=8270 arch=arm64
+50896386215 | test (macos-latest, node 26) | FT noCheck: reads=170 good=159 fresh=150 torn=1 first tear at good read 159 ms=1 arch=arm64
+50896386215 | test (macos-latest, node 26) | FT ok
+50896386215 | test (ubuntu-latest, node 24) | FT oldText: reads=7952373 good=2000000 fresh=1987708 torn=0 first tear at good read none ms=1091 arch=x64
+50896386215 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50896386215 | test (ubuntu-latest, node 24) | FT live: reads=17660811 good=10000000 fresh=9983265 torn=0 first tear at good read none ms=2268 arch=x64
+50896386215 | test (ubuntu-latest, node 24) | FT noCheck: reads=422 good=421 fresh=355 torn=1 first tear at good read 421 ms=1 arch=x64
+50896386215 | test (ubuntu-latest, node 24) | FT ok
+50896386215 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=13576934 good=2000000 fresh=1850992 torn=0 first tear at good read none ms=2711 arch=x64
+50896386215 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50896386215 | test (ubuntu-latest, node 26.8.2) | FT live: reads=67371954 good=10000000 fresh=9689592 torn=0 first tear at good read none ms=14024 arch=x64
+50896386215 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=0 arch=x64
+50896386215 | test (ubuntu-latest, node 26.8.2) | FT ok
+50896386215 | test (macos-latest, node 22) | FT oldText: reads=779993 good=322815 fresh=250924 torn=1 first tear at good read 322815 ms=123 arch=arm64
+50896386215 | test (macos-latest, node 22) | FT live: reads=62607051 good=10000000 fresh=2635247 torn=0 first tear at good read none ms=16012 arch=arm64
+50896386215 | test (macos-latest, node 22) | FT noCheck: reads=839 good=770 fresh=749 torn=1 first tear at good read 770 ms=1 arch=arm64
+50896386215 | test (macos-latest, node 22) | FT ok
+50896386215 | test (ubuntu-latest, node 26) | FT oldText: reads=11297801 good=2000000 fresh=1986472 torn=0 first tear at good read none ms=1319 arch=x64
+50896386215 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50896386215 | test (ubuntu-latest, node 26) | FT live: reads=96625335 good=10000000 fresh=9680618 torn=0 first tear at good read none ms=12057 arch=x64
+50896386215 | test (ubuntu-latest, node 26) | FT noCheck: reads=11384 good=10389 fresh=8892 torn=1 first tear at good read 10389 ms=4 arch=x64
+50896386215 | test (ubuntu-latest, node 26) | FT ok
+50896386215 | test (ubuntu-latest, node 22) | FT oldText: reads=46305420 good=2000000 fresh=1968870 torn=0 first tear at good read none ms=6569 arch=x64
+50896386215 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50896386215 | test (ubuntu-latest, node 22) | FT live: reads=87900160 good=4374068 fresh=4241407 torn=0 first tear at good read none ms=20001 arch=x64
+50896386215 | test (ubuntu-latest, node 22) | FT noCheck: reads=1396 good=1295 fresh=842 torn=1 first tear at good read 1295 ms=1 arch=x64
+50896386215 | test (ubuntu-latest, node 22) | FT ok
+50896386215 | test (macos-latest, node 24) | FT oldText: reads=126978 good=75935 fresh=62254 torn=1 first tear at good read 75935 ms=24 arch=arm64
+50896386215 | test (macos-latest, node 24) | FT live: reads=82042880 good=9685700 fresh=3652668 torn=0 first tear at good read none ms=20002 arch=arm64
+50896386215 | test (macos-latest, node 24) | FT noCheck: reads=3265 good=899 fresh=775 torn=1 first tear at good read 899 ms=1 arch=arm64
+50896386215 | test (macos-latest, node 24) | FT ok
+50902821746 | test (macos-latest, node 22) | FT oldText: reads=2084189 good=1470221 fresh=1434598 torn=1 first tear at good read 1470221 ms=288 arch=arm64
+50902821746 | test (macos-latest, node 22) | FT live: reads=19482193 good=10000000 fresh=9266868 torn=0 first tear at good read none ms=3582 arch=arm64
+50902821746 | test (macos-latest, node 22) | FT noCheck: reads=15861 good=15849 fresh=1333 torn=1 first tear at good read 15849 ms=8 arch=arm64
+50902821746 | test (macos-latest, node 22) | FT ok
+50902821746 | test (ubuntu-latest, node 24) | FT oldText: reads=17491643 good=2000000 fresh=1936383 torn=0 first tear at good read none ms=2750 arch=x64
+50902821746 | test (ubuntu-latest, node 24) | FT oldText: not provable here (x64)
+50902821746 | test (ubuntu-latest, node 24) | FT live: reads=104685568 good=2543455 fresh=2207757 torn=0 first tear at good read none ms=20002 arch=x64
+50902821746 | test (ubuntu-latest, node 24) | FT noCheck: reads=8197 good=6082 fresh=5687 torn=1 first tear at good read 6082 ms=2 arch=x64
+50902821746 | test (ubuntu-latest, node 24) | FT ok
+50902821746 | test (ubuntu-latest, node 26) | FT oldText: reads=13192437 good=2000000 fresh=1965445 torn=0 first tear at good read none ms=2199 arch=x64
+50902821746 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+50902821746 | test (ubuntu-latest, node 26) | FT live: reads=64822905 good=10000000 fresh=9703472 torn=0 first tear at good read none ms=9980 arch=x64
+50902821746 | test (ubuntu-latest, node 26) | FT noCheck: reads=425 good=390 fresh=389 torn=1 first tear at good read 390 ms=1 arch=x64
+50902821746 | test (ubuntu-latest, node 26) | FT ok
+50902821746 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=4900997 good=2000000 fresh=1987433 torn=0 first tear at good read none ms=611 arch=x64
+50902821746 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+50902821746 | test (ubuntu-latest, node 26.8.2) | FT live: reads=20763588 good=10000000 fresh=9953259 torn=0 first tear at good read none ms=2896 arch=x64
+50902821746 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=5017 good=4681 fresh=3345 torn=1 first tear at good read 4681 ms=2 arch=x64
+50902821746 | test (ubuntu-latest, node 26.8.2) | FT ok
+50902821746 | test (macos-latest, node 26) | FT oldText: reads=186557 good=88090 fresh=67275 torn=1 first tear at good read 88090 ms=34 arch=arm64
+50902821746 | test (macos-latest, node 26) | FT live: reads=37269735 good=10000000 fresh=6886763 torn=0 first tear at good read none ms=8932 arch=arm64
+50902821746 | test (macos-latest, node 26) | FT noCheck: reads=1 good=1 fresh=1 torn=1 first tear at good read 1 ms=1 arch=arm64
+50902821746 | test (macos-latest, node 26) | FT ok
+50902821746 | test (ubuntu-latest, node 22) | FT oldText: reads=10016937 good=2000000 fresh=1571043 torn=0 first tear at good read none ms=2413 arch=x64
+50902821746 | test (ubuntu-latest, node 22) | FT oldText: not provable here (x64)
+50902821746 | test (ubuntu-latest, node 22) | FT live: reads=54583834 good=10000000 fresh=9368226 torn=0 first tear at good read none ms=14215 arch=x64
+50902821746 | test (ubuntu-latest, node 22) | FT noCheck: reads=49089 good=37924 fresh=35491 torn=1 first tear at good read 37924 ms=17 arch=x64
+50902821746 | test (ubuntu-latest, node 22) | FT ok
+50902821746 | test (macos-latest, node 24) | FT oldText: reads=2359067 good=1094383 fresh=1008300 torn=1 first tear at good read 1094383 ms=415 arch=arm64
+50902821746 | test (macos-latest, node 24) | FT live: reads=26364881 good=10000000 fresh=9498039 torn=0 first tear at good read none ms=4938 arch=arm64
+50902821746 | test (macos-latest, node 24) | FT noCheck: reads=1147 good=1143 fresh=1041 torn=1 first tear at good read 1143 ms=1 arch=arm64
+50902821746 | test (macos-latest, node 24) | FT ok
+50902821746 | test (macos-latest, node 26.8.2) | FT oldText: reads=1817186 good=920279 fresh=687458 torn=1 first tear at good read 920279 ms=329 arch=arm64
+50902821746 | test (macos-latest, node 26.8.2) | FT live: reads=78413824 good=9644289 fresh=1982950 torn=0 first tear at good read none ms=20002 arch=arm64
+50902821746 | test (macos-latest, node 26.8.2) | FT noCheck: reads=296 good=296 fresh=296 torn=1 first tear at good read 296 ms=0 arch=arm64
+50902821746 | test (macos-latest, node 26.8.2) | FT ok
+51093155350 | test (ubuntu-latest, node 26.8.2) | FT oldText: reads=16802306 good=2000000 fresh=1936077 torn=0 first tear at good read none ms=3265 arch=x64
+51093155350 | test (ubuntu-latest, node 26.8.2) | FT oldText: not provable here (x64)
+51093155350 | test (ubuntu-latest, node 26.8.2) | FT live: reads=52772864 good=2390605 fresh=2021473 torn=0 first tear at good read none ms=20004 arch=x64
+51093155350 | test (ubuntu-latest, node 26.8.2) | FT noCheck: reads=11746 good=9277 fresh=5900 torn=1 first tear at good read 9277 ms=5 arch=x64
+51093155350 | test (ubuntu-latest, node 26.8.2) | FT ok
+51094069267 | test (ubuntu-latest, node 26) | FT oldText: reads=19077735 good=2000000 fresh=1927309 torn=0 first tear at good read none ms=4098 arch=x64
+51094069267 | test (ubuntu-latest, node 26) | FT oldText: not provable here (x64)
+51094069267 | test (ubuntu-latest, node 26) | FT live: reads=74727424 good=2478154 fresh=2168109 torn=0 first tear at good read none ms=20003 arch=x64
+51094069267 | test (ubuntu-latest, node 26) | FT noCheck: reads=5890 good=5253 fresh=4285 torn=1 first tear at good read 5253 ms=2 arch=x64
+51094069267 | test (ubuntu-latest, node 26) | FT ok
