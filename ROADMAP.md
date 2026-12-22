@@ -1,9 +1,9 @@
 # lite-worker roadmap
 
-Baseline: 1.6.0 (tag `v1.6.0`, `Worker.js` sha256 `ff9a4777`) is the last release:
-the fixes of wave 8 and of its prerelease audit (CHANGELOG [1.6.0]). The release
-before it is 1.5.0 (`ab1e9ca`, `Worker.js` sha256 `9ee37b9a`): the SPSC mailbox of
-track M (M3 done, M4 measured).
+Baseline: 1.6.1 (tag `v1.6.1`, `Worker.js` sha256 `94848612`) is the last release:
+the fixes of wave 9 (CHANGELOG [1.6.1]). Before it: 1.6.0 (`62b3b73`, `Worker.js`
+sha256 `ff9a4777`), the fixes of wave 8 and of its prerelease audit, and 1.5.0
+(`ab1e9ca`, `9ee37b9a`), the SPSC mailbox of track M (M3 done, M4 measured).
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -16,7 +16,8 @@ Decision record: `decisions/0002-mailbox.md` (2026-10-18).
 
 ## Credit
 
-Track M is built on **Dmitry Vyukov's bounded MPMC queue** (1024cores.net,
+Track M is built on **Dmitry Vyukov's bounded MPMC queue** ([archived
+page](https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue) of 1024cores.net,
 "Bounded MPMC queue", circa 2010-2011; his C++ code is under a Simplified BSD
 license, (c) 2010-2011 Dmitry Vyukov). The per-cell sequence number, the one
 CAS per operation, and the bounded, fail-on-overflow array design are his.
@@ -24,7 +25,7 @@ Every artifact that ships his queue (M5: source header, README, llms.txt, CHANGE
 entry, ADR) will name him and link his page; the SPSC lanes of 1.5.0 do not use it
 and credit Lamport and Adenot (below). See `RESEARCH.md` section 0 and
 decisions/0002 M-11. The license check at the source (E2) passed on 2026-10-18
-(maintainer, at 1024cores.net).
+(maintainer, at 1024cores.net; that site has lapsed since, use the archived page).
 Single-producer lanes credit Leslie Lamport's SPSC ring (1983) and Paul
 Adenot's `ringbuf.js`.
 
@@ -165,7 +166,7 @@ From `RESEARCH.md` section 3:
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 (`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
 `test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
-`test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`; 831 tests),
+`test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`; 878 tests),
 `npm run torture` (`node --expose-gc test/torture.mjs`, 24 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:

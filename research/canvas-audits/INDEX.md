@@ -199,4 +199,4 @@ The line of a `.gz` file is that of the unpacked text.
 | C115 | 8 | Chromium in the same job: 34 of 34 | `hosted/ci-50896386215-browser.log.gz:747` | ff9a4777 | REPORTED |
 | C116 | 8 | with the changed test: 34 of 34 on the same engine | `tally/tally.txt:59` | ff9a4777 (51c8802) | REPORTED |
 | C117 | 8 | and in each later hosted run that got that far, 36 of 36 | `tally/tally.txt:63` | 8c37fbbe (51becc0) the last | REPORTED |
-| C118 | 8 | what the CHANGELOG says of it now | `../../CHANGELOG.md, [Unreleased]` | - | text |
+| C118 | 8 | what the CHANGELOG says of it now | `../../CHANGELOG.md, [1.6.1]` | - | text |

@@ -34,7 +34,7 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
 
 ## Core API (main thread)
 
-- `VERSION: string` -- the package version constant (currently `"1.6.0"`), kept in
+- `VERSION: string` -- the package version constant (currently `"1.6.1"`), kept in
   three-place sync with package.json and CHANGELOG.md. Named export from Worker.js.
 - `defineWorker(moduleFn, options?) -> WorkerHandle`
   - `moduleFn(ctx)` is `.toString()`-serialized into a Blob URL. It MUST be
@@ -174,11 +174,13 @@ of queueing, so a slow consumer cannot make memory grow.
   also while you read it, and nothing tells you; a higher `count` only makes that later.
   In both modes do NOT hold the view across a yield; use readInto(dst) for data you keep
   or compare.
-- `dropped`: shared mode counts, at each read, the frames published since this consumer
-  attached that it never saw; the ring counts frames replaced before they were read. It goes
-  on over every move and takes in what was not read. The lag is taken mod 2^32.
-  A `read()` that meets a publish can leave `hasNew` true for the frame it just gave;
-  `readInto()` does not.
+- `dropped`: shared mode counts, at each read, the frames published since this consumer attached
+  that it never saw; the ring counts frames replaced before they were read. It goes on over
+  every move and takes in what was not read. Not counted: a frame an old ring producer sends
+  after the consumer has gone over to the next, shared one, and a ring frame that was sent away
+  if read() was called on the empty view (probes; LEDGER E23). The lag is taken mod 2^32. A
+  `read()` that meets a publish can leave `hasNew` true for the frame it just gave; `readInto()`
+  does not.
 - Replacing an end, on the same transport:
   * consumer: dispose() it, build the next. On the ring the buffer it held is lost, and so
     are the frames on their way unless the next one is built before they arrive;
@@ -194,10 +196,10 @@ of queueing, so a slow consumer cannot make memory grow.
     built after it miss the frame and lose the frame they hold until the next one: read() gives
     an empty view, readInto() returns false and hasNew is false. 1.5.0 and before: the channel
     could stop.
-  * Do NOT transfer a frame's buffer yourself: it belongs to the channel; copy with
-    readInto(). A buffer you send away is lost until the next consumer is built, or one of
-    two (one that had a frame) is disposed: after `count` of them produce() returns false,
-    with no error.
+  * Do NOT transfer a frame's buffer yourself: it belongs to the channel; copy with readInto().
+    A buffer you send away is lost until the next consumer is built, or one of two (one that had
+    a frame) is disposed: when `count` - 1 of them are gone, one more frame arrives and then
+    produce() returns false, with no error (probe; LEDGER E18).
   * producer: dispose() the old one, before or after building the next, or terminate() +
     spawn(). A kept consumer then reads the new one. Shared mode: read() gives the old last
     frame until the new producer is attached, then null until its first frame; `received`
@@ -252,13 +254,15 @@ the producer sends its newest frame again, on the ring).
   and the consumer stays on the transferable ring.
 - Requires cross-origin isolation in browsers: COOP: same-origin + COEP: require-corp,
   and cross-origin embeds must send CORP/CORS. A real deployment tax; opt in knowingly.
-- Feature-detected: falls back to the transferable ring when SAB is missing,
-  crossOriginIsolated === false, or the transport has no typed plane. Ring is default.
+- Feature-detected: falls back to the transferable ring when SAB is missing, crossOriginIsolated
+  === false, or the transport has no typed plane. Ring is default. Exception: a consumer with no
+  memory left for its views throws where the offer arrives and reads no frame, while produce()
+  returns true: dispose() it and build it again (probes; LEDGER F36).
 - Measured (`npm run gate`; reported, not gated, one unpaired reading per run): shared ran at
   about 1.2-1.7x the ring's throughput in some 40 runs of December 2026 on one Apple M4 Pro, up
   to about 2.1x in August (machine- and load-dependent, not a fixed figure). NOTE retention is
   NOT lower -- the ring's per-hop view header is transient garbage, not retained: the gate reads
-  0.13 B/frame for the ring and 0.65 for shared (1.6.0, 2026-12-21), both far under its 8 B/frame
+  0.13 B/frame for the ring and 0.65 for shared (1.6.1, 2026-12-22), both far under its 8 B/frame
   limit. The win is throughput + no message traffic, not retained bytes.
 
 ## mailbox (since 1.5.0) -- lossless, bounded records
@@ -440,9 +444,9 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   SharedArrayBuffer is sent as shared memory, not transferred). A SharedArrayBuffer
   frameChannel mode shipped in v1.3.0 (opt-in, needs COOP/COEP); see "Shared mode".
   mailbox uses shared memory under the same condition and messages otherwise.
-- No Blob URL leak: the object URL is revoked as soon as the Worker constructor returns
-  or throws (the script is not promised to be fetched by then; the worker still starts in
-  Chromium 151 and 156, Chrome 159, Safari 27.2 and Playwright's Firefox 153 build), so
+- No Blob URL leak: the object URL is revoked as soon as the Worker constructor returns or
+  throws (the script is not promised to be fetched by then; in our runs the worker still started
+  in Chromium 151 and 156, Chrome 159, Safari 27.2 and Playwright's Firefox 153 build), so
   short-lived workers do not pile up object URLs. `destroy()` still frees the worker thread.
 - A failed start is recognised only by a plain `error` event (the CSP blocks the worker, or
   a "module" worker does not parse): later call()s then reject at once, until terminate() +

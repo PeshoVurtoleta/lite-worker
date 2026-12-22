@@ -5,16 +5,16 @@ All notable changes to `@zakkster/lite-worker` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.6.1] - 2026-12-22
 
 ### Fixed
 
 - `frameChannel`: `dispose()` inside the `fill()` of a ring producer makes that `produce()`
   return `false` and nothing is sent; the frame was sent. A throw after it keeps no buffer.
 - `frameChannel`: a ring consumer whose frame has been sent away (an earlier consumer's
-  `onFrame` threw, or your code transferred the buffer) has `readInto()` and `hasNew`
-  `false` until the next frame. `readInto()` threw a `TypeError`, and `hasNew` could stay
-  `true`. `read()` still gives an empty view until then.
+  `onFrame` threw; also after your code transferred the buffer, seen in a probe, not pinned by a
+  test) has `readInto()` and `hasNew` `false` until the next frame. `readInto()` threw a
+  `TypeError`, and `hasNew` could stay `true`. `read()` still gives an empty view until then.
 - `frameChannel`: `dropped` counts a lag of 2^31 to 2^32 - 1 frames, at a read and at a move,
   and no longer one too few after a switch to the ring at exactly 2^32 published frames. At
   exactly 2^32 the newest frame is still not sent again.
@@ -26,12 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `view === null`), or `push()` returned `FULL` for ever, on fixed lanes too.
 - `mailbox`: a consumer that threw at the stack limit as the offer came in no longer takes the
   same producer twice. Accepted records were lost, or `dispose()` told the producer nothing.
-- `destroy()` that threw can be called again, and that call ends the rest. This broke in 1.6.0,
-  where the second call did nothing. The worker could keep running, with a `call()` pending for
-  ever, mailbox lanes open (`push()` returned 0 for records nobody reads) and `frameChannel`
-  consumers never told. It takes a throw at the stack limit, or a Worker whose own `terminate()`
-  throws, once is enough: a fake or a polyfill, a browser's own does not. While it throws, each
-  `destroy()` now throws too.
+- `destroy()` that threw can be called again, and that call ends the rest (LEDGER B41 and E19
+  name what can stay). This broke in 1.6.0, where the second call did nothing. The worker could
+  keep running, with a `call()` pending for ever, mailbox lanes open (`push()` returned 0 for
+  records nobody reads) and `frameChannel` consumers never told. It takes a throw at the stack
+  limit, or a Worker whose own `terminate()` throws, once is enough: a fake or a polyfill. While
+  it throws, each `destroy()` now throws too. A `destroy()` on a handle that is already
+  destroyed now goes through the teardown again: nothing is ended twice, but a `terminate()` of
+  your own on the handle is called each time (seen in a probe, not pinned by a test; LEDGER
+  B41).
 - `terminate()` that threw: the next `terminate()` or `destroy()` also ends the canvas adoption.
   Its listeners stayed.
 - `adoptCanvas()` puts no listeners on the page when posting the canvas ended the worker (a
@@ -39,18 +42,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- README and llms.txt: `npm run gate` reads 0.13 B retained per frame on the ring and 0.65 in
-  shared mode (1.6.0); the text said about 0 and 0.2 to 0.3. Both are far under the gate's 8 B.
-  The speed of shared mode against the ring is worded as reported, not gated.
-- README and llms.txt: a worker whose Blob URL is already revoked also starts in Chrome 159,
-  Safari 27.2 and Playwright's Firefox 153 build; the text said only Chromium was tested.
-- README and `bench/RESULTS.md`: the size is measured on 1.6.0: 12.6 KB minified and gzipped,
-  9.7 KB with `mailbox` alone (it was 11.4 and 9.1 on the engine of 1.5.0).
+- README and llms.txt: `npm run gate` read 0.13 B retained per frame on the ring and 0.65 in
+  shared mode (1.6.1, 3 runs on 2026-12-22; 1.6.0 read the same); the text said about 0 and 0.2
+  to 0.3. Both are far under the gate's 8 B. The speed of shared mode against the ring is worded
+  as reported, not gated.
+- README and llms.txt: a worker whose Blob URL is already revoked also started in Chrome 159
+  and Safari 27.2 (by hand) and in Playwright's Firefox 153 build, 3 runs each on 2026-12-17 on
+  the engine of 1.5.0; the text said only Chromium was tested.
+- README and `bench/RESULTS.md`: the size is measured on 1.6.1: 12.8 KB minified and gzipped,
+  9.8 KB with `mailbox` alone. The text gave 11.4 and 9.1, the engine of 1.5.0; 1.6.0 is 12.6
+  and 9.7.
 - README, llms.txt and `bench/RESULTS.md`: the figures of the message fallback and of `call()`
   name their engine, that of 1.5.0. They were not measured again after 1.6.0 changed the
   message dispatch.
 - README, llms.txt and the typings: `mode` of a mailbox producer whose consumer could not map
-  the shared memory stays as configured.
+  the shared memory stays as configured (seen in a probe, not pinned by a test).
+- README, llms.txt and the typings: a `frameChannel` consumer with no memory left for its views
+  reads no frame until it is built again; `dropped` does not count a frame that an old ring
+  producer sends after the move to shared memory. Both are as in 1.6.0 (seen in probes, not
+  pinned by a test; LEDGER F36, E23).
+- README and llms.txt: a ring stops one frame after `count` - 1 buffers were sent away (seen in a
+  probe, not pinned by a test; LEDGER E18); the text, also under 1.6.0 below, said after `count`.
 
 ### Tests
 
@@ -65,8 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   show, and `dispose()` inside a shared `fill()` (W9-T-1 to 7; each fails on 1.5.0).
 - 8 new tests in `test/Worker.test.js` (W9-E2-1 to W9-E2-8).
 - `npm run browser`: the control of the row "canvas: no `frame()` delta is below 0" now fails on
-  every host. On the hosted Firefox run of 1.6.0 it passed on the old code: a leg now hands the
-  loop a `requestAnimationFrame` time 1000 s back.
+  the hosted runner too. On the hosted Firefox run of 1.6.0 it passed on the old code: a leg now
+  hands the loop a `requestAnimationFrame` time 1000 s back.
 - `npm run browser`: 2 more controls (36 on the isolated page, 29 on the plain one). One removes
   the new loop start of `resume()`; one lets the throw of an old adoption's teardown leave the
   new canvas unwired.
@@ -903,6 +915,7 @@ Initial release -- the inline worker core.
 - Phosphor oscilloscope demo: off-thread waveform synthesis with double-buffered
   transferable ping-pong and a zero-allocation render loop.
 
+[1.6.1]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.6.1
 [1.6.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.6.0
 [1.5.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.5.0
 [1.4.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.4.0

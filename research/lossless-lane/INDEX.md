@@ -79,7 +79,7 @@ own reports are not published here. What this article uses from them, in our wor
 | A16 | 1 | Firefox: batches 1.45 .. 1.48 | `../../bench/results/mailbox-ab.md:729` | bench 6e2f80b2 | REPORTED |
 | A17 | 1 | an unbounded arm's rate includes the time after its producer stopped, which favours postMessage | `../../bench/results/mailbox-ab.md:1047` | bench 6e2f80b2 | REPORTED |
 | A18 | 3 | every accepted record once and in order (real workers, both browsers) | `release-gate/browser.log:83` | 1.6.0 ff9a4777 | DETERMINISTIC |
-| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:545` | 082daed | REPORTED |
+| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:548` | 082daed | REPORTED |
 | A20 | 3 | E1: a wrong position inside the valid range: 7 and 8 never delivered, no code says so | `probes/limits/limit-e1-ff9a4777.log:3` | 1.6.0 ff9a4777 | REPORTED |
 | A21 | 3 | E1, the same on the build after it | `probes/limits/limit-e1-64dc30e0.log:3` | 64dc30e0 | REPORTED |
 | A22 | 3 | E1, control: a value outside the range ends the lane (code 4, RETIRED) | `probes/limits/limit-e1-ff9a4777.log:5` | 1.6.0 ff9a4777 | REPORTED |
@@ -91,7 +91,7 @@ own reports are not published here. What this article uses from them, in our wor
 | A28 | 4 | a producer that dies after its claim: 0 received, the queue stuck at 1,024 (run 1) | `probes/wedge/wedge-first-1.log:2` | prototype | REPORTED |
 | A29 | 4 | a producer that dies after its claim: 0 received, the queue stuck at 1,024 (run 2) | `probes/wedge/wedge-first-2.log:2` | prototype | REPORTED |
 | A30 | 4 | a producer that dies after its claim: 0 received, the queue stuck at 1,024 (run 3) | `probes/wedge/wedge-first-3.log:2` | prototype | REPORTED |
-| A31 | 4 | prior art: Vyukov, Lamport 1983, Adenot's ringbuf.js | `../../decisions/0002-mailbox.md:82` | - | credit |
+| A31 | 4 | prior art: Vyukov, Lamport 1983, Adenot's ringbuf.js | `../../decisions/0002-mailbox.md:411` | - | credit |
 | A32 | 5 | 8,738 of 20,000 consumers asleep for ever with the proposed order | `probes/wake/p1-wake-model.txt:9` | model | REPORTED |
 | A33 | 5 | 0 of 20,000 with the order that shipped | `probes/wake/p1-wake-model.txt:10` | model | REPORTED |
 | A34 | 5 | "wake if it was empty": 3 stuck end states | `probes/wake/f3-wake-model.log:2` | model | DETERMINISTIC (model) |
@@ -213,4 +213,4 @@ own reports are not published here. What this article uses from them, in our wor
 | A150 | 6 | Firefox, round 3, b-ref, at once: 49973514 records delivered, longest frame 146.9 ms | `probes/browser-wake/wake3d-firefox.txt:17` | prototypes, one session | REPORTED, PRELIMINARY |
 | A151 | 6 | Firefox, round 3, c, a task of its own: 31543673 records delivered, longest frame 66.6 ms | `probes/browser-wake/wake3d-firefox.txt:18` | prototypes, one session | REPORTED, PRELIMINARY |
 | A152 | 10 | no sabcom write timed out in the speed tests: 0 invalid runs (one of nine such logs) | `bench-logs/out/s1-node-1.txt:25` | bench 6e2f80b2 | REPORTED |
-| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:1980` | prototype, the same at 9ce3052 | REPORTED |
+| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2020` | prototype, the same at 9ce3052 | REPORTED |

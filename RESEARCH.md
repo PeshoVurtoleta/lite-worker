@@ -3,7 +3,7 @@
 - **Status:** research record, not a plan. The plan is `ROADMAP.md` (track M);
   the settled design is `decisions/0002-mailbox.md` (2026-10-18). Notes
   marked "Settled 2026-10-18" are later additions; the rest is the record.
-- **Status at 1.6.0 (2026-12-22):** the SPSC lanes shipped (1.5.0, `mailbox()`);
+- **Status at 1.6.1 (2026-12-22):** the SPSC lanes shipped (1.5.0, `mailbox()`);
   the MPMC queue (M5) is not built. Where the record and what shipped differ, a
   "Superseded" note says so (4.1, 4.2, 4.9, 5.1, 5.2, 7.2, 8). The record itself
   is not rewritten.
@@ -465,8 +465,10 @@ and the caller drives `drain()`. In 3, an SPSC lane's slab has no bitmap (4.9).
 ## 9. References
 
 - Dmitry Vyukov, "Bounded MPMC queue", 1024cores.net, lock-free algorithms /
-  queues: `https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue`
-  (code under Simplified BSD, (c) 2010-2011 Dmitry Vyukov).
+  queues, archived copy of 2025-11-23:
+  `https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue`
+  (code under Simplified BSD, (c) 2010-2011 Dmitry Vyukov). The site itself has lapsed:
+  on 2026-12-22 its address redirected to an unrelated host.
 - libcds, `cds::container::VyukovMPMCCycleQueue` documentation (records the
   "not lock-free in the official meaning" characterisation and the license):
   `https://libcds.sourceforge.net/doc/cds-api/classcds_1_1container_1_1_vyukov_m_p_m_c_cycle_queue.html`

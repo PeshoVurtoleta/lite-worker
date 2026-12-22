@@ -114,8 +114,8 @@ Audit rows V02, V04, V21, V22. No new message type and no new public surface.
   a consumer does not send back a frame whose buffer is detached (the other one, or the user, has sent it); a detached frame is not counted as held in the answer to a mark;
   `dispose()` of a ring consumer that had a frame posts one plain hello after its own teardown, so the producer asks and a consumer that is still here answers. `produce()`, `read()` and `readInto()` did not change.
   *Refused:* `dispose()` sends the frame back (it detaches the frame the other consumer is reading, and a view read before `dispose()`); a hello for every detached frame
-  (396 typed messages in 100 frames while two consumers live). *Limits:* a bare `{ send, onRaw }` cannot ask. A user who transfers a frame's buffer away loses it: after `count` of them
-  `produce()` is `false`, with no error, until the next consumer is built, or one of two (one that had a frame) is disposed. If an `onFrame` throws, consumers built later on that transport miss the frame.
+  (396 typed messages in 100 frames while two consumers live). *Limits:* a bare `{ send, onRaw }` cannot ask. A user who transfers a frame's buffer away loses it: when `count` - 1 of them
+  are gone, one more frame arrives and then `produce()` is `false`, with no error, until the next consumer is built, or one of two (one that had a frame) is disposed. If an `onFrame` throws, consumers built later on that transport miss the frame.
 - **W6C-F4, the publish order** is SEQ, PUB, FRAMES, SEQ. It was SEQ, PUB, SEQ, FRAMES: a `readInto()` between the last two gave a frame under the old number,
   and then gave it again. `read()` can still do that between PUB and FRAMES: loading PUB first would hide a frame instead.
 - **W6C-F5, `dropped`** counts from the consumer's attach, also before its first read, and goes on at a move: the old producer's unread frames are added.

@@ -1,6 +1,6 @@
 # Results: the mailbox against postMessage, Comlink, ringbuf.js and sabcom
 
-Measured on 2026-12-17 on one machine; the last section, bytes per message, on 2026-12-21, and the sizes of scenario 6 on 2026-12-22, on the same one, each with its own builds and runs. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
+Measured on 2026-12-17 on one machine; the last section, bytes per message, on 2026-12-21 (its line on 1.6.1 on 2026-12-22), and the sizes of scenario 6 on 2026-12-22, on the same one, each with its own builds and runs. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
 
 Every ratio is printed here, also where lite-worker loses. The two reports these tables were cut from, word for word, with long frames, CPU per thread, GC events, refusals and the idle row:
 [`results/mailbox-ab.md`](results/mailbox-ab.md) and [`results/compare.md`](results/compare.md). No measured number in a table is typed by hand. Scenario 6 is the output of `compare/size.mjs`, and the last section is cut from the log of a probe of its own.
@@ -614,9 +614,9 @@ esbuild 0.28.2, Node v26.8.2, zlib 1.2.12, gzip level 9. Bytes.
 
 | Library | What is imported | min | min + gzip | licence comments in min |
 |---|---|---:|---:|---:|
-| lite-worker | whole module | 35056 | 12623 | 497 |
-| lite-worker | mailbox | 26919 | 9694 | 497 |
-| lite-worker | defineWorker | 34998 | 12590 | 497 |
+| lite-worker | whole module | 35445 | 12763 | 497 |
+| lite-worker | mailbox | 27301 | 9822 | 497 |
+| lite-worker | defineWorker | 35387 | 12731 | 497 |
 | comlink | whole module | 4400 | 1996 | 88 |
 | comlink | wrap + expose | 4088 | 1887 | 88 |
 | ringbuf | whole module | 5230 | 1467 | 0 |
@@ -628,7 +628,7 @@ Comlink, ringbuf.js and sabcom ship an ESM build and a CommonJS or UMD build, li
 
 | Library | Version | Licence | Runtime dependencies | sha256 of the module |
 |---|---|---|---|---|
-| lite-worker | 1.6.0 | MIT | 0 | ff9a47776811e6ac491feca5ed163f0d4a556d8c31b585978f7aa4c8e1732549 |
+| lite-worker | 1.6.1 | MIT | 0 | 94848612f11a16d26b4d7052facbca789ce93be5e62abbf6eddc172a11fc01ad |
 | comlink | 4.4.2 | Apache-2.0 | 0 | ba9d0de49a44aa9f42c70d6e98e2f00ef3836ca11b785dccd707917d6a4c719b |
 | ringbuf | 0.4.0 | MPL-2.0 | 0 | 7e7d18cf45872b3c45bbd600b721daeeae0c80dab1b1a5b95b7a9d52c5716beb |
 | sabcom | 0.1.232 | Apache-2.0 | 0 | c6689a59d43dd3109ea13f5253ad867032393ceb1b3185c689abba4aee3fdfc6 |
@@ -636,7 +636,7 @@ Comlink, ringbuf.js and sabcom ship an ESM build and a CommonJS or UMD build, li
 | Library | To set up | | Source |
 |---|---|---|---|
 | lite-worker | headers | none; COOP and COEP for the shared-memory path, without them records go as messages | README.md:351 |
-| lite-worker | worker file | none: the worker is a function, which cannot use anything around it | README.md:542 |
+| lite-worker | worker file | none: the worker is a function, which cannot use anything around it | README.md:543 |
 | lite-worker | receiving | a callback: watch() wakes by itself, or drain() in the application's own loop | README.md:449 |
 | comlink | headers | none: its README asks for none | README.md says nothing about it |
 | comlink | worker file | yes | README.md:41 |
@@ -667,4 +667,5 @@ What the library's own dispatch allocates when a message arrives, 1.5.0 beside 1
 - The reply row ends at the lookup of the call: no `call()` was waiting, so settling its promise is not in it either. A `call()` that arrives in the worker was not measured.
 - Node 26.8.2 with `--expose-gc --min-semi-space-size=64 --max-semi-space-size=64`, Apple M4 Pro, 2026-12-21 17:49 UTC, load average 1.06 and no other busy Node process.
 - Builds: `Worker.js` sha256 `9ee37b9a` (1.5.0) and `80f542ed` (commit d91ca26, before the release). The released 1.6.0 (`ff9a4777`) differs from the latter in one line only, the `VERSION` string.
-- The probe and its log are not in this repository; a script cut the table from the log.
+- The same probe on 1.6.1 (`94848612`) beside 1.6.0 (`ff9a4777`), 2026-12-22, 3 runs of each, load average 2.3, the same Node, flags and machine: 104.06 on both main-thread rows, 48.00 on the reply row, 168.05 to 168.07 on the two worker rows, on both builds.
+- The probe and the table's log are in `../research/lossless-lane/probes/receipt/` (`alloc.mjs`, `run-a.log`); a script cut the table from the log. The log of the 1.6.1 line is not in this repository.

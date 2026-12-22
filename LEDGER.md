@@ -50,6 +50,7 @@ A34, B33, B34 come from lane E5's aa3d5bc (R1, R12; DRAFTS.md), F25 to F28 from 
 B36 to B39, F29 and the closing of F25 to F28 come from wave 9 lane E's "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24" (Worker.js ab4be794, 2026-12-22).
 B40, F30 to F35 and the closing of F24 come from the same commit (Worker.js 64dc30e0, 2026-12-22).
 B41 comes from wave 9 lane E2 (Worker.js 8c37fbbe, 2026-12-22); C29, the updates of B34, B35, C28 and D40 from lane T's drafts; D42 and the update of D2 from lane D2's drafts; the corrected counts and wordings of that date from lane RV1's review (`.handoff/research-review/RV1/GAPS.md`); folded in by lane E2.
+E23, F36 and the last limits of B41 come from the prerelease audit of 1.6.1 (`.handoff/audit-w9/final/verify/VERDICTS.md`); folded in by lane Z9.
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -1078,7 +1079,7 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 **Refused.** The first design kept `_cv` until end() had run (10db9b0e, ae9d83de): a terminate() called from inside worker.terminate() then ran the canvas teardown early, and a spawn() in that teardown lost its worker, or its call(), lanes and channels, to the outer call. Law 7: the plan had not run it against re-entry; the reviewer's fuzz of old against new did.
 **Law 8.** terminate() and what it calls read neither `_dead` nor `_ending`.
 **Evidence.** 2026-12-22, Node v26.8.2, one run each, correctness only. `probe/det.mjs`, `probe/stackx.mjs` (logs `probe/e2b/fix/`; before: 64dc30e0; after: 3e485e4f): after a second destroy() that returns, nothing is open but the producer of E19. stack2.mjs, destroy rows with push() 0 after the second call: 405 before, 0 after (`stack2-old.log`, `stack2-new.log`). Gates: Worker.test.js W9-E2-1 to -8, all red on 64dc30e0; 15 mutants, all dead (`probe/mkmut3.mjs`, `probe/e2b/fix/mut-*.log`); mutant 12, no put-back when end() throws at its entry, dies only in W9-E2-8, at the stack limit (red in 10 of 10 runs, `review-e2b/NOTES.md`). Programs that behaved on 64dc30e0 and end with less open now: 5 of 69,888 (fuzz3.mjs, three new seeds x 40,000), none with more; all one kind: a post() that calls terminate(), with a spawn() later; 64dc30e0 then sent the next worker the size and visibility of a canvas it never got (`probe/wire3.mjs`).
-**Limits.** E19. An onRaw() of the user's own that always throws keeps later consumers untold on every call. The first call that throws still leaves the rest open until the second. While the Worker's terminate() throws, each destroy() throws and the lanes stay open. A listener whose removal throws or runs out of stack inside the adoption's end() stays. An addEventListener() that calls destroy() during the wiring leaves one listener, as before. An adoptCanvas() made inside a worker.terminate() that then throws: the new adoption is the live one, and the one before it is never ended (its three listeners stay and post nothing), as before (`probe/clause_e.mjs`); the same when the new one is ended by its own dispose() inside that call. A clean destroy() writes the ENDED bit of each shared frameChannel a second time; a clean terminate() makes the same calls and writes in the same order as 64dc30e0 (`probe/calls2.mjs`).
+**Limits.** E19. An onRaw() of the user's own that always throws keeps later consumers untold on every call. The first call that throws still leaves the rest open until the second. While the Worker's terminate() throws, each destroy() throws and the lanes stay open. A listener whose removal throws or runs out of stack inside the adoption's end() stays. An addEventListener() that calls destroy() during the wiring leaves one listener, as before. An adoptCanvas() made inside a worker.terminate() that then throws: the new adoption is the live one, and the one before it is never ended (its three listeners stay and post nothing), as before (`probe/clause_e.mjs`); the same when the new one is ended by its own dispose() inside that call. A clean destroy() writes the ENDED bit of each shared frameChannel a second time; a clean terminate() makes the same calls and writes in the same order as 64dc30e0 (`probe/calls2.mjs`). A repeated clean destroy() calls this.terminate() again (1.6.0 returned at once): seen only by a program that replaced terminate() on the handle (`.handoff/audit-w9/final/verify/cases/V201-destroy-twice-clean.mjs`, 3 of 3 Node versions). Ruled 2026-12-22, ship and document; a guard is tested in `.handoff/audit-w9/final/verify/fix/Worker.D2.js`. Old, the same on 1.6.0, fake Workers only (`.handoff/audit-w9/final/verify/VERDICTS.md`, P3 and P7): a post() of the canvas that calls terminate() and spawn() wires the adoption to the next worker; a spawn() inside the Worker's own terminate(), after a nested terminate(), is lost.
 **Source.** `.handoff/lanes-w9/E2/BRIEF-destroy.md`, `PLAN-destroy.md`, `NOTES-destroy.md`, `probe/out/`, `probe/c2/`, `probe/e2b/`, `NOTES-e2b.md`, `review-destroy/`, `review-e2b/`; `.handoff/research-review/RV1/UNIT-9a-destroy.md`.
 **Reopen only if:** a W9-E2 test fails, or a second destroy() that returns leaves a worker, a call or a lane open (E19's producer aside).
 
@@ -1986,9 +1987,10 @@ tell(kept), which gives a waiting control's onVisibility listener `true` and res
 **Trap.** README said shared mode retains ~0.2-0.3 B/frame; the 1.6.0 gate read 0.65. That looks like an engine regression.
 **Evidence.** 2026-12-13, one `Worker.js` (86.0 KiB), 10 kept runs per version: lite-gc-profiler 1.15.0 read 0.00 B/frame on the ring in 9 of 10 (0.30 once) and 0.26 to 0.28 in shared
 mode; 1.16.0 read 0.13 and 0.62 in 10 of 10 (`.handoff/lanes-w3d/E/prof/logs/gate/115-*.out`, `116-*.out`). On 1.16.0 every kept run of 2026-12-15 to -18 read 0.62 in shared mode and
-every one of 2026-12-20 to -22 read 0.65 (a build padded to the size limit read 0.42); why 0.62 became 0.65 was not looked into.
+every one of 2026-12-20 to -22 up to Worker.js 64dc30e0 read 0.65 (a build padded to the size limit read 0.42); why 0.62 became 0.65 was not looked into. The gate on 8c37fbbe (2026-12-22) read 0.52, and
+1.6.1 (94848612, the same file but for the `VERSION` string) 0.65 in 3 of 3 runs the same evening: so the figure moves by 0.13 with no change of the engine.
 **Verdict.** Compare two readings only on one profiler version. Quote a reading with its build and date; the claim is the 8 B limit.
-**Source.** `.handoff/lanes-w3d/E/prof/BRIEF.md`; `.handoff/lanes-w8/Z/gate1/gate.log`; `.handoff/lanes-w9/E/gate/gate.log`; README "What it actually buys you".
+**Source.** `.handoff/lanes-w3d/E/prof/BRIEF.md`; `.handoff/lanes-w8/Z/gate1/gate.log`; `.handoff/lanes-w9/E/gate/gate.log`; `.handoff/lanes-w9/E2/gate/gate.log`; `.handoff/lanes-w9/Z9/m1/gate-1.log` to `gate-3.log`; README "What it actually buys you".
 **Reopen only if:** the figure moves by more than 1 B/frame on one profiler version.
 
 ---
@@ -2229,8 +2231,8 @@ consumer: 3 runs (L3).
 
 ### E18. frameChannel ring: a user who transfers a frame's buffer away
 
-**Limit.** The buffer is lost until the next consumer is built, or one of two (one that had a frame) is disposed: with `count` 3, 3 frames are read, then produce() is false, no error. 9ee37b9a: 1 frame, an uncaught error at each of the next 2, then produce() is false.
-**Evidence.** `w8/A/probe/works.mjs` C: `w8/A/qa/works-9ee37b9a.log`, `w8/A/qa/works-a91fa9d2.log`; W8-F23-10. The dispose() of one that never had a frame brings nothing back: `w8/A/qa/boundary.test.mjs` QA-11.
+**Limit.** The buffer is lost until the next consumer is built, or one of two (one that had a frame) is disposed: with `count` 3, 3 frames are read, then produce() is false, no error. 9ee37b9a: 1 frame, an uncaught error at each of the next 2, then produce() is false. The consumer always holds one buffer, so with `count` - 1 gone one more frame arrives and then produce() is false; with `count` - 2 gone all frames arrive.
+**Evidence.** `w8/A/probe/works.mjs` C: `w8/A/qa/works-9ee37b9a.log`, `w8/A/qa/works-a91fa9d2.log`; W8-F23-10. The dispose() of one that never had a frame brings nothing back: `w8/A/qa/boundary.test.mjs` QA-11. `count` - 1, for `count` 2, 3 and 4: V120, `.handoff/audit-w9/final/verify/cases/`, 3 of 3 Node versions, 2026-12-22.
 
 ### E19. mailbox: a producer that terminate() or destroy() was ending at the stack limit stays half ended
 
@@ -2261,6 +2263,13 @@ The handle and the worker's ctx only add to a Set. (b) With an ended consumer re
 **Evidence.** Worker.test.js W8-E6-2b (pins the order). On a copy, step 0 of lane E5 (`w8/E5/e2/Worker.X2c.js` 8e7e63bc: W8-E2-13 and -17 green, Worker.test 235/235; V102 31 -> 2 calls, N125 500 -> 1 on Chromium 151 and Firefox 153, host QUIET; F104 c3 {f:1}). Then Worker.js 80f542ed (E-2 unit); gates W8-E6-2a to 2h; review `w8/E6/review-e2`: r1 REJECTED one blocker, a LITERAL gate-teeth one (X10's rethrow, mutant M10, and its native-only check, M18, survived), closed by 2g's added asserts; r2 APPROVED.
 **Verdict.** Q-E5-2 RULED 2026-12-21 "Yes, document it".
 **Reopen only if:** a program needs the re-registered P to wait for the next message.
+
+### E23. frameChannel: `dropped` misses what an old ring producer sends after the move to shared memory
+
+**Limit.** The consumer stops listening on the raw stream when it attaches to the next, shared producer; a frame the old ring producer sends later reaches nobody and is not counted. Of 12 cells (from ring or shared, to ring or shared, 0, 1 or 2 late frames) only ring to shared is short, by 1 for one late frame and by 2 for two. The same on 1.6.0. Nor is a held ring frame that was sent away counted, if read() was called on the empty view before the next frame (V130: 0 with a read(), 1 without).
+**Evidence.** 2026-12-22, audit-w9 row FB-2 on 8c37fbbe: `.handoff/audit-w9/final/verify/cases/` V110b (3 of 3 Node versions) and V305 (Chromium 151, Firefox 153). Going on listening (`verify/fix/Worker.FB2.js`) counts right, but 8 of the 275 tests of Worker.test.js fail, among them the guards that a consumer attached to live memory ignores ring frames.
+**Verdict.** RULED 2026-12-22 "Ship and document": README, llms.txt and Worker.d.ts say it at `dropped`. The sent-away frame (V130, 3 of 3 Node versions) was not put to the maintainer; README and llms.txt say it, Worker.d.ts does not.
+**Reopen only if:** a design counts it and keeps W8-E1-17 and -18 green (`verify/fix/Worker.FB2.js` does not).
 
 ---
 
@@ -2639,3 +2648,13 @@ tested in Worker.fixall.js: V15 and N024 HELD. N025's count moves 3 -> 4 (correc
 **Gate of a fix.** the traced seeds (900188, 900194) do not end FULL.
 **Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`.
 **Reopen only if:** it is seen over a real Worker.
+
+### F36. frameChannel: a consumer that cannot make its views reads nothing, and the producer is not told
+
+**Found.** 2026-12-22, the prerelease audit of 1.6.1 (audit-w9, FB-1, U1, U2), re-derived by its verify session: the consumer's constructor of a view of the shared memory throws where the offer arrives, before the consumer has answered; only a consumer that refuses makes an `"auto"` producer go to the ring, or a `"shared"` one return false, so here produce() returns true and nobody reads. The throw also ends the handle's walk, so a second consumer built before the offer misses it.
+**Evidence.** 8c37fbbe, the same on 1.6.0: `.handoff/audit-w9/final/verify/cases/` V101 (a producer in a real thread: produce() true 20 of 20, read 0 of 20), V304 (the same in Chromium 151 and Firefox 153), V105 (the second consumer, 0 of 5), V104 (at a move, 0 of 10): all with a simulated fault. V103b, no patched constructor, at the stack limit on a transport that keeps a listener's error: 22 of 548 channels dead with the producer built last, 53 of 557 with the consumer last (Node 26). The way back, dispose() and build again, works in 18 of 18 rows (V102).
+**State.** OPEN, LOW, shipped as a limit: RULED 2026-12-22 "Ship and document"; README, llms.txt and Worker.d.ts name the failure and the cure.
+**Gate of a fix.** V101, V105 and V304.
+**Candidate, not reviewed.** `.handoff/audit-w9/final/verify/fix/Worker.FB1.js` (eea8ffc6, 9 lines more): the consumer refuses the memory as a "transfer" consumer does and throws the same error. V101, V105 and V304 hold with it. It does not cure a header view that fails every time (V106) or at a move (V104), nor the stack limit (22 of 548, unchanged).
+**Source.** `.handoff/audit-w9/final/verify/VERDICTS.md`, section 3.
+**Reopen only if:** a program meets it without a failed allocation or the stack limit.

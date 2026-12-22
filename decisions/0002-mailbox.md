@@ -406,7 +406,8 @@ per-generation) is decided at M5, measured by the re-execution count.
 
 - **Algorithm.** The MPMC is Dmitry Vyukov's bounded MPMC queue (per-cell
   sequence number, one CAS per operation, bounded and fail-on-overflow):
-  https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
+  https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
+  (archived copy; the site itself has lapsed, 2026-12-22)
 - **Prior art.** The SPSC lanes are Leslie Lamport's single-producer /
   single-consumer ring (1983). Paul Adenot's `ringbuf.js` is the reference
   SAB SPSC ring for the web.

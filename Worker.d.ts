@@ -3,7 +3,7 @@
  * @copyright Zahary Shinikchiev
  */
 
-/** Package version (1.6.0). Kept in three-place sync with package.json and CHANGELOG.md. */
+/** Package version (1.6.1). Kept in three-place sync with package.json and CHANGELOG.md. */
 export declare const VERSION: string;
 
 /** Options passed to {@link defineWorker}. */
@@ -283,7 +283,9 @@ export interface FrameChannelOptions {
    * Transport for the frames.
    *  - `"auto"` (default) -- use the SharedArrayBuffer fast path when it's
    *    available (cross-origin isolated, and the transport has `post`/`on`),
-   *    otherwise fall back to the transferable ring transparently.
+   *    otherwise fall back to the transferable ring transparently. A consumer with no
+   *    memory left for its views throws where the offer arrives and reads no frame:
+   *    dispose() it and build it again.
    *  - `"shared"` (alias `"sab"`) -- require the shared path; throws when it
    *    isn't available rather than silently degrading.
    *  - `"transfer"` -- always use the transferable ring.
@@ -414,7 +416,8 @@ export interface ConsumerFrameChannel extends FrameChannelBase {
   /**
    * Frames this consumer never saw (latest-wins). transfer: frames superseded before they were
    * read. shared: counted at each read, from the attach; it goes on at a new producer and takes
-   * in the old one's unread frames, a ring frame included.
+   * in the old one's unread frames, a ring frame included. Not counted: a frame an old
+   * ring producer sends after this consumer has gone over to the next, shared one.
    */
   readonly dropped: number;
   /** Shared mode only: `readInto()` tries a publish landed in, plus `read()` calls that met one in progress. */
