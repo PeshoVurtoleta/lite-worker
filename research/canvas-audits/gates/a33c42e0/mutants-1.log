@@ -1,0 +1,21 @@
+# scrubbed copy: checkout path x1, private folder name x1 replaced by a <placeholder>; nothing else changed
+BASE (unmutated <suite>/LiteWorker/<private>/lanes-w8/E4/b2/Worker-a33c42e0.js): 42 ok, 0 not ok
+M2a [2] keeper does not keep the size message: KILLED BY W8-E2-2 W8-E2-15
+M3 [3] late replay without try/fail (a bare then(): unhandled rejection): KILLED BY W8-E2-3 W8-E3-9
+M5a [5] adopt does not drop the callback's listeners: KILLED BY W8-E2-5 W8-E2-18
+M7a [7] no token check in the controller's posts: KILLED BY W8-E2-7 W8-E2-18
+M9 [9] cv.end() at the top of terminate(): KILLED BY W8-E2-9
+M11b [11] a frame() rate leaks into the next plain frame(): KILLED BY W8-E2-11 W8-E2-18
+M14 [14] no loopId: any stop function ends the loop: KILLED BY W8-E2-14
+M15e [E3-6] the replay does not look at the width (p): KILLED BY W8-E3-6
+M2e [2] late path: no microtask (replay runs inside onCanvas() before it returns): KILLED BY W8-E2-2 W8-E2-4 W8-E2-15 W8-E3-3 W8-E3-7 W8-E3-9 W8-E4-2 W8-E4-12
+N13 [18] post without hold: false: KILLED BY W8-E2-18
+N18 [18] the callback's visibility listeners are not dropped: KILLED BY W8-E2-18
+P2 [E3-2] adopt() writes for itself, whatever the mark says: KILLED BY W8-E2-15 W8-E3-2 W8-E3-7 W8-E3-9
+P5b [E3-5] the replay never writes: KILLED BY W8-E2-2 W8-E2-4 W8-E2-15 W8-E3-3 W8-E3-5 W8-E3-6 W8-E3-7 W8-E3-9 W8-E4-2 W8-E4-3 W8-E4-5
+P8 [E3-8] the mark is kept on kept and no message resets it: KILLED BY W8-E3-4 W8-E3-7 W8-E3-8 W8-E3-9 W8-E4-2 W8-E4-5 W8-E4-12
+Q1 [E4-15] O12-a: the replay line has no !skip (a waiting control whose listeners were registered in the same run gets onVisibility(true) / resumeLoop from the replay): KILLED BY W8-E4-15
+Q4 [E4-7] `skip = null;` dropped: a waiting control keeps the canvas it waited out: KILLED BY W8-E4-7
+R11 [E4-9] a size message does not update dpr: KILLED BY W8-E4-9
+R24 [E4-13] maxDpr is ignored: KILLED BY W8-E4-13
+TOTAL 18 killed, 0 bad

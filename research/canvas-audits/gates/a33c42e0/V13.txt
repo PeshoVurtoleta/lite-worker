@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"first":"0 of 25","min":0,"resumed":"0 of 25","minResumed":1.6999999761581392,"later":"0 of 75"} 
+NOTE chromium 151.0.7922.34 old {"first":"24 of 25","min":-7.7999999761581424,"resumed":"0 of 25","minResumed":1.8000000238418572,"later":"0 of 75"} 
+NOTE firefox 153.0 new {"first":"0 of 25","min":0,"resumed":"0 of 25","minResumed":2.799999999999997,"later":"0 of 75"} 
+NOTE firefox 153.0 old {"first":"1 of 25","min":-0.9800000000000004,"resumed":"0 of 25","minResumed":4.480000000000004,"later":"0 of 75"} 
+VERDICT HELD 6 checks, 0 bad

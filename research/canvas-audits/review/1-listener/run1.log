@@ -1,0 +1,147 @@
+quiet-lock: host PRELIMINARY (load1 8.77, baseline 1.34, 12 cores; load1 8.77 >= baseline 1.34 + 1)
+== old c176ce31   129227
+P A1 onResize listener that takes itself off and registers again: calls per resize (cap 2000) -> 1
+P A2 the same on onVisibility -> 1
+P A3 a resize listener that picks a scene; each scene registers its own onResize -> 1
+P A4 callback form: layout() re-arms itself, first automatic resize message -> [1,2]
+P A5 re-arm with a neighbour: order of calls -> "AA"
+P A6 a listener that adds three: all in the same walk -> "A123"
+P B1 a later onCanvas() used only for onVisibility: writes of width on the used canvas, visibility calls -> {"writesBefore":1,"writesByLate":0,"vis":[false]}
+P C1 terminate() inside the old observer's disconnect() during a second adoption -> ["none","2/2/2","2/2/2","2/2/2"]
+P C2 terminate() inside observe() -> ["none","1/1/1","1/1/1"]
+P C3 terminate() inside getBoundingClientRect() -> ["none",1,"1/1/1","1/1/1"]
+P C4 adoptCanvas() of another element inside getBoundingClientRect() -> [1,"2/2/2","2/2/2"]
+P C5 two adoptions in one task, then a resize event: size messages, callback, live -> [["lw:canvas","lw:canvas:vis","lw:canvas","lw:canvas:vis","lw:canvas:size","lw:canvas:size"],2,1,"2/2/2"]
+P D1 first adoption paused, second adoption, then a late onCanvas(): frames in 3 ticks -> 0
+P D2 second canvas: an onVisibility listener of the callback: calls per hide -> 2
+P D3 frame(fn, { interval: 70 }) and onCanvas(cb, { interval: 40 }): delays -> [[],1]
+P E1 re-entry: in onResize call frame(), stop, pause(), resume(), onCanvas(), dispose() -> ["r,f2","r",0,[]]
+P E2 in the loop: frame(other), stop, pause then resume: pending frames after each tick -> ["abbb",[1,1,1,0,0,0]]
+P E3 ctl.pause() in the first callback with a loop: frames in 3 ticks -> 3
+P F1 after dispose(): what the handle keeps in _cv; after terminate() -> ["no field","undefined"]
+P T12 (x + 16) - x !== 16 for x in 1000..9000 -> [647,215634]
+P T12 the same for whole numbers -> 0
+== new 21de5e57   130959
+P A1 onResize listener that takes itself off and registers again: calls per resize (cap 2000) -> 2000
+P A2 the same on onVisibility -> 2000
+P A3 a resize listener that picks a scene; each scene registers its own onResize -> 2000
+P A4 callback form: layout() re-arms itself, first automatic resize message -> [1,2000]
+P A5 re-arm with a neighbour: order of calls -> "ABAAAAAAAAAAAAAAAAAA"
+P A6 a listener that adds three: all in the same walk -> "A123"
+P B1 a later onCanvas() used only for onVisibility: writes of width on the used canvas, visibility calls -> {"writesBefore":1,"writesByLate":2,"vis":[true,false]}
+P C1 terminate() inside the old observer's disconnect() during a second adoption -> ["none","1/1/1","1/1/1","1/1/1"]
+P C2 terminate() inside observe() -> ["none","1/1/0","1/1/0"]
+P C3 terminate() inside getBoundingClientRect() -> ["none",1,"1/1/1","0/0/0"]
+P C4 adoptCanvas() of another element inside getBoundingClientRect() -> [2,"1/1/1","0/0/0"]
+P C5 two adoptions in one task, then a resize event: size messages, callback, live -> [["lw:canvas","lw:canvas:vis","lw:canvas","lw:canvas:vis","lw:canvas:size"],1,2,"1/1/1"]
+P D1 first adoption paused, second adoption, then a late onCanvas(): frames in 3 ticks -> 3
+P D2 second canvas: an onVisibility listener of the callback: calls per hide -> 1
+P D3 frame(fn, { interval: 70 }) and onCanvas(cb, { interval: 40 }): delays -> [[40,70,70],0]
+P E1 re-entry: in onResize call frame(), stop, pause(), resume(), onCanvas(), dispose() -> ["r,cb2,f2","r,cb2",0,[]]
+P E2 in the loop: frame(other), stop, pause then resume: pending frames after each tick -> ["abbb",[1,1,1,0,0,0]]
+P E3 ctl.pause() in the first callback with a loop: frames in 3 ticks -> 0
+P F1 after dispose(): what the handle keeps in _cv; after terminate() -> ["{\"end\":null}","null"]
+P T12 (x + 16) - x !== 16 for x in 1000..9000 -> [647,215634]
+P T12 the same for whole numbers -> 0
+== fixA 15391f74   131058
+P A1 onResize listener that takes itself off and registers again: calls per resize (cap 2000) -> 1
+P A2 the same on onVisibility -> 1
+P A3 a resize listener that picks a scene; each scene registers its own onResize -> 1
+P A4 callback form: layout() re-arms itself, first automatic resize message -> [1,2]
+P A5 re-arm with a neighbour: order of calls -> "AB"
+P A6 a listener that adds three: all in the same walk -> "A123"
+P B1 a later onCanvas() used only for onVisibility: writes of width on the used canvas, visibility calls -> {"writesBefore":1,"writesByLate":2,"vis":[true,false]}
+P C1 terminate() inside the old observer's disconnect() during a second adoption -> ["none","1/1/1","1/1/1","1/1/1"]
+P C2 terminate() inside observe() -> ["none","1/1/0","1/1/0"]
+P C3 terminate() inside getBoundingClientRect() -> ["none",1,"1/1/1","0/0/0"]
+P C4 adoptCanvas() of another element inside getBoundingClientRect() -> [2,"1/1/1","0/0/0"]
+P C5 two adoptions in one task, then a resize event: size messages, callback, live -> [["lw:canvas","lw:canvas:vis","lw:canvas","lw:canvas:vis","lw:canvas:size"],1,2,"1/1/1"]
+P D1 first adoption paused, second adoption, then a late onCanvas(): frames in 3 ticks -> 3
+P D2 second canvas: an onVisibility listener of the callback: calls per hide -> 1
+P D3 frame(fn, { interval: 70 }) and onCanvas(cb, { interval: 40 }): delays -> [[40,70,70],0]
+P E1 re-entry: in onResize call frame(), stop, pause(), resume(), onCanvas(), dispose() -> ["r,cb2,f2","r,cb2",0,[]]
+P E2 in the loop: frame(other), stop, pause then resume: pending frames after each tick -> ["abbb",[1,1,1,0,0,0]]
+P E3 ctl.pause() in the first callback with a loop: frames in 3 ticks -> 0
+P F1 after dispose(): what the handle keeps in _cv; after terminate() -> ["{\"end\":null}","null"]
+P T12 (x + 16) - x !== 16 for x in 1000..9000 -> [647,215634]
+P T12 the same for whole numbers -> 0
+== fixB 49e14eda   131042
+P A1 onResize listener that takes itself off and registers again: calls per resize (cap 2000) -> 2
+P A2 the same on onVisibility -> 2
+P A3 a resize listener that picks a scene; each scene registers its own onResize -> 2
+P A4 callback form: layout() re-arms itself, first automatic resize message -> [1,3]
+P A5 re-arm with a neighbour: order of calls -> "ABAA"
+P A6 a listener that adds three: all in the same walk -> "A123"
+P B1 a later onCanvas() used only for onVisibility: writes of width on the used canvas, visibility calls -> {"writesBefore":1,"writesByLate":2,"vis":[true,false]}
+P C1 terminate() inside the old observer's disconnect() during a second adoption -> ["none","1/1/1","1/1/1","1/1/1"]
+P C2 terminate() inside observe() -> ["none","1/1/0","1/1/0"]
+P C3 terminate() inside getBoundingClientRect() -> ["none",1,"1/1/1","0/0/0"]
+P C4 adoptCanvas() of another element inside getBoundingClientRect() -> [2,"1/1/1","0/0/0"]
+P C5 two adoptions in one task, then a resize event: size messages, callback, live -> [["lw:canvas","lw:canvas:vis","lw:canvas","lw:canvas:vis","lw:canvas:size"],1,2,"1/1/1"]
+P D1 first adoption paused, second adoption, then a late onCanvas(): frames in 3 ticks -> 3
+P D2 second canvas: an onVisibility listener of the callback: calls per hide -> 1
+P D3 frame(fn, { interval: 70 }) and onCanvas(cb, { interval: 40 }): delays -> [[40,70,70],0]
+P E1 re-entry: in onResize call frame(), stop, pause(), resume(), onCanvas(), dispose() -> ["r,cb2,f2","r,cb2",0,[]]
+P E2 in the loop: frame(other), stop, pause then resume: pending frames after each tick -> ["abbb",[1,1,1,0,0,0]]
+P E3 ctl.pause() in the first callback with a loop: frames in 3 ticks -> 0
+P F1 after dispose(): what the handle keeps in _cv; after terminate() -> ["{\"end\":null}","null"]
+P T12 (x + 16) - x !== 16 for x in 1000..9000 -> [647,215634]
+P T12 the same for whole numbers -> 0
+== mutants of the landed code
+N3 second adoption does not end the first: caught by W8-E2-8. a sec | W8-E2-16. rete (ok 204)
+N5 step ignores held: SURVIVED (ok 206)
+N2 no initial pushVis(): caught by W8-E2-3. a thr | W8-E2-6. a pau | W8-E2-10. onVi (ok 203)
+N1 adopt ignores d.visible: caught by W8-E2-2. a lat (ok 205)
+N4 terminate() keeps _cv: SURVIVED (ok 206)
+BASE unmutated: SURVIVED (ok 206)
+N6 resumeLoop ignores held: SURVIVED (ok 206)
+N8 inCb never set: caught by W8-E2-5. a sec (ok 205)
+N7 schedule ignores held: SURVIVED (ok 206)
+N10 dispose keeps resize listeners: caught by W8-E2-13. list (ok 205)
+N9 dispose leaves the hold handler: SURVIVED (ok 206)
+N11 dispose keeps visibility listeners: SURVIVED (ok 206)
+N12 dispose does not stop the loop: SURVIVED (ok 206)
+N14 post without visible: true: SURVIVED (ok 206)
+N13 post without hold: false: SURVIVED (ok 206)
+N16 interval value ignored: SURVIVED (ok 206)
+N15 frame() interval ignored: SURVIVED (ok 206)
+N17 interval does not choose the timer: SURVIVED (ok 206)
+N18 callback's visibility listeners not dropped: SURVIVED (ok 206)
+N19 callback's resize listeners not dropped: caught by W8-E2-5. a sec (ok 205)
+N20 ctl.pause() leaves the pending frame: SURVIVED (ok 206)
+N22 adopt loses dpr: caught by 21. adoptCanva (ok 205)
+N21 ctl.resume() does not start: caught by W8-E2-6. a pau (ok 205)
+N23 size loses dpr: SURVIVED (ok 206)
+N26 end() leaves the document listener: caught by W8-E2-7. an ol | W8-E2-8. a sec | W8-E2-9. termi | W8-E2-16. rete (ok 202)
+N25 end() leaves the window listener: caught by W8-E2-7. an ol | W8-E2-8. a sec | W8-E2-9. termi | W8-E2-16. rete (ok 202)
+N27 end() leaves the observer: caught by W8-E2-7. an ol | W8-E2-8. a sec | W8-E2-9. termi | W8-E2-16. rete (ok 202)
+N24 size without the canvas check: SURVIVED (ok 206)
+N28 replay without a canvas: caught by W8-E2-3. a thr | W8-E2-10. onVi (ok 204)
+N29 stop() leaves the pending frame: SURVIVED (ok 206)
+N31 hold message tells no listener: caught by 21. adoptCanva | W8-E2-10. onVi (ok 204)
+N30 visibility walk over a copy: SURVIVED (ok 206)
+N33 keeper installed after the user body: SURVIVED (ok 206)
+N32 adoption ended before retireLanes: caught by W8-E2-9. termi (ok 205)
+N34 onCanvas() rate: interval ignored, replay order size before tell: caught by W8-E2-2. a lat (ok 205)
+N35 step schedules before the callback: SURVIVED (ok 206)
+N37 a later adopt keeps visible: SURVIVED (ok 206)
+N36 frame() does not clear loopStopped: caught by 21. adoptCanva | 24. render loo | W8-E2-2. a lat | W8-E2-5. a sec | W8-E2-6. a pau | W8-E2-10. onVi (ok 197)
+N38 the old controller posts to a new worker when nothing was adopted there: SURVIVED (ok 206)
+== browsers
+NOTE chromium 151.0.7922.34 new {"sha":"c176ce31","resize":[2,3],"visibility":2,"nocap":"answers","picture":[[255,"#ff0000"],[255,"#ff0000"]]} 
+NOTE firefox 153.0 new {"sha":"c176ce31","resize":[2,3],"visibility":2,"nocap":"answers","picture":[[255,"#ff0000"],[255,"#ff0000"]]} 
+NOTE chromium 151.0.7922.34 new {"sha":"21de5e57","resize":[5000,5001],"visibility":5000,"nocap":"lite-worker: call('s') timed out after 2000ms","picture":[[255,"#ff0000"],[0,"#000000"]]} 
+NOTE firefox 153.0 new {"sha":"21de5e57","resize":[5000,5001],"visibility":5000,"nocap":"lite-worker: call('s') timed out after 2000ms","picture":[[255,"#ff0000"],[0,"#000000"]]} 
+NOTE chromium 151.0.7922.34 new {"sha":"15391f74","resize":[2,3],"visibility":2,"nocap":"answers","picture":[[255,"#ff0000"],[0,"#000000"]]} 
+NOTE firefox 153.0 new {"sha":"15391f74","resize":[2,3],"visibility":2,"nocap":"answers","picture":[[255,"#ff0000"],[0,"#000000"]]} 
+NOTE chromium 151.0.7922.34 new {"sha":"49e14eda","resize":[3,5],"visibility":3,"nocap":"answers","picture":[[255,"#ff0000"],[0,"#000000"]]} 
+NOTE firefox 153.0 new {"sha":"49e14eda","resize":[3,5],"visibility":3,"nocap":"answers","picture":[[255,"#ff0000"],[0,"#000000"]]} 
+== fixA-cut: WT-canvas, cv, Worker.test.js
+VERDICT HELD 32 checks, 0 bad
+8
+# tests 206 # pass 206 # fail 0 # tests 9 # pass 9 # fail 0 # tests 11 # pass 11 # fail 0 # tests 11 # pass 11 # fail 0 
+== fixB-cut: WT-canvas, cv, Worker.test.js
+VERDICT HELD 32 checks, 0 bad
+8
+# tests 206 # pass 206 # fail 0 # tests 9 # pass 9 # fail 0 # tests 11 # pass 11 # fail 0 # tests 11 # pass 11 # fail 0 
+== DONE

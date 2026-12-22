@@ -6,6 +6,7 @@ Articles about lite-worker cite measurements, probes and models. This folder hol
 |---|---|
 | [`lossless-lane/`](lossless-lane/INDEX.md) | "My lossless worker lane loses to plain batching in 48 of 60 cases. I ship it anyway." |
 | [`torn-frame/`](torn-frame/INDEX.md) | "One missing store: the torn frame only ARM could see" |
+| [`canvas-audits/`](canvas-audits/INDEX.md) | "Two canvases, one control each: what four audits found in a finished worker library" |
 
 - **INDEX.md** in each folder has one row per number: the claim, the file and line, the build, and whether a test asserts it on every run or it is a measurement on one machine.
 - **SCRUB.md** lists what was changed in each copy. The logs are copies: local paths, process ids and the private folder's name are replaced by a `<placeholder>`, and a changed text file says so in its first lines. No number was changed.

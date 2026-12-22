@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"before":[0,30],"after":[0,30]} 
+NOTE chromium 151.0.7922.34 old {"before":[0,30],"after":[0,0]} 
+NOTE firefox 153.0 new {"before":[0,15],"after":[0,15]} 
+NOTE firefox 153.0 old {"before":[0,15],"after":[0,0]} 
+VERDICT HELD 4 checks, 0 bad

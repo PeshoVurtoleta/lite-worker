@@ -1,0 +1,225 @@
+# scrubbed copy: temporary path x11 replaced by a <placeholder>; nothing else changed
+✔ I2a. (...args) reading args[1]: call() resolves undefined, the late reply is ignored (fails on 1.4.0) (3.908459ms)
+✔ I2b. arguments[1]: call() resolves undefined, the late reply is ignored (fails on 1.4.0) (1.654041ms)
+✔ I2c. a default on the second parameter (d, reply = null): call() resolves undefined (fails on 1.4.0) (1.585084ms)
+✔ I2d. a default on the first parameter (d = 0, reply): call() resolves undefined (fails on 1.4.0) (1.543042ms)
+✔ I2e. guard: (d, reply) declared waits and gets the late value (1.57925ms)
+✔ I2f. guard: a hidden form that replies synchronously still delivers its value (0.140333ms)
+✔ C68. post() handler: a rejected promise and a synchronous throw each give one { message } error message and no onError; a timer throw calls onError (control) (3603.642209ms)
+✔ C68 control. without --unhandled-rejections=none the same rejection ends the thread and DOES call onError (so the flag is what models the browser) (3588.646959ms)
+✔ C8. SLAB_EXHAUSTED (2) never comes back from push() / pushSlab(); every other code a lane can return did occur (21.977125ms)
+ℹ codes per kind/path: {"slab/transfer":{"0":760,"1":913,"3":837,"4":475},"slab/shared":{"0":592,"1":544,"3":575,"4":402,"5":342},"fixed/shared":{"0":796,"1":925,"4":428,"5":349},"fixed/transfer":{"0":765,"1":1386,"4":380}}
+✔ I18a. shared producer dispose() with a throwing off(): its error comes out and the lane is let go (published 0) (fails on 1.4.0 at 'published') (0.731875ms)
+✔ I18b. ring producer dispose() with a throwing raw off(): its error comes out and the buffer pool is emptied (free 0) (fails on 1.4.0 at 'free') (0.231542ms)
+✖ W8-E5-1a. worker ctx.on(type) post and ctx.onRaw: 2 messages give 2 calls each, not CAP (1.936583ms)
+✖ W8-E5-1b. handle h.on(type) and h.onRaw: 2 worker messages give 2 calls each, not CAP (52.312042ms)
+✖ W8-E5-1c. worker ctx.on(type) call branch (id > 0): a call() whose handler re-registers itself resolves after ONE call (1.644333ms)
+✖ W8-E5-1d. worker ctx.on(type) post branch: one post() reaches a re-registering handler once (the new one waits for the next) (1.459167ms)
+✖ W8-E5-1e. h.on("error") fed by a worker-posted error (via _onMessage): a handler that re-registers itself gets one call per error, not CAP (51.343416ms)
+✖ W8-E5-1f. no cap: a worker handler that takes itself off and registers again still answers a ping after ONE message (real thread) (3045.474292ms)
+✖ W8-E5-1g. h.on("error") fed by the Worker onerror path (_onErr): a re-registering handler gets one call per error, not CAP (0.794167ms)
+✖ W8-E5-1c2. call branch, handler returns undefined: resolves undefined, and the handler ran ONCE (0.834833ms)
+✔ W8-E5-1h. edge S3: worker ctx.on post, two messages give A C / A C (0.715458ms)
+✔ W8-E5-1h. edge S3: handle h.on, two messages give A C / A C (44.091291ms)
+✔ W8-E5-1h. edge S5: worker ctx.on post, two messages give A A / A (0.833417ms)
+✔ W8-E5-1h. edge S5: handle h.on, two messages give A A / A (42.228041ms)
+✖ W8-E5-1h. edge remount: worker ctx.on post, two messages give A1 B1 / B1 B2 (1.463167ms)
+✖ W8-E5-1h. edge remount: handle h.on, two messages give A1 B1 / B1 B2 (21.526917ms)
+ℹ tests 25
+ℹ suites 0
+ℹ pass 15
+ℹ fail 10
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 10535.212292
+
+✖ failing tests:
+
+test at test/handlers.test.js:279:1
+✖ W8-E5-1a. worker ctx.on(type) post and ctx.onRaw: 2 messages give 2 calls each, not CAP (1.936583ms)
+  AssertionError [ERR_ASSERTION]: worker ctx.on(): 2 messages gave 40 calls
+  
+  40 !== 2
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:290:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 40,
+    expected: 2,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:294:1
+✖ W8-E5-1b. handle h.on(type) and h.onRaw: 2 worker messages give 2 calls each, not CAP (52.312042ms)
+  AssertionError [ERR_ASSERTION]: h.on(): 2 messages gave 40 calls
+  
+  40 !== 2
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:308:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 40,
+    expected: 2,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:312:1
+✖ W8-E5-1c. worker ctx.on(type) call branch (id > 0): a call() whose handler re-registers itself resolves after ONE call (1.644333ms)
+  Error: lite-worker: no handler for 'c'
+      at self.onmessage (eval at Worker (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:40:5), <anonymous>:77:32)
+      at file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:45:86
+      at node:internal/process/task_queues:151:7
+      at AsyncResource.runInAsyncScope (node:async_hooks:226:14)
+      at AsyncResource.runMicrotask (node:internal/process/task_queues:148:8)
+
+test at test/handlers.test.js:325:1
+✖ W8-E5-1d. worker ctx.on(type) post branch: one post() reaches a re-registering handler once (the new one waits for the next) (1.459167ms)
+  AssertionError [ERR_ASSERTION]: message 1: the two old handlers ran, the new one did not
+  + actual - expected
+  
+    {
+      a: 2,
+  +   b: 1
+  -   b: 0
+    }
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:334:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { a: 2, b: 1 },
+    expected: { a: 2, b: 0 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:339:1
+✖ W8-E5-1e. h.on("error") fed by a worker-posted error (via _onMessage): a handler that re-registers itself gets one call per error, not CAP (51.343416ms)
+  AssertionError [ERR_ASSERTION]: one worker error gave 40 calls (cap 40)
+  
+  40 !== 1
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:352:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 40,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:389:1
+✖ W8-E5-1f. no cap: a worker handler that takes itself off and registers again still answers a ping after ONE message (real thread) (3045.474292ms)
+  AssertionError [ERR_ASSERTION]: the ping was answered, got error lite-worker: call('ping') timed out after 3000ms
+  + actual - expected
+  
+  + "lite-worker: call('ping') timed out after 3000ms"
+  - null
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:396:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: "lite-worker: call('ping') timed out after 3000ms",
+    expected: null,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:400:1
+✖ W8-E5-1g. h.on("error") fed by the Worker onerror path (_onErr): a re-registering handler gets one call per error, not CAP (0.794167ms)
+  AssertionError [ERR_ASSERTION]: one onerror event gave 40 calls (cap 40)
+  
+  40 !== 1
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:407:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 40,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:410:1
+✖ W8-E5-1c2. call branch, handler returns undefined: resolves undefined, and the handler ran ONCE (0.834833ms)
+  AssertionError [ERR_ASSERTION]: the handler ran once
+  
+  40 !== 1
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:419:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 40,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:448:3
+✖ W8-E5-1h. edge remount: worker ctx.on post, two messages give A1 B1 / B1 B2 (1.463167ms)
+  AssertionError [ERR_ASSERTION]: remount message 1
+  + actual - expected
+  
+    [
+      'A1',
+      'B1',
+  +   'B2'
+    ]
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:453:16)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ 'A1', 'B1', 'B2' ],
+    expected: [ 'A1', 'B1' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/handlers.test.js:457:3
+✖ W8-E5-1h. edge remount: handle h.on, two messages give A1 B1 / B1 B2 (21.526917ms)
+  AssertionError [ERR_ASSERTION]: remount message 1
+  + actual - expected
+  
+    [
+      'A1',
+      'B1',
+  +   'B2'
+    ]
+  
+      at TestContext.<anonymous> (file://<tmp>/tmp.o550LW14z1/test/handlers.test.js:465:16)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ 'A1', 'B1', 'B2' ],
+    expected: [ 'A1', 'B1' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+exit 1

@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"atAdoption":["AB","AB"],"then":["ABB","ABB"]} 
+NOTE chromium 151.0.7922.34 old {"atAdoption":["A","A"],"then":["AB","AB"]} 
+NOTE firefox 153.0 new {"atAdoption":["AB","AB"],"then":["ABB","ABB"]} 
+NOTE firefox 153.0 old {"atAdoption":["A","A"],"then":["AB","AB"]} 
+VERDICT HELD 4 checks, 0 bad

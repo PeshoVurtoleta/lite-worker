@@ -1,0 +1,9 @@
+NOTE chromium 151.0.7922.34 new {"playing":36,"paused":0,"visibleWhilePaused":false,"vis":[true,false],"afterTab":37,"workerPause":0,"after2":37} 
+NOTE chromium 151.0.7922.34 old {"playing":36,"paused":0,"visibleWhilePaused":false,"vis":[true,false],"afterTab":37,"workerPause":0,"after2":36} 
+NOTE firefox 153.0 new {"playing":18,"paused":0,"visibleWhilePaused":false,"vis":[true,false],"afterTab":19,"workerPause":0,"after2":19} 
+NOTE firefox 153.0 old {"playing":18,"paused":0,"visibleWhilePaused":false,"vis":[true,false],"afterTab":19,"workerPause":0,"after2":19} 
+VIOLATION chromium 151.0.7922.34: paused by adoption.pause(), after hide + show of the tab 37 frames in 300 ms (ctl.pause(): 37)
+VIOLATION chromium 151.0.7922.34: ctl.visible is false with the tab visible, listeners got true,false
+VIOLATION firefox 153.0: paused by adoption.pause(), after hide + show of the tab 19 frames in 300 ms (ctl.pause(): 19)
+VIOLATION firefox 153.0: ctl.visible is false with the tab visible, listeners got true,false
+VERDICT VIOLATION 6 checks, 4 bad

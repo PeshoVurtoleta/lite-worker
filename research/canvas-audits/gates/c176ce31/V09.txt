@@ -1,0 +1,7 @@
+NOTE chromium 151.0.7922.34 new {"threw":null,"s":{"n":1,"same":false,"width":80,"firstWidth":40}} 
+NOTE chromium 151.0.7922.34 old {"threw":null,"s":{"n":1,"same":false,"width":80,"firstWidth":40}} 
+NOTE firefox 153.0 new {"threw":null,"s":{"n":1,"same":false,"width":80,"firstWidth":40}} 
+NOTE firefox 153.0 old {"threw":null,"s":{"n":1,"same":false,"width":80,"firstWidth":40}} 
+VIOLATION chromium 151.0.7922.34: the second canvas was taken without an error, the callback ran 1 time; ctl.canvas is the drawn one: false
+VIOLATION firefox 153.0: the second canvas was taken without an error, the callback ran 1 time; ctl.canvas is the drawn one: false
+VERDICT VIOLATION 2 checks, 2 bad

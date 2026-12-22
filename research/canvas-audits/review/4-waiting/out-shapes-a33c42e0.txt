@@ -1,0 +1,14 @@
+1 wait+listeners :: w1=100 w1=100 E cb 1 |go |size77 w1=77 |hide W vis false |show W vis true |pause |2nd w2=90 w2=90 E cb 2 W cb 2 W vis true
+2 raw-before at 2nd :: w1=100 w1=100 E cb 1 |2nd w2=90 w2=90 E cb 2 R cb 2 |3rd w3=60 w3=60 E cb 3 R cb 3
+3 raw-after each :: w1=100 w1=100 E cb 1 |2nd w2=90 w2=90 E cb 2 R1 cb 2 |3rd w3=60 w3=60 E cb 3 R1 cb 3 R2 cb 3
+4 wait,terminate,spawn :: w1=100 w1=100 E cb 1 |term ros 0 doc 0 q none q 0 |adopt w2=90 w2=90 E cb 2 ros 1 |3rd w3=60 w3=60 E cb 3 W cb 3
+5 splash,main :: w1=100 w1=100 S cb 1 |size |2nd w2=90 w2=90 M cb 2
+6 handoff in onResize :: w1=100 w1=100 E cb 1 |size w1=77 E rs 77 |size2 |2nd w2=90 w2=90 N cb 2
+7 two waiting :: w1=100 w1=100 E cb 1 |2nd w2=90 w2=90 W1 cb 2 W2 cb 2 |size w2=70
+8 wait, own pause :: w1=100 w1=100 |2nd w2=90 w2=90 W cb 2 |res W fr W fr
+9 early pause first :: w1=100 w1=100 E cb 1 |res E fr E fr
+10 wait loop + vis :: w1=100 w1=100 W fr |hide W vis false |show W vis true W fr |hide W vis false |2nd w2=90 w2=90 W cb 2 W vis false |show W vis true W fr
+11 inner per canvas :: w1=100 w1=100 E cb 1 |2nd w2=90 w2=90 E cb 2 I1 cb 2 |3rd w3=60 w3=60 E cb 3 I1 cb 3 I2 cb 3
+12 untaken replay+inner :: w1=100 |go w1=77 L cb 1 w1=77 L rs 77 |size w1=60 L rs 60 |2nd w2=90 w2=90 L cb 2 I cb 2
+13 raw size/vis makers :: w1=100 w1=100 E cb 1 |size w1=77 |hide |2nd w2=90 w2=90 E cb 2 S1 cb 2 V2 cb 2
+14 retain :: w1=100 w1=100 w2=90 w3=60 disposed-wait kept: c1 freed dropped: c1 freed w4=100 w4=100 W cb w4=100 w5=90 w5=90 W cb w6=60 w6=60 W cb live-wait kept: c1 freed dropped: c1 freed

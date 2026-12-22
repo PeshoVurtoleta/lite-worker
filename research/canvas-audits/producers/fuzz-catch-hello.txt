@@ -1,0 +1,4 @@
+replace in overlap false, keep: {"n":4000,"dead":1,"thrIn":3873,"thrAfter":667,"short":39,"over":3648,"freeAboveCount":0,"noWritable":1,"firstDeadSeed":1177080661}
+replace in overlap false, new consumer: {"n":4000,"dead":0,"thrIn":3646,"thrAfter":717,"short":0,"over":3305,"freeAboveCount":0,"noWritable":0,"firstDeadSeed":null}
+replace in overlap true, keep: {"n":4000,"dead":0,"thrIn":1851,"thrAfter":361,"short":3,"over":3044,"freeAboveCount":0,"noWritable":0,"firstDeadSeed":null}
+replace in overlap true, new consumer: {"n":4000,"dead":0,"thrIn":1753,"thrAfter":298,"short":0,"over":2379,"freeAboveCount":0,"noWritable":0,"firstDeadSeed":null}

@@ -1,0 +1,9 @@
+NOTE chromium 151.0.7922.34 new {"atAdoption":["A","A"],"then":["AB","AB"]} 
+NOTE chromium 151.0.7922.34 old {"atAdoption":["A","A"],"then":["AB","AB"]} 
+NOTE firefox 153.0 new {"atAdoption":["A","A"],"then":["AB","AB"]} 
+NOTE firefox 153.0 old {"atAdoption":["A","A"],"then":["AB","AB"]} 
+VIOLATION chromium 151.0.7922.34: first resize reached A only (log AB)
+VIOLATION chromium 151.0.7922.34: first visibility message reached A (log AB)
+VIOLATION firefox 153.0: first resize reached A only (log AB)
+VIOLATION firefox 153.0: first visibility message reached A (log AB)
+VERDICT VIOLATION 4 checks, 4 bad

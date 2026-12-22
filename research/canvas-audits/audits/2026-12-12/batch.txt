@@ -1,0 +1,45 @@
+# cut copy: the host lines and the sections variants, seal and call; left out: the output of the outside agent's own scripts and seven other sections, and eight lines of `variants` that hold only a temporary path; scrubbed copy: nickname of an outside agent x7 replaced by a <placeholder>; nothing else changed
+quiet-lock: host PRELIMINARY (load1 33.57, baseline 1.34, 12 cores; load1 33.57 >= baseline 1.34 + 1)
+host 23:57  up 3 mins, 8 users, load averages: 33.57 31.16 14.18
+v26.8.2 threadCpuUsage=function
+## variants
+ad14lit rc 1  tests 123  pass 109  fail 14 
+f02 rc 0  tests 123  pass 123  fail 0 
+f03first rc 0  tests 123  pass 123  fail 0 
+f03catch rc 0  tests 123  pass 123  fail 0 
+f06 rc 0  tests 123  pass 123  fail 0 
+sealAD14 rc 0  tests 123  pass 123  fail 0 
+seal<antigravity> rc 0  tests 123  pass 123  fail 0 
+sealLit rc 1  tests 123  pass 109  fail 14 
+## seal
+sealAD14     no seal, transfer, 4 records       {"drains":[4,0],"got":[1,2,3,4],"acks":1}
+sealAD14     seal at rec 1 of 4, transfer       {"drains":[4,0,0,0,0],"got":[1,2,3,4],"acks":0}
+sealAD14     seal in fbDrain, attached, 2 fb + 3 {"push":[0,0,0,0,0],"attached":true,"drains":[2,3,0,0],"got":[1,2,3,4,5]}
+sealAD14     seal at SAB rec 2 of 5 + late TAIL {"drains":[2,3,0],"got":[1,2,3,4,5]}
+sealAD14     seal + dispose in one onRecord, transfer {"drains":[1,0],"got":[1],"attached":false}
+sealAD14     seal + dispose in one onRecord, shared {"drains":[1,0],"got":[1],"attached":false}
+seal<antigravity>     no seal, transfer, 4 records       {"drains":[4,0],"got":[1,2,3,4],"acks":1}
+seal<antigravity>     seal at rec 1 of 4, transfer       {"drains":[4,0,0,0,0],"got":[1,2,3,4],"acks":0}
+seal<antigravity>     seal in fbDrain, attached, 2 fb + 3 {"push":[0,0,0,0,0],"attached":true,"drains":[1,4,0,0],"got":[1,2,3,4,5]}
+seal<antigravity>     seal at SAB rec 2 of 5 + late TAIL {"drains":[2,3,0],"got":[1,2,3,4,5]}
+seal<antigravity>     seal + dispose in one onRecord, transfer {"drains":[1,0],"got":[1],"attached":false}
+seal<antigravity>     seal + dispose in one onRecord, shared {"drains":[1,0],"got":[1],"attached":false}
+sealLit      no seal, transfer, 4 records       {"drains":[1,1],"got":[1,2],"acks":0}
+sealLit      seal at rec 1 of 4, transfer       {"drains":[1,1,1,1,0],"got":[1,2,3,4],"acks":0}
+sealLit      seal in fbDrain, attached, 2 fb + 3 {"push":[0,0,0,0,0],"attached":true,"drains":[1,4,0,0],"got":[1,2,3,4,5]}
+sealLit      seal at SAB rec 2 of 5 + late TAIL {"drains":[2,3,0],"got":[1,2,3,4,5]}
+sealLit      seal + dispose in one onRecord, transfer {"drains":[1,0],"got":[1],"attached":false}
+sealLit      seal + dispose in one onRecord, shared {"drains":[1,0],"got":[1],"attached":false}
+sealNoClear  no seal, transfer, 4 records       {"drains":[4,0],"got":[1,2,3,4],"acks":1}
+sealNoClear  seal at rec 1 of 4, transfer       {"drains":[4,0,0,0,0],"got":[1,2,3,4],"acks":0}
+sealNoClear  seal in fbDrain, attached, 2 fb + 3 {"push":[0,0,0,0,0],"attached":true,"drains":[2,3,0,0],"got":[1,2,3,4,5]}
+sealNoClear  seal at SAB rec 2 of 5 + late TAIL {"drains":[2,3,0],"got":[1,2,3,4,5]}
+sealNoClear  seal + dispose in one onRecord, transfer {"drains":[1,0],"got":[1],"attached":false}
+sealNoClear  seal + dispose in one onRecord, shared "THROW null is not an integer typed array."
+## call
+findings  pending 1 payload pinned true event loop held ms 2001
+findings  1000 failed calls, no timeout: pending 1000 after terminate 0 | sync reply: R
+v-f03first pending 0 payload pinned false event loop held ms 0
+v-f03first 1000 failed calls, no timeout: pending 0 after terminate 0 | sync reply: HANG
+v-f03catch pending 0 payload pinned false event loop held ms 0
+v-f03catch 1000 failed calls, no timeout: pending 0 after terminate 0 | sync reply: R

@@ -1,0 +1,21 @@
+# scrubbed copy: checkout path x1, private folder name x1 replaced by a <placeholder>; nothing else changed
+BASE (unmutated <suite>/LiteWorker/<private>/lanes-w8/E4/b2/Worker-a33c42e0.js): 42 ok, 0 not ok
+M1 [1] worker check after the transfer (adoptCanvas): KILLED BY W8-E2-1
+M2d [2] late path: no tell / size replay (adopt only): KILLED BY W8-E2-2 W8-E2-3 W8-E2-15 W8-E3-3 W8-E3-5 W8-E3-6 W8-E3-7 W8-E3-9 W8-E4-12
+M4c [2] the kept state captured as a snapshot when onCanvas() is called: KILLED BY W8-E2-2
+M6b [6] held = !!d.hold (the first canvas undoes ctl.pause()): KILLED BY W8-E2-6
+M8b [8] dims() after the transfer: KILLED BY W8-E2-8
+M11a [11] the onCanvas() rate is ignored: KILLED BY W8-E2-11 W8-E2-18
+M13b [13] walk over a copy: KILLED BY W8-E2-13
+M15c [15] the replay never writes (also E3-5): KILLED BY W8-E2-2 W8-E2-4 W8-E2-15 W8-E3-3 W8-E3-5 W8-E3-6 W8-E3-7 W8-E3-9 W8-E4-2 W8-E4-3 W8-E4-5
+M3b [3] inCb not reset when the callback throws: KILLED BY W8-E2-3
+N12 [18] dispose() does not stop the loop: KILLED BY W8-E2-18
+N17 [18] interval does not choose the timer: KILLED BY W8-E2-18 W8-E4-11
+P1b [E3-1] an early control obeys the mark too (!late removed: one write per message): KILLED BY W8-E3-1
+P5a [E3-5] the replay marks itself: one write, not two (d.z = true): KILLED BY W8-E2-15 W8-E3-3 W8-E3-5 W8-E3-6 W8-E3-7 W8-E3-9
+P7b [E3-7] the replay's write is not recorded in p and q: KILLED BY W8-E2-4 W8-E3-3 W8-E3-7 W8-E4-2 W8-E4-3 W8-E4-5 W8-E4-12
+P9c [E3-9] late is set only in the microtask: KILLED BY W8-E2-15 W8-E3-2 W8-E3-9
+Q3 [E4-6] O12-c: the hold handler has no guard (a waiting control takes an old adoption's hold): KILLED BY W8-E4-6
+R8R9 [E4-8] R8+R9 together: pause() leaves the pending frame and step() ignores held (R9 alone is equivalent): KILLED BY W8-E4-8
+R22 [E4-12] the listeners get the message's size, not the canvas's: KILLED BY W8-E4-12
+TOTAL 18 killed, 0 bad

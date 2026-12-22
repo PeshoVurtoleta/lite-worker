@@ -1,0 +1,65 @@
+quiet-lock: host QUIET (load1 1.71, baseline 1.34, 12 cores)
+v26.8.2
+== ../frozen/Worker-9ee37b9a.js
+one producer , plain         , typed: {"n":2000,"dead":308,"stuckDetached":287,"refusedAfter":308,"throwsOverlap":1457,"throwsAfter":281,"produceThrows":0,"short":347,"over":0,"freeAbove":0,"flood":0,"seed":1500401787}
+one producer , plain         , bare: {"n":2000,"dead":608,"stuckDetached":359,"refusedAfter":608,"throwsOverlap":2083,"throwsAfter":293,"produceThrows":0,"short":891,"over":0,"freeAbove":0,"flood":0,"seed":-1185870456}
+one producer , onFrame throws, typed: {"n":2000,"dead":287,"stuckDetached":260,"refusedAfter":287,"throwsOverlap":1198,"throwsAfter":251,"produceThrows":0,"short":320,"over":0,"freeAbove":0,"flood":0,"seed":-1191744789}
+one producer , onFrame throws, bare: {"n":2000,"dead":592,"stuckDetached":303,"refusedAfter":592,"throwsOverlap":1638,"throwsAfter":234,"produceThrows":0,"short":896,"over":0,"freeAbove":0,"flood":0,"seed":1311682009}
+two producers, plain         , typed: {"n":2000,"dead":410,"stuckDetached":407,"refusedAfter":410,"throwsOverlap":2929,"throwsAfter":403,"produceThrows":0,"short":421,"over":1085,"freeAbove":0,"flood":0,"seed":-1356128693}
+two producers, plain         , bare: {"n":2000,"dead":520,"stuckDetached":448,"refusedAfter":520,"throwsOverlap":3595,"throwsAfter":400,"produceThrows":0,"short":565,"over":1023,"freeAbove":0,"flood":0,"seed":-1359713523}
+two producers, onFrame throws, typed: {"n":2000,"dead":391,"stuckDetached":385,"refusedAfter":391,"throwsOverlap":2485,"throwsAfter":381,"produceThrows":0,"short":406,"over":1076,"freeAbove":0,"flood":0,"seed":-1772688381}
+two producers, onFrame throws, bare: {"n":2000,"dead":472,"stuckDetached":405,"refusedAfter":472,"throwsOverlap":2880,"throwsAfter":371,"produceThrows":0,"short":520,"over":1038,"freeAbove":0,"flood":0,"seed":-1270331572}
+== var/Worker-ask.js
+one producer , plain         , typed: {"n":2000,"dead":279,"stuckDetached":279,"refusedAfter":279,"throwsOverlap":1431,"throwsAfter":279,"produceThrows":0,"short":279,"over":0,"freeAbove":0,"flood":0,"seed":1500401787}
+one producer , plain         , bare: {"n":2000,"dead":608,"stuckDetached":359,"refusedAfter":608,"throwsOverlap":2083,"throwsAfter":293,"produceThrows":0,"short":891,"over":0,"freeAbove":0,"flood":0,"seed":-1185870456}
+one producer , onFrame throws, typed: {"n":2000,"dead":224,"stuckDetached":224,"refusedAfter":224,"throwsOverlap":1087,"throwsAfter":221,"produceThrows":0,"short":224,"over":0,"freeAbove":0,"flood":0,"seed":-1191744789}
+one producer , onFrame throws, bare: {"n":2000,"dead":585,"stuckDetached":300,"refusedAfter":585,"throwsOverlap":1640,"throwsAfter":231,"produceThrows":0,"short":888,"over":0,"freeAbove":0,"flood":0,"seed":967938297}
+two producers, plain         , typed: {"n":2000,"dead":392,"stuckDetached":392,"refusedAfter":392,"throwsOverlap":2902,"throwsAfter":392,"produceThrows":0,"short":392,"over":1106,"freeAbove":0,"flood":0,"seed":653365305}
+two producers, plain         , bare: {"n":2000,"dead":530,"stuckDetached":458,"refusedAfter":530,"throwsOverlap":3604,"throwsAfter":409,"produceThrows":0,"short":575,"over":1018,"freeAbove":0,"flood":0,"seed":-1368051408}
+two producers, onFrame throws, typed: {"n":2000,"dead":342,"stuckDetached":342,"refusedAfter":342,"throwsOverlap":2362,"throwsAfter":342,"produceThrows":0,"short":342,"over":1112,"freeAbove":0,"flood":0,"seed":739264762}
+two producers, onFrame throws, bare: {"n":2000,"dead":471,"stuckDetached":405,"refusedAfter":471,"throwsOverlap":2895,"throwsAfter":369,"produceThrows":0,"short":522,"over":1037,"freeAbove":0,"flood":0,"seed":276846298}
+== var/Worker-skip-ask.js
+one producer , plain         , typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":0,"freeAbove":0,"flood":0,"seed":null}
+one producer , plain         , bare: {"n":2000,"dead":170,"stuckDetached":0,"refusedAfter":170,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":454,"over":0,"freeAbove":0,"flood":0,"seed":-1185870456}
+one producer , onFrame throws, typed: {"n":2000,"dead":3,"stuckDetached":0,"refusedAfter":3,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":14,"over":0,"freeAbove":0,"flood":0,"seed":-1346450772}
+one producer , onFrame throws, bare: {"n":2000,"dead":214,"stuckDetached":0,"refusedAfter":214,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":522,"over":0,"freeAbove":0,"flood":0,"seed":1396292858}
+two producers, plain         , typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":1542,"freeAbove":0,"flood":0,"seed":null}
+two producers, plain         , bare: {"n":2000,"dead":17,"stuckDetached":0,"refusedAfter":17,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":47,"over":1527,"freeAbove":0,"flood":0,"seed":41639350}
+two producers, onFrame throws, typed: {"n":2000,"dead":1,"stuckDetached":0,"refusedAfter":1,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":3,"over":1502,"freeAbove":0,"flood":0,"seed":-1559752175}
+two producers, onFrame throws, bare: {"n":2000,"dead":24,"stuckDetached":0,"refusedAfter":24,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":66,"over":1497,"freeAbove":0,"flood":0,"seed":950720136}
+== var/Worker-skip-held-ask.js
+one producer , plain         , typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":0,"freeAbove":0,"flood":0,"seed":null}
+one producer , plain         , bare: {"n":2000,"dead":170,"stuckDetached":0,"refusedAfter":170,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":454,"over":0,"freeAbove":0,"flood":0,"seed":-1185870456}
+one producer , onFrame throws, typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":0,"freeAbove":0,"flood":0,"seed":null}
+one producer , onFrame throws, bare: {"n":2000,"dead":214,"stuckDetached":0,"refusedAfter":214,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":522,"over":0,"freeAbove":0,"flood":0,"seed":1396292858}
+two producers, plain         , typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":1542,"freeAbove":0,"flood":0,"seed":null}
+two producers, plain         , bare: {"n":2000,"dead":17,"stuckDetached":0,"refusedAfter":17,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":47,"over":1527,"freeAbove":0,"flood":0,"seed":41639350}
+two producers, onFrame throws, typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":1502,"freeAbove":0,"flood":0,"seed":null}
+two producers, onFrame throws, bare: {"n":2000,"dead":24,"stuckDetached":0,"refusedAfter":24,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":66,"over":1497,"freeAbove":0,"flood":0,"seed":950720136}
+== var/Worker-skip-held.js
+one producer , plain         , typed: {"n":2000,"dead":15,"stuckDetached":0,"refusedAfter":15,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":34,"over":0,"freeAbove":0,"flood":0,"seed":1358263994}
+one producer , plain         , bare: {"n":2000,"dead":170,"stuckDetached":0,"refusedAfter":170,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":454,"over":0,"freeAbove":0,"flood":0,"seed":-1185870456}
+one producer , onFrame throws, typed: {"n":2000,"dead":33,"stuckDetached":0,"refusedAfter":33,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":68,"over":0,"freeAbove":0,"flood":0,"seed":465497297}
+one producer , onFrame throws, bare: {"n":2000,"dead":213,"stuckDetached":0,"refusedAfter":213,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":524,"over":0,"freeAbove":0,"flood":0,"seed":1965498432}
+two producers, plain         , typed: {"n":2000,"dead":1,"stuckDetached":0,"refusedAfter":1,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":2,"over":1545,"freeAbove":0,"flood":0,"seed":-250984439}
+two producers, plain         , bare: {"n":2000,"dead":18,"stuckDetached":0,"refusedAfter":18,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":48,"over":1527,"freeAbove":0,"flood":0,"seed":-2070644062}
+two producers, onFrame throws, typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":6,"over":1504,"freeAbove":0,"flood":0,"seed":null}
+two producers, onFrame throws, bare: {"n":2000,"dead":23,"stuckDetached":0,"refusedAfter":23,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":64,"over":1496,"freeAbove":0,"flood":0,"seed":-299605765}
+== var/Worker-skip-return.js
+one producer , plain         , typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":0,"freeAbove":0,"flood":0,"seed":null}
+one producer , plain         , bare: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":0,"freeAbove":0,"flood":0,"seed":null}
+one producer , onFrame throws, typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":0,"freeAbove":0,"flood":0,"seed":null}
+one producer , onFrame throws, bare: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":0,"freeAbove":0,"flood":0,"seed":null}
+two producers, plain         , typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":1162,"freeAbove":0,"flood":0,"seed":null}
+two producers, plain         , bare: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":1148,"freeAbove":0,"flood":0,"seed":null}
+two producers, onFrame throws, typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":1240,"freeAbove":0,"flood":0,"seed":null}
+two producers, onFrame throws, bare: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":0,"over":1196,"freeAbove":0,"flood":0,"seed":null}
+== var/Worker-skip.js
+one producer , plain         , typed: {"n":2000,"dead":15,"stuckDetached":0,"refusedAfter":15,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":34,"over":0,"freeAbove":0,"flood":0,"seed":1358263994}
+one producer , plain         , bare: {"n":2000,"dead":170,"stuckDetached":0,"refusedAfter":170,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":454,"over":0,"freeAbove":0,"flood":0,"seed":-1185870456}
+one producer , onFrame throws, typed: {"n":2000,"dead":34,"stuckDetached":0,"refusedAfter":34,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":81,"over":0,"freeAbove":0,"flood":0,"seed":465497297}
+one producer , onFrame throws, bare: {"n":2000,"dead":213,"stuckDetached":0,"refusedAfter":213,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":524,"over":0,"freeAbove":0,"flood":0,"seed":1965498432}
+two producers, plain         , typed: {"n":2000,"dead":1,"stuckDetached":0,"refusedAfter":1,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":2,"over":1545,"freeAbove":0,"flood":0,"seed":-250984439}
+two producers, plain         , bare: {"n":2000,"dead":18,"stuckDetached":0,"refusedAfter":18,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":48,"over":1527,"freeAbove":0,"flood":0,"seed":-2070644062}
+two producers, onFrame throws, typed: {"n":2000,"dead":0,"stuckDetached":0,"refusedAfter":0,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":7,"over":1504,"freeAbove":0,"flood":0,"seed":null}
+two producers, onFrame throws, bare: {"n":2000,"dead":23,"stuckDetached":0,"refusedAfter":23,"throwsOverlap":0,"throwsAfter":0,"produceThrows":0,"short":64,"over":1496,"freeAbove":0,"flood":0,"seed":-299605765}

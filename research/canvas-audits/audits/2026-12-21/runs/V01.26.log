@@ -1,0 +1,5 @@
+VIOLATION main on(): 2 messages gave 40 calls
+VIOLATION main onRaw(): 2 buffers gave 40 calls
+VIOLATION worker ctx.on(): 2 messages gave 40 calls
+VIOLATION worker ctx.onRaw(): 2 buffers gave 40 calls
+VERDICT VIOLATION 6 checks, 4 bad

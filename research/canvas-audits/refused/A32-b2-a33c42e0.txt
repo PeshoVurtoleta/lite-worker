@@ -1,0 +1,2 @@
+NOTE chromium 151.0.7922.34 new {"sha":"a33c42e0","P5 early, sync re-register (cap 50)":"calls 1, then 2","P5 late on a free canvas, sync re-register (cap 50)":"calls 1, then 2","P6 waiting control, old adoption paused, second canvas":"before 0 cb, 0 frames; after 1 cb, 37 frames"} 
+NOTE firefox 153.0 new {"sha":"a33c42e0","P5 early, sync re-register (cap 50)":"calls 1, then 2","P5 late on a free canvas, sync re-register (cap 50)":"calls 1, then 2","P6 waiting control, old adoption paused, second canvas":"before 0 cb, 0 frames; after 1 cb, 19 frames"} 

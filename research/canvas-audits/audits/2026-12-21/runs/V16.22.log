@@ -1,0 +1,2 @@
+VIOLATION one uncaught worker error gave 40 calls of the re-registering error handler (cap 40)
+VERDICT VIOLATION 1 checks, 1 bad

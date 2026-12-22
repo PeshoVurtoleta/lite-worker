@@ -1,0 +1,7 @@
+NOTE chromium 151.0.7922.34 new {"threw":null,"n":0,"again":"InvalidStateError","control":1} 
+NOTE chromium 151.0.7922.34 old {"threw":null,"n":0,"again":"InvalidStateError","control":1} 
+NOTE firefox 153.0 new {"threw":null,"n":0,"again":"InvalidStateError","control":1} 
+NOTE firefox 153.0 old {"threw":null,"n":0,"again":"InvalidStateError","control":1} 
+VIOLATION chromium 151.0.7922.34: no throw, the callback ran 0 times after spawn(), adopting the element again: InvalidStateError
+VIOLATION firefox 153.0: no throw, the callback ran 0 times after spawn(), adopting the element again: InvalidStateError
+VERDICT VIOLATION 4 checks, 2 bad

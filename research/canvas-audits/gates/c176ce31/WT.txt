@@ -1,0 +1,13 @@
+NOTE chromium 151.0.7922.34 new {"w1 pause() reaches onVisibility":true,"w2 A removes B during the walk: B not called":true,"w3 a listener registered twice runs twice":true,"w4 a listener added during the walk runs in it":true,"w5 resize() and pause() after dispose()":true,"w6 terminate() + spawn(), a new element":true,"w7 a loop that reads ctl.canvas draws on a second canvas":true,"w8 two onCanvas() at once":true,"w9 hidden: no frames; shown: frames":true,"w10 stop twice, then a new loop":true,"w11 resize reaches canvas and listener":true,"t1 late onCanvas() after a resize: the new size":false,"t2 late onCanvas() in a hidden tab: no frames until shown":false,"t3 fps 30 loop, then a loop with the onCanvas() rate of 5":false,"t4 second canvas: refused before the transfer, or drawn":false,"t5 the old adoption is silent after respawn":false} 
+NOTE firefox 153.0 new {"w1 pause() reaches onVisibility":true,"w2 A removes B during the walk: B not called":true,"w3 a listener registered twice runs twice":true,"w4 a listener added during the walk runs in it":true,"w5 resize() and pause() after dispose()":true,"w6 terminate() + spawn(), a new element":true,"w7 a loop that reads ctl.canvas draws on a second canvas":true,"w8 two onCanvas() at once":true,"w9 hidden: no frames; shown: frames":true,"w10 stop twice, then a new loop":true,"w11 resize reaches canvas and listener":true,"t1 late onCanvas() after a resize: the new size":false,"t2 late onCanvas() in a hidden tab: no frames until shown":false,"t3 fps 30 loop, then a loop with the onCanvas() rate of 5":false,"t4 second canvas: refused before the transfer, or drawn":false,"t5 the old adoption is silent after respawn":false} 
+VIOLATION chromium 151.0.7922.34: t1 late onCanvas() after a resize: the new size -> false
+VIOLATION chromium 151.0.7922.34: t2 late onCanvas() in a hidden tab: no frames until shown -> false
+VIOLATION chromium 151.0.7922.34: t3 fps 30 loop, then a loop with the onCanvas() rate of 5 -> false
+VIOLATION chromium 151.0.7922.34: t4 second canvas: refused before the transfer, or drawn -> false
+VIOLATION chromium 151.0.7922.34: t5 the old adoption is silent after respawn -> false
+VIOLATION firefox 153.0: t1 late onCanvas() after a resize: the new size -> false
+VIOLATION firefox 153.0: t2 late onCanvas() in a hidden tab: no frames until shown -> false
+VIOLATION firefox 153.0: t3 fps 30 loop, then a loop with the onCanvas() rate of 5 -> false
+VIOLATION firefox 153.0: t4 second canvas: refused before the transfer, or drawn -> false
+VIOLATION firefox 153.0: t5 the old adoption is silent after respawn -> false
+VERDICT VIOLATION 32 checks, 10 bad

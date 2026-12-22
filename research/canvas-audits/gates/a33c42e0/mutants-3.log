@@ -1,0 +1,20 @@
+# scrubbed copy: checkout path x1, private folder name x1 replaced by a <placeholder>; nothing else changed
+BASE (unmutated <suite>/LiteWorker/<private>/lanes-w8/E4/b2/Worker-a33c42e0.js): 42 ok, 0 not ok
+M2c [2] keeper does not keep the hold message: KILLED BY W8-E2-2
+M4b [4] late path: no dead check: KILLED BY W8-E2-4 W8-E2-15
+M6a [6] held is never cleared by a later canvas: KILLED BY W8-E2-6
+M8a [8] old adoption ended first (before dims / transfer / post): KILLED BY W8-E2-8
+M10b [10] visibility listeners given visible only: KILLED BY W8-E2-10
+M13a [13] listeners keyed by function: the same function twice is one entry: KILLED BY W8-E2-13
+M15b [E3-7] the replay always writes (also E3-4): KILLED BY W8-E3-3 W8-E3-7 W8-E4-12
+M16 [16] me.end kept after dispose() (the handle keeps the element): KILLED BY W8-E2-16
+N9 [18] dispose() leaves the hold handler: KILLED BY W8-E2-18
+N16 [18] interval value ignored: KILLED BY W8-E2-18
+P1a [E3-1] a late control writes at every message (!late is true): KILLED BY W8-E2-15 W8-E3-2 W8-E3-3 W8-E3-7 W8-E3-9 W8-E4-12  (NOT by its row)
+P4 [E3-7] the replay always writes: KILLED BY W8-E3-3 W8-E3-7 W8-E4-12
+P7a [E3-7] only early controls set the mark: KILLED BY W8-E3-7 W8-E3-9 W8-E4-12
+P9b [E3-9] size(): the mark is set after the walk: KILLED BY W8-E3-9
+Q2 [E4-5] O12-b: adopt() has no skip check (a control made in a dispatch takes the canvas it waited out): KILLED BY W8-E2-4 W8-E3-9 W8-E4-5
+Q6 [E3-7] the untaken test moved into the microtask (two late controls in one run: the second finds p set and waits): KILLED BY W8-E2-4 W8-E3-3 W8-E3-7 W8-E4-12
+R20 [E4-11] stop() leaves the pending frame handle: KILLED BY W8-E4-11
+TOTAL 17 killed, 0 bad

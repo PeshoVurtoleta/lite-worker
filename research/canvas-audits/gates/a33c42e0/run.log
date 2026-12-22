@@ -1,0 +1,25 @@
+# scrubbed copy: checkout path x3, private folder name x3 replaced by a <placeholder>; nothing else changed
+a33c42e0f0a6e04d2234834588e5dc467480a2ef62b26a105ffd2441f902fa78  <suite>/LiteWorker/<private>/lanes-w8/E4/b2/Worker-a33c42e0.js
+fcf7cef32e24af2fd6281d13c3cd4a4f9af8ea0788cbd630a404ef3fd581715a  <suite>/LiteWorker/<private>/lanes-w8/E4/b2/gates-run/Worker.test.js
+  131528 <suite>/LiteWorker/<private>/lanes-w8/E4/b2/Worker-a33c42e0.js
+ 1:12  up 8 days,  1:18, 8 users, load averages: 1.81 1.83 1.75
+check rc 0
+parity rc 0 ℹ tests 9 ℹ pass 9 ℹ fail 0 ℹ todo 0 
+boundary rc 0 ℹ tests 11 ℹ pass 11 ℹ fail 0 ℹ todo 0 
+Worker rc 0 ℹ tests 232 ℹ pass 232 ℹ fail 0 ℹ todo 0 
+handlers rc 0 ℹ tests 11 ℹ pass 11 ℹ fail 0 ℹ todo 0 
+readme rc 0 ℹ tests 2 ℹ pass 2 ℹ fail 0 ℹ todo 0 
+frame-switch rc 0 ℹ tests 20 ℹ pass 20 ℹ fail 0 ℹ todo 0 
+mailbox rc 0 ℹ tests 443 ℹ pass 443 ℹ fail 0 ℹ todo 0 
+matrix rc 0
+order rc 0
+br.r1 rc 0
+gates rc 0
+TOTAL 18 killed, 0 bad
+TOTAL 18 killed, 0 bad
+TOTAL 17 killed, 0 bad
+TOTAL 17 killed, 0 bad
+alloc rc 0
+torture rc 0 tiers 24
+GATE leak=size 0/0 findings=0 warnings=0 | gc major=0 minor=0 maxMs=0.00 | alloc=0.01 B/op
+DONE

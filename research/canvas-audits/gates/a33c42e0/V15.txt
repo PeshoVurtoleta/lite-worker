@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"destroyOnly":{"windowResize":0,"observer":0},"disposed":{"windowResize":0,"observer":0}} 
+NOTE chromium 151.0.7922.34 old {"destroyOnly":{"windowResize":1,"observer":1},"disposed":{"windowResize":0,"observer":0}} 
+NOTE firefox 153.0 new {"destroyOnly":{"windowResize":0,"observer":0},"disposed":{"windowResize":0,"observer":0}} 
+NOTE firefox 153.0 old {"destroyOnly":{"windowResize":1,"observer":1},"disposed":{"windowResize":0,"observer":0}} 
+VERDICT HELD 4 checks, 0 bad

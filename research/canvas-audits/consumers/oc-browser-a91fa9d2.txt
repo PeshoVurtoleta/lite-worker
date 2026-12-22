@@ -1,0 +1,14 @@
+== chromium 151.0.7922.34 engine Worker-a91fa9d2.js a91fa9d2, isolated true, 2026-12-19T12:03:43.388Z, load 2.89
+transfer overlap: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+transfer before: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+transfer both: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared overlap: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared before: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared both: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+== firefox 153.0 engine Worker-a91fa9d2.js a91fa9d2, isolated true, 2026-12-19T12:03:44.934Z, load 2.89
+transfer overlap: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+transfer before: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+transfer both: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared overlap: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared before: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared both: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24

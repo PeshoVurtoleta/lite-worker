@@ -1,0 +1,41 @@
+quiet-lock: host PRELIMINARY (load1 2.35, baseline 1.34, 12 cores; load1 2.35 >= baseline 1.34 + 1)
+== browsers, old / head / fixE
+NOTE chromium 151.0.7922.34 new {"sha":"c176ce31","late second: start, late, resize":["40 255 #ff0000 2","40 255 #ff0000 2","60 255 #ff0000 2"],"two early: start, resize":["40 0 #000000 2","60 0 #000000 2"],"own size: start, late, resize":["20 255 #ff0000 2","20 255 #ff0000 2","20 255 #ff0000 2"],"late second, then a second canvas":["60 255 #ff0000 4"]} 
+NOTE firefox 153.0 new {"sha":"c176ce31","late second: start, late, resize":["40 255 #ff0000 2","40 255 #ff0000 2","60 255 #ff0000 2"],"two early: start, resize":["40 0 #000000 2","60 0 #000000 2"],"own size: start, late, resize":["20 255 #ff0000 2","20 255 #ff0000 2","20 255 #ff0000 2"],"late second, then a second canvas":["60 255 #ff0000 4"]} 
+NOTE chromium 151.0.7922.34 new {"sha":"7fd47700","late second: start, late, resize":["40 255 #ff0000 2","40 255 #ff0000 2","60 0 #000000 1"],"two early: start, resize":["40 0 #000000 2","60 0 #000000 2"],"own size: start, late, resize":["20 255 #ff0000 2","40 0 #000000 1","60 0 #000000 1"],"late second, then a second canvas":["90 0 #000000 1"]} 
+NOTE firefox 153.0 new {"sha":"7fd47700","late second: start, late, resize":["40 255 #ff0000 2","40 255 #ff0000 2","60 0 #000000 1"],"two early: start, resize":["40 0 #000000 2","60 0 #000000 2"],"own size: start, late, resize":["20 255 #ff0000 2","40 0 #000000 1","60 0 #000000 1"],"late second, then a second canvas":["90 0 #000000 1"]} 
+NOTE chromium 151.0.7922.34 new {"sha":"8be72689","late second: start, late, resize":["40 255 #ff0000 2","40 255 #ff0000 2","60 255 #ff0000 2"],"two early: start, resize":["40 0 #000000 2","60 0 #000000 2"],"own size: start, late, resize":["20 255 #ff0000 2","40 0 #000000 1","20 255 #ff0000 2"],"late second, then a second canvas":["90 255 #ff0000 2"]} 
+NOTE firefox 153.0 new {"sha":"8be72689","late second: start, late, resize":["40 255 #ff0000 2","40 255 #ff0000 2","60 255 #ff0000 2"],"two early: start, resize":["40 0 #000000 2","60 0 #000000 2"],"own size: start, late, resize":["20 255 #ff0000 2","40 0 #000000 1","20 255 #ff0000 2"],"late second, then a second canvas":["90 255 #ff0000 2"]} 
+== probes 7fd47700
+P V1 keeper has a stale visible false (adopted hidden, disposed, shown), second canvas, onCanvas() between its canvas and vis messages -> [["cb visible true","vis true"],2]
+P V2 the same, directly in the lw:canvas handler -> [["cb visible true","vis true"],2]
+P L1 dt after resume() while hidden / stopped / held, then running: first dt below 100 ms and not negative -> [3,true,0]
+P F1 two late controls after a size that changed: writes, callbacks -> [["a77/1","b77/1"],1,2]
+P F2 a size message in flight when onCanvas() is called, first control alive: writes -> [55,"r55"]
+== probes 8be72689
+P V1 keeper has a stale visible false (adopted hidden, disposed, shown), second canvas, onCanvas() between its canvas and vis messages -> [["cb visible true","vis true"],2]
+P V2 the same, directly in the lw:canvas handler -> [["cb visible true","vis true"],2]
+P L1 dt after resume() while hidden / stopped / held, then running: first dt below 100 ms and not negative -> [3,true,0]
+P F1 two late controls after a size that changed: writes, callbacks -> [["a77/1","b77/1"],1,1]
+P F2 a size message in flight when onCanvas() is called, first control alive: writes -> [55,"r55"]
+== W8-E2-15 and -19 on old, head, fixE, m1 (early second skips), m2 (no mark)
+Worker-c176ce31.js not ok 1 - W8-E2-15. wid ok 2 - W8-E2-19. a late  
+Worker.js ok 1 - W8-E2-15. width w not ok 2 - W8-E2-19. a l 
+fixE.js ok 1 - W8-E2-15. width w ok 2 - W8-E2-19. a late  
+m1.js ok 1 - W8-E2-15. width w not ok 2 - W8-E2-19. a l 
+m2.js ok 1 - W8-E2-15. width w not ok 2 - W8-E2-19. a l 
+== fixE gates
+Worker # tests 209 # pass 209 # fail 0 
+parity # tests 9 # pass 9 # fail 0 
+boundary # tests 11 # pass 11 # fail 0 
+handlers # tests 11 # pass 11 # fail 0 
+readme # tests 2 # pass 2 # fail 0 
+VERDICT HELD 32 checks, 0 bad
+cv 8 of 8
+NOTE chromium 151.0.7922.34 new {"sha":"8be72689","resize":[2,3],"visibility":2,"nocap":"answers","picture":[[255,"#ff0000"],[255,"#ff0000"]]} 
+NOTE firefox 153.0 new {"sha":"8be72689","resize":[2,3],"visibility":2,"nocap":"answers","picture":[[255,"#ff0000"],[255,"#ff0000"]]} 
+V08 VERDICT HELD 4 checks, 0 bad
+V09 VERDICT HELD 2 checks, 0 bad
+V11 VERDICT HELD 6 checks, 0 bad
+V15 VERDICT HELD 4 checks, 0 bad
+== DONE

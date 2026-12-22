@@ -1,0 +1,16 @@
+NOTE chromium 151.0.7922.34 new {"c1 frame() on the returned control, before the canvas comes: loop runs after the adoption":[24,42,true],"c2 onResize() on the returned control: called at a resize":[77,true],"c3 onVisibility() on the returned control: called when the tab hides":["true,false",true],"c4 a loop started by a message reads ctl.canvas: draws on the second canvas":[90,19,true],"c5 adoption.pause(): ctl.visible is false (a program's own loop polls it)":[true,false],"c6 inside onVisibility(x): ctl.visible === x at adoption.pause()":["true/true,false/true",false],"c7 adoption.resume() in a hidden tab: the loop runs":[3,3,false]} 
+NOTE firefox 153.0 new {"c1 frame() on the returned control, before the canvas comes: loop runs after the adoption":[13,22,true],"c2 onResize() on the returned control: called at a resize":[77,true],"c3 onVisibility() on the returned control: called when the tab hides":["true,false",true],"c4 a loop started by a message reads ctl.canvas: draws on the second canvas":[90,10,true],"c5 adoption.pause(): ctl.visible is false (a program's own loop polls it)":[true,false],"c6 inside onVisibility(x): ctl.visible === x at adoption.pause()":["true/true,false/true",false],"c7 adoption.resume() in a hidden tab: the loop runs":[2,2,false]} 
+chromium 151.0.7922.34 | c1 frame() on the returned control, before the canvas comes: loop runs after the adoption -> [24,42,true]
+chromium 151.0.7922.34 | c2 onResize() on the returned control: called at a resize -> [77,true]
+chromium 151.0.7922.34 | c3 onVisibility() on the returned control: called when the tab hides -> ["true,false",true]
+chromium 151.0.7922.34 | c4 a loop started by a message reads ctl.canvas: draws on the second canvas -> [90,19,true]
+chromium 151.0.7922.34 | c5 adoption.pause(): ctl.visible is false (a program's own loop polls it) -> [true,false]
+chromium 151.0.7922.34 | c6 inside onVisibility(x): ctl.visible === x at adoption.pause() -> ["true/true,false/true",false]
+chromium 151.0.7922.34 | c7 adoption.resume() in a hidden tab: the loop runs -> [3,3,false]
+firefox 153.0 | c1 frame() on the returned control, before the canvas comes: loop runs after the adoption -> [13,22,true]
+firefox 153.0 | c2 onResize() on the returned control: called at a resize -> [77,true]
+firefox 153.0 | c3 onVisibility() on the returned control: called when the tab hides -> ["true,false",true]
+firefox 153.0 | c4 a loop started by a message reads ctl.canvas: draws on the second canvas -> [90,10,true]
+firefox 153.0 | c5 adoption.pause(): ctl.visible is false (a program's own loop polls it) -> [true,false]
+firefox 153.0 | c6 inside onVisibility(x): ctl.visible === x at adoption.pause() -> ["true/true,false/true",false]
+firefox 153.0 | c7 adoption.resume() in a hidden tab: the loop runs -> [2,2,false]

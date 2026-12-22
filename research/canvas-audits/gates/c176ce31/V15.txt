@@ -1,0 +1,7 @@
+NOTE chromium 151.0.7922.34 new {"destroyOnly":{"windowResize":1,"observer":1},"disposed":{"windowResize":0,"observer":0}} 
+NOTE chromium 151.0.7922.34 old {"destroyOnly":{"windowResize":1,"observer":1},"disposed":{"windowResize":0,"observer":0}} 
+NOTE firefox 153.0 new {"destroyOnly":{"windowResize":1,"observer":1},"disposed":{"windowResize":0,"observer":0}} 
+NOTE firefox 153.0 old {"destroyOnly":{"windowResize":1,"observer":1},"disposed":{"windowResize":0,"observer":0}} 
+VIOLATION chromium 151.0.7922.34: after destroy() the element is still measured: {"windowResize":1,"observer":1}
+VIOLATION firefox 153.0: after destroy() the element is still measured: {"windowResize":1,"observer":1}
+VERDICT VIOLATION 4 checks, 2 bad

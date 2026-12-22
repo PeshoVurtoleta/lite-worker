@@ -1,0 +1,7 @@
+NOTE chromium 151.0.7922.34 new {"late":0,"control":1} 
+NOTE chromium 151.0.7922.34 old {"late":0,"control":1} 
+NOTE firefox 153.0 new {"late":0,"control":1} 
+NOTE firefox 153.0 old {"late":0,"control":1} 
+VIOLATION chromium 151.0.7922.34: onCanvas() called after one await: callback ran 0 times, no error
+VIOLATION firefox 153.0: onCanvas() called after one await: callback ran 0 times, no error
+VERDICT VIOLATION 4 checks, 2 bad

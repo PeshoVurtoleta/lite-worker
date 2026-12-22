@@ -1,0 +1,20 @@
+# scrubbed copy: checkout path x1, private folder name x1 replaced by a <placeholder>; nothing else changed
+BASE (unmutated <suite>/LiteWorker/<private>/lanes-w8/E4/b2/Worker-a33c42e0.js): 42 ok, 0 not ok
+M2b [2] keeper does not keep the visibility message: KILLED BY W8-E2-2
+M4a [4] late path: no !canvas check: KILLED BY W8-E2-4 W8-E3-9
+M5b [5] adopt drops every listener (A30): KILLED BY W8-E2-3 W8-E2-5 W8-E2-8 W8-E2-10 W8-E2-15 W8-E3-1 W8-E4-15
+M7b [7] dispose() clears _cv: KILLED BY W8-E2-7
+M10a [10] pause() sent as a vis message: KILLED BY W8-E2-2 W8-E2-10
+M12 [12] no dt clamp: KILLED BY W8-E2-12
+M15 [15] a real message writes only a different size: KILLED BY W8-E2-4 W8-E2-15 W8-E3-1 W8-E3-2 W8-E3-3 W8-E3-4 W8-E3-5 W8-E3-7 W8-E3-8 W8-E3-9 W8-E4-1 W8-E4-2 W8-E4-3 W8-E4-4 W8-E4-5 W8-E4-6 W8-E4-15
+M17 [17] walk() without its bound (a plain forEach): KILLED BY W8-E2-17
+N4 [18] terminate() keeps _cv: KILLED BY W8-E2-18
+N15 [18] frame() interval ignored: KILLED BY W8-E2-18 W8-E4-11
+N38 [18] an old controller posts to a new worker before anything is adopted there: KILLED BY W8-E2-18
+P3 [E3-3] the replay compares the canvas, not the last size the engine wrote: KILLED BY W8-E3-3 W8-E4-12
+P6 [E3-6] a new canvas does not reset the record (no p: 0): KILLED BY W8-E3-6
+P9a [E3-9] adopt(): the mark is set after the callback: KILLED BY W8-E3-9
+R1B [E4-14] dispose() leaves skip: a disposed waiting control keeps the canvas it waited out: KILLED BY W8-E4-14
+Q5 [E3-5] skip ignores p (skip = kept.canvas): a late control on a free canvas waits too: KILLED BY W8-E2-2 W8-E2-3 W8-E2-4 W8-E2-15 W8-E2-18 W8-E3-3 W8-E3-5 W8-E3-6 W8-E3-7 W8-E3-9 W8-E4-2 W8-E4-3 W8-E4-5 W8-E4-12
+R12 [E4-10] an adoption does not set dpr: KILLED BY W8-E4-10 W8-E4-13
+TOTAL 17 killed, 0 bad

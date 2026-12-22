@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"threw":"Error","n":0,"again":null,"control":1} 
+NOTE chromium 151.0.7922.34 old {"threw":null,"n":0,"again":"InvalidStateError","control":1} 
+NOTE firefox 153.0 new {"threw":"Error","n":0,"again":null,"control":1} 
+NOTE firefox 153.0 old {"threw":null,"n":0,"again":"InvalidStateError","control":1} 
+VERDICT HELD 4 checks, 0 bad

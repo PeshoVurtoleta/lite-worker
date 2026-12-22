@@ -1,0 +1,14 @@
+# scrubbed copy: checkout path x1, private folder name x1 replaced by a <placeholder>; nothing else changed
+quiet-lock: host QUIET (load1 2.19, baseline 1.34, 12 cores)
+control K1-thread-order node 22: frozen HELD, broken VIOLATION
+control K2-pair node 22: frozen HELD, broken VIOLATION
+control K1-thread-order node 24: frozen HELD, broken VIOLATION
+control K2-pair node 24: frozen HELD, broken VIOLATION
+control K1-thread-order node 26: frozen HELD, broken VIOLATION
+control K2-pair node 26: frozen HELD, broken VIOLATION
+cases 2, rows 6, logs <suite>/LiteWorker/<private>/audit-w6b/work/main-20261215T193951Z
+   3 HELD
+   3 VIOLATION
+M4-two-channels-probe	22	VIOLATION	main check M4 on engine probe	VIOLATION same size: channel 1's consumer reads producer 2
+M4-two-channels-probe	24	VIOLATION	main check M4 on engine probe	VIOLATION same size: channel 1's consumer reads producer 2
+M4-two-channels-probe	26	VIOLATION	main check M4 on engine probe	VIOLATION same size: channel 1's consumer reads producer 2

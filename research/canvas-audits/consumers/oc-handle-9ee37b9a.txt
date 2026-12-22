@@ -1,0 +1,34 @@
+== chromium 151.0.7922.34
+mw overlap count 2 k 0: refused 19 of 20, reads 101 STOPPED; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw overlap count 2 k 3: refused 19 of 20, reads detached STOPPED; page errors 3, onError 3, calls rejected 3; cure reads 220, refused 0
+mw overlap count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw overlap count 3 k 3: refused 18 of 20, reads detached STOPPED; page errors 4, onError 4, calls rejected 4; cure reads 220, refused 0
+mw before count 2 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw before count 2 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw before count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw before count 3 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 2 k 0: refused 19 of 20, reads 101 STOPPED; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 2 k 3: refused 19 of 20, reads detached STOPPED; page errors 3, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 3 k 3: refused 18 of 20, reads detached STOPPED; page errors 4, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 2 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 2 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 3 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+== firefox 153.0
+mw overlap count 2 k 0: refused 19 of 20, reads 101 STOPPED; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw overlap count 2 k 3: refused 19 of 20, reads detached STOPPED; page errors 3, onError 3, calls rejected 3; cure reads 220, refused 0
+mw overlap count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw overlap count 3 k 3: refused 18 of 20, reads detached STOPPED; page errors 4, onError 4, calls rejected 4; cure reads 220, refused 0
+mw before count 2 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw before count 2 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw before count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+mw before count 3 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 2 k 0: refused 19 of 20, reads 101 STOPPED; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 2 k 3: refused 19 of 20, reads detached STOPPED; page errors 3, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm overlap count 3 k 3: refused 18 of 20, reads detached STOPPED; page errors 4, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 2 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 2 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 3 k 0: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0
+wm before count 3 k 3: refused 0 of 20, reads 120 ok; page errors 0, onError 0, calls rejected 0; cure reads 220, refused 0

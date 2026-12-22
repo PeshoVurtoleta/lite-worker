@@ -1,0 +1,2 @@
+VIOLATION after ONE message the worker answers a call within 3 s: answer null, error lite-worker: call('ping') timed out after 3000ms
+VERDICT VIOLATION 1 checks, 1 bad

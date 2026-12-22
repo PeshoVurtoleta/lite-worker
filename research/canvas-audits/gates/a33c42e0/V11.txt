@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"playing":36,"paused":0,"visibleWhilePaused":true,"vis":[true,false],"afterTab":0,"workerPause":0,"after2":0} 
+NOTE firefox 153.0 new {"playing":18,"paused":0,"visibleWhilePaused":true,"vis":[true,false],"afterTab":0,"workerPause":0,"after2":0} 
+NOTE chromium 151.0.7922.34 old {"playing":36,"paused":0,"visibleWhilePaused":false,"vis":[true,false],"afterTab":36,"workerPause":0,"after2":37} 
+NOTE firefox 153.0 old {"playing":19,"paused":0,"visibleWhilePaused":false,"vis":[true,false],"afterTab":19,"workerPause":0,"after2":19} 
+VERDICT HELD 6 checks, 0 bad

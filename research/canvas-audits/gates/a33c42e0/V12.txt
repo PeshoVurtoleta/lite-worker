@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"none":[118,"function"],"frame":[4,"function"],"onCanvas":[4,"function"]} 
+NOTE firefox 153.0 new {"none":[65,"function"],"frame":[4,"function"],"onCanvas":[4,"function"]} 
+NOTE chromium 151.0.7922.34 old {"none":[122,"function"],"frame":[4,"function"],"onCanvas":[121,"function"]} 
+NOTE firefox 153.0 old {"none":[62,"function"],"frame":[4,"function"],"onCanvas":[60,"function"]} 
+VERDICT HELD 4 checks, 0 bad

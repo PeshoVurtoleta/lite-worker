@@ -1,0 +1,57 @@
+# The browser job of seven hosted CI runs, read with `gh run view --job <job> --log` on 2026-12-22: the page headings, the count of the controls and every FAIL line. run | commit | line. No line changed.
+50853581931 | d91ca26 | == chromium 151.0.7922.34, plain page
+50853581931 | d91ca26 | controls: 18 of 18 failed as they should
+50853581931 | d91ca26 | == firefox 153.0, plain page
+50853581931 | d91ca26 | controls: 18 of 18 failed as they should
+50853581931 | d91ca26 | == chromium 151.0.7922.34, isolated page
+50853581931 | d91ca26 | controls: 25 of 25 failed as they should
+50853581931 | d91ca26 | == firefox 153.0, isolated page
+50853581931 | d91ca26 | controls: 25 of 25 failed as they should
+50896386215 | 62b3b73 | == chromium 151.0.7922.34, plain page
+50896386215 | 62b3b73 | controls: 27 of 27 failed as they should
+50896386215 | 62b3b73 | == firefox 153.0, plain page
+50896386215 | 62b3b73 | controls: 27 of 27 failed as they should
+50896386215 | 62b3b73 | == chromium 151.0.7922.34, isolated page
+50896386215 | 62b3b73 | controls: 34 of 34 failed as they should
+50896386215 | 62b3b73 | == firefox 153.0, isolated page
+50896386215 | 62b3b73 | FAIL control "rAF's time is taken as it is" (canvas: no frame() delta is below 0): the row passes on this engine, so it does not check this
+50896386215 | 62b3b73 | FAIL 33 controls failed as they should, 34 are due
+50896386215 | 62b3b73 | controls: 33 of 34 failed as they should
+50902821746 | 51c8802 | == chromium 151.0.7922.34, plain page
+50902821746 | 51c8802 | controls: 27 of 27 failed as they should
+50902821746 | 51c8802 | == firefox 153.0, plain page
+50902821746 | 51c8802 | controls: 27 of 27 failed as they should
+50902821746 | 51c8802 | == chromium 151.0.7922.34, isolated page
+50902821746 | 51c8802 | controls: 34 of 34 failed as they should
+50902821746 | 51c8802 | == firefox 153.0, isolated page
+50902821746 | 51c8802 | controls: 34 of 34 failed as they should
+51094069267 | d3384fc | == chromium 151.0.7922.34, plain page
+51094069267 | d3384fc | controls: 29 of 29 failed as they should
+51094069267 | d3384fc | == firefox 153.0, plain page
+51094069267 | d3384fc | controls: 29 of 29 failed as they should
+51094069267 | d3384fc | == chromium 151.0.7922.34, isolated page
+51094069267 | d3384fc | controls: 36 of 36 failed as they should
+51094069267 | d3384fc | == firefox 153.0, isolated page
+51094069267 | d3384fc | controls: 36 of 36 failed as they should
+51125445145 | e305b73 | == chromium 151.0.7922.34, plain page
+51125445145 | e305b73 | controls: 29 of 29 failed as they should
+51125445145 | e305b73 | == firefox 153.0, plain page
+51125445145 | e305b73 | controls: 29 of 29 failed as they should
+51125445145 | e305b73 | == chromium 151.0.7922.34, isolated page
+51125445145 | e305b73 | controls: 36 of 36 failed as they should
+51125445145 | e305b73 | == firefox 153.0, isolated page
+51125445145 | e305b73 | controls: 36 of 36 failed as they should
+51134971697 | 67c1fd6 | == chromium 151.0.7922.34, plain page
+51134971697 | 67c1fd6 | controls: 29 of 29 failed as they should
+51134971697 | 67c1fd6 | == firefox 153.0, plain page
+51134971697 | 67c1fd6 | controls: 29 of 29 failed as they should
+51134971697 | 67c1fd6 | == chromium 151.0.7922.34, isolated page
+51134971697 | 67c1fd6 | controls: 36 of 36 failed as they should
+51142161781 | 51becc0 | == chromium 151.0.7922.34, plain page
+51142161781 | 51becc0 | controls: 29 of 29 failed as they should
+51142161781 | 51becc0 | == firefox 153.0, plain page
+51142161781 | 51becc0 | controls: 29 of 29 failed as they should
+51142161781 | 51becc0 | == chromium 151.0.7922.34, isolated page
+51142161781 | 51becc0 | controls: 36 of 36 failed as they should
+51142161781 | 51becc0 | == firefox 153.0, isolated page
+51142161781 | 51becc0 | controls: 36 of 36 failed as they should

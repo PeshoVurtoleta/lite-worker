@@ -1,0 +1,9 @@
+NOTE chromium 151.0.7922.34 new {"resize":31,"vis":31,"chain":30,"vchain":30} 
+NOTE chromium 151.0.7922.34 old {"resize":31,"vis":31,"chain":30,"vchain":30} 
+NOTE firefox 153.0 new {"resize":31,"vis":31,"chain":30,"vchain":30} 
+NOTE firefox 153.0 old {"resize":31,"vis":31,"chain":30,"vchain":30} 
+VIOLATION chromium 151.0.7922.34: one resize message, one listener at its start: 31 calls (chain capped at 30)
+VIOLATION chromium 151.0.7922.34: one visibility message, one listener at its start: 31 calls (chain capped at 30)
+VIOLATION firefox 153.0: one resize message, one listener at its start: 31 calls (chain capped at 30)
+VIOLATION firefox 153.0: one visibility message, one listener at its start: 31 calls (chain capped at 30)
+VERDICT VIOLATION 6 checks, 4 bad

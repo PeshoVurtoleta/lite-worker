@@ -1,0 +1,1390 @@
+TAP version 13
+# Subtest: 0. VERSION matches package.json version (three-place sync)
+ok 1 - 0. VERSION matches package.json version (three-place sync)
+  ---
+  duration_ms: 1.634459
+  type: 'test'
+  ...
+# Subtest: 1. lifecycle basics
+ok 2 - 1. lifecycle basics
+  ---
+  duration_ms: 0.784834
+  type: 'test'
+  ...
+# Subtest: 2. post round-trips through worker push
+ok 3 - 2. post round-trips through worker push
+  ---
+  duration_ms: 0.724333
+  type: 'test'
+  ...
+# Subtest: 3. call: explicit reply
+ok 4 - 3. call: explicit reply
+  ---
+  duration_ms: 0.673209
+  type: 'test'
+  ...
+# Subtest: 4. call: sync return auto-reply
+ok 5 - 4. call: sync return auto-reply
+  ---
+  duration_ms: 0.815875
+  type: 'test'
+  ...
+# Subtest: 5. call: async return auto-reply
+ok 6 - 5. call: async return auto-reply
+  ---
+  duration_ms: 0.572
+  type: 'test'
+  ...
+# Subtest: 6. call: handler throws rejects
+ok 7 - 6. call: handler throws rejects
+  ---
+  duration_ms: 0.694208
+  type: 'test'
+  ...
+# Subtest: 7. call: no handler rejects
+ok 8 - 7. call: no handler rejects
+  ---
+  duration_ms: 0.619042
+  type: 'test'
+  ...
+# Subtest: 8. call: timeout
+ok 9 - 8. call: timeout
+  ---
+  duration_ms: 43.33275
+  type: 'test'
+  ...
+# Subtest: 9. raw transport both directions
+ok 10 - 9. raw transport both directions
+  ---
+  duration_ms: 1.153959
+  type: 'test'
+  ...
+# Subtest: 10. unsubscribe stops delivery
+ok 11 - 10. unsubscribe stops delivery
+  ---
+  duration_ms: 3.82725
+  type: 'test'
+  ...
+# Subtest: 11. terminate rejects pending, handle reusable
+ok 12 - 11. terminate rejects pending, handle reusable
+  ---
+  duration_ms: 0.204709
+  type: 'test'
+  ...
+# Subtest: 12. destroy idempotent + guards
+ok 13 - 12. destroy idempotent + guards
+  ---
+  duration_ms: 0.781459
+  type: 'test'
+  ...
+# Subtest: 13. defineWorker guards
+ok 14 - 13. defineWorker guards
+  ---
+  duration_ms: 0.035291
+  type: 'test'
+  ...
+# Subtest: 14. frameChannel: validation
+ok 15 - 14. frameChannel: validation
+  ---
+  duration_ms: 0.197584
+  type: 'test'
+  ...
+# Subtest: 15. frameChannel: lite-gl LAYOUT interop shape
+ok 16 - 15. frameChannel: lite-gl LAYOUT interop shape
+  ---
+  duration_ms: 0.1475
+  type: 'test'
+  ...
+# Subtest: 16. frameChannel: data round-trip (in-process)
+ok 17 - 16. frameChannel: data round-trip (in-process)
+  ---
+  duration_ms: 0.441
+  type: 'test'
+  ...
+# Subtest: 17. frameChannel: worker-side ctx.frameChannel (serialized copy)
+ok 18 - 17. frameChannel: worker-side ctx.frameChannel (serialized copy)
+  ---
+  duration_ms: 5.5975
+  type: 'test'
+  ...
+# Subtest: 18. frameChannel: latest-wins drop
+ok 19 - 18. frameChannel: latest-wins drop
+  ---
+  duration_ms: 2.96375
+  type: 'test'
+  ...
+# Subtest: 19. frameChannel: bounded -- pool conserved, never queues
+ok 20 - 19. frameChannel: bounded -- pool conserved, never queues
+  ---
+  duration_ms: 245.501042
+  type: 'test'
+  ...
+# Subtest: 20. frameChannel: dispose detaches
+ok 21 - 20. frameChannel: dispose detaches
+  ---
+  duration_ms: 0.669459
+  type: 'test'
+  ...
+# Subtest: 21. adoptCanvas + ctx.onCanvas (protocol over the loopback)
+ok 22 - 21. adoptCanvas + ctx.onCanvas (protocol over the loopback)
+  ---
+  duration_ms: 81.642167
+  type: 'test'
+  ...
+# Subtest: 22. spawn/destroy leak gate: no orphaned Blob URLs
+ok 23 - 22. spawn/destroy leak gate: no orphaned Blob URLs
+  ---
+  duration_ms: 5.467083
+  type: 'test'
+  ...
+# Subtest: 23. worker error rejects in-flight calls (no hang to timeout)
+ok 24 - 23. worker error rejects in-flight calls (no hang to timeout)
+  ---
+  duration_ms: 2.91125
+  type: 'test'
+  ...
+# Subtest: 24. render loop prefers requestAnimationFrame when available
+ok 25 - 24. render loop prefers requestAnimationFrame when available
+  ---
+  duration_ms: 84.671709
+  type: 'test'
+  ...
+# Subtest: 25. SAB mode: negotiation, seqlock publish, latest-wins
+ok 26 - 25. SAB mode: negotiation, seqlock publish, latest-wins
+  ---
+  duration_ms: 2.394625
+  type: 'test'
+  ...
+# Subtest: 26. SAB mode: explicit selection + graceful fallback
+ok 27 - 26. SAB mode: explicit selection + graceful fallback
+  ---
+  duration_ms: 2.266625
+  type: 'test'
+  ...
+# Subtest: 27. W-10: spoofed ArrayBuffer handshake stays on the ring; a real SharedArrayBuffer attaches
+ok 28 - 27. W-10: spoofed ArrayBuffer handshake stays on the ring; a real SharedArrayBuffer attaches
+  ---
+  duration_ms: 3.229542
+  type: 'test'
+  ...
+# Subtest: 28. W-06: live-view coherent for count-1 publishes, overwritten on the count-th
+ok 29 - 28. W-06: live-view coherent for count-1 publishes, overwritten on the count-th
+  ---
+  duration_ms: 4.588208
+  type: 'test'
+  ...
+# Subtest: 29. W4: consumer telemetry (transfer) -- sentinels, arrival count, dispose-during-onFrame
+ok 30 - 29. W4: consumer telemetry (transfer) -- sentinels, arrival count, dispose-during-onFrame
+  ---
+  duration_ms: 5.642042
+  type: 'test'
+  ...
+# Subtest: 30. W4: re-entrant produce() -- each nested write counted once, pool conserved
+ok 31 - 30. W4: re-entrant produce() -- each nested write counted once, pool conserved
+  ---
+  duration_ms: 1.613167
+  type: 'test'
+  ...
+# Subtest: 31. W4: consumer telemetry (shared) -- read-driven sentinels, not delivery-driven
+ok 32 - 31. W4: consumer telemetry (shared) -- read-driven sentinels, not delivery-driven
+  ---
+  duration_ms: 1.659625
+  type: 'test'
+  ...
+# Subtest: 32. readInto: SEQ, FRAMES, PUB, copy, a store to the consumer's own word, SEQ
+ok 33 - 32. readInto: SEQ, FRAMES, PUB, copy, a store to the consumer's own word, SEQ
+  ---
+  duration_ms: 1.328875
+  type: 'test'
+  ...
+# Subtest: 33. readInto: one 256-byte SharedArrayBuffer per attach, none per read
+ok 34 - 33. readInto: one 256-byte SharedArrayBuffer per attach, none per read
+  ---
+  duration_ms: 8.66775
+  type: 'test'
+  ...
+# Subtest: 34. attach: if the consumer's own word cannot be allocated, it stays on the ring
+ok 35 - 34. attach: if the consumer's own word cannot be allocated, it stays on the ring
+  ---
+  duration_ms: 0.405459
+  type: 'test'
+  ...
+# Subtest: A1. post() / call() / send(): a throwing getter or postMessage leaves no payload, entry or buffer behind
+ok 36 - A1. post() / call() / send(): a throwing getter or postMessage leaves no payload, entry or buffer behind
+  ---
+  duration_ms: 1.701709
+  type: 'test'
+  ...
+# Subtest: A1b. call() with a payload that cannot be cloned: DataCloneError, entry deleted, its timer cleared
+ok 37 - A1b. call() with a payload that cannot be cloned: DataCloneError, entry deleted, its timer cleared
+  ---
+  duration_ms: 0.21175
+  type: 'test'
+  ...
+# Subtest: A2. real thread: a failing call() with timeout 60000 rejects DataCloneError and the process exits by itself
+ok 38 - A2. real thread: a failing call() with timeout 60000 rejects DataCloneError and the process exits by itself
+  ---
+  duration_ms: 68.884917
+  type: 'test'
+  ...
+# Subtest: A3. call(): a reply that arrives inside postMessage resolves, pending 0 (guard)
+ok 39 - A3. call(): a reply that arrives inside postMessage resolves, pending 0 (guard)
+  ---
+  duration_ms: 0.245541
+  type: 'test'
+  ...
+# Subtest: A4. a getter that posts: the inner message is whole, then the outer; call() keeps its id (guard)
+ok 40 - A4. a getter that posts: the inner message is whole, then the outer; call() keeps its id (guard)
+  ---
+  duration_ms: 0.187708
+  type: 'test'
+  ...
+# Subtest: A5a. worker __post: a throwing postMessage leaves no payload in the scratch envelope
+ok 41 - A5a. worker __post: a throwing postMessage leaves no payload in the scratch envelope
+  ---
+  duration_ms: 0.771709
+  type: 'test'
+  ...
+# Subtest: A5b. worker __send: a throwing postMessage leaves no buffer in the transfer slot
+ok 42 - A5b. worker __send: a throwing postMessage leaves no buffer in the transfer slot
+  ---
+  duration_ms: 0.100958
+  type: 'test'
+  ...
+# Subtest: A5c. worker __reply: a throwing postMessage leaves no reply data behind
+ok 43 - A5c. worker __reply: a throwing postMessage leaves no reply data behind
+  ---
+  duration_ms: 0.109875
+  type: 'test'
+  ...
+# Subtest: A5d. worker __replyErr: a throwing postMessage leaves no error object behind
+ok 44 - A5d. worker __replyErr: a throwing postMessage leaves no error object behind
+  ---
+  duration_ms: 0.205125
+  type: 'test'
+  ...
+# Subtest: A6. async post() handlers: a rejection sends one error message and stays an unhandledRejection
+ok 45 - A6. async post() handlers: a rejection sends one error message and stays an unhandledRejection
+  ---
+  duration_ms: 32.032917
+  type: 'test'
+  ...
+# Subtest: A7a. a call() after a failed start rejects at once
+ok 46 - A7a. a call() after a failed start rejects at once
+  ---
+  duration_ms: 0.329125
+  type: 'test'
+  ...
+# Subtest: A7b. an uncaught error with a message does not condemn a live worker (guard)
+ok 47 - A7b. an uncaught error with a message does not condemn a live worker (guard)
+  ---
+  duration_ms: 0.140666
+  type: 'test'
+  ...
+# Subtest: A7c. messageerror does not condemn a live worker (guard)
+ok 48 - A7c. messageerror does not condemn a live worker (guard)
+  ---
+  duration_ms: 0.090583
+  type: 'test'
+  ...
+# Subtest: A7d. terminate() + spawn() clears the failed-start state (guard)
+ok 49 - A7d. terminate() + spawn() clears the failed-start state (guard)
+  ---
+  duration_ms: 1.552667
+  type: 'test'
+  ...
+# Subtest: A7e. a message from the worker clears the failed-start state (guard)
+ok 50 - A7e. a message from the worker clears the failed-start state (guard)
+  ---
+  duration_ms: 0.76775
+  type: 'test'
+  ...
+# Subtest: A7f. a call() made inside onError after a failed start is refused as such
+ok 51 - A7f. a call() made inside onError after a failed start is refused as such
+  ---
+  duration_ms: 1.610333
+  type: 'test'
+  ...
+# Subtest: A8. spawn(): a throwing Worker constructor keeps its error, leaks no Blob URL, and spawn() can be retried
+ok 52 - A8. spawn(): a throwing Worker constructor keeps its error, leaks no Blob URL, and spawn() can be retried
+  ---
+  duration_ms: 0.182417
+  type: 'test'
+  ...
+# Subtest: A9. a handler that returns a function: call() rejects with DataCloneError, not a timeout
+ok 53 - A9. a handler that returns a function: call() rejects with DataCloneError, not a timeout
+  ---
+  duration_ms: 0.959833
+  type: 'test'
+  ...
+# Subtest: A9b. real thread: a reply that cannot be cloned rejects its call(), and the worker goes on (LEDGER F10)
+ok 54 - A9b. real thread: a reply that cannot be cloned rejects its call(), and the worker goes on (LEDGER F10)
+  ---
+  duration_ms: 48.025625
+  type: 'test'
+  ...
+# Subtest: A9c. reply() with a value that cannot be cloned does not throw into the handler; the call() rejects
+ok 55 - A9c. reply() with a value that cannot be cloned does not throw into the handler; the call() rejects
+  ---
+  duration_ms: 2.311542
+  type: 'test'
+  ...
+# Subtest: A10a. onError: terminate + spawn + call: the new call is answered
+ok 56 - A10a. onError: terminate + spawn + call: the new call is answered
+  ---
+  duration_ms: 0.150583
+  type: 'test'
+  ...
+# Subtest: A10b. onError that throws: its error comes out, the pending call is rejected, pending 0
+ok 57 - A10b. onError that throws: its error comes out, the pending call is rejected, pending 0
+  ---
+  duration_ms: 0.688542
+  type: 'test'
+  ...
+# Subtest: A10d. an on('error') listener that throws: its error comes out, the pending call is rejected, pending 0
+ok 58 - A10d. an on('error') listener that throws: its error comes out, the pending call is rejected, pending 0
+  ---
+  duration_ms: 0.090625
+  type: 'test'
+  ...
+# Subtest: A10c. onError that only terminates: the pending call sees 'worker terminated' (guard)
+ok 59 - A10c. onError that only terminates: the pending call sees 'worker terminated' (guard)
+  ---
+  duration_ms: 0.0675
+  type: 'test'
+  ...
+# Subtest: A11a. consumer offered a SharedArrayBuffer that is too short: RangeError, stays on the ring, a good offer attaches
+ok 60 - A11a. consumer offered a SharedArrayBuffer that is too short: RangeError, stays on the ring, a good offer attaches
+  ---
+  duration_ms: 0.141291
+  type: 'test'
+  ...
+# Subtest: A11b. consumer dispose() with a throwing off(): its error comes out, the second off() ran once, mode transfer
+ok 61 - A11b. consumer dispose() with a throwing off(): its error comes out, the second off() ran once, mode transfer
+  ---
+  duration_ms: 0.051334
+  type: 'test'
+  ...
+# Subtest: A11d. consumer dispose() in shared mode with a throwing off(): its error comes out, the SharedArrayBuffer is released
+ok 62 - A11d. consumer dispose() in shared mode with a throwing off(): its error comes out, the SharedArrayBuffer is released
+  ---
+  duration_ms: 0.039
+  type: 'test'
+  ...
+# Subtest: A11c. a raw off() that throws at the attach: its error comes out, mode shared, dispose() throws nothing, raw off() ran once in all
+ok 63 - A11c. a raw off() that throws at the attach: its error comes out, mode shared, dispose() throws nothing, raw off() ran once in all
+  ---
+  duration_ms: 0.037333
+  type: 'test'
+  ...
+# Subtest: A12. GC budget: 4,000,000 each of post(), send(), worker ctx.send(): minor 0, major 0, other 0 (guard)
+ok 64 - A12. GC budget: 4,000,000 each of post(), send(), worker ctx.send(): minor 0, major 0, other 0 (guard)
+  ---
+  duration_ms: 749.989167
+  type: 'test'
+  ...
+# Subtest: A12 control: a fresh envelope per post() is seen by the post() window (minor >= 3)
+ok 65 - A12 control: a fresh envelope per post() is seen by the post() window (minor >= 3)
+  ---
+  duration_ms: 832.449875
+  type: 'test'
+  ...
+# Subtest: A12 control: a fresh [ab] per send() is seen by the send() window (minor >= 3)
+ok 66 - A12 control: a fresh [ab] per send() is seen by the send() window (minor >= 3)
+  ---
+  duration_ms: 906.030125
+  type: 'test'
+  ...
+# Subtest: A12 control: a fresh [ab] in __xfer is seen by the ctx.send() window (minor >= 3)
+ok 67 - A12 control: a fresh [ab] in __xfer is seen by the ctx.send() window (minor >= 3)
+  ---
+  duration_ms: 784.765375
+  type: 'test'
+  ...
+# Subtest: A13. 4,096 failing call()s with timeout 60000: no pending entry, no payload alive after three settles
+ok 68 - A13. 4,096 failing call()s with timeout 60000: no pending entry, no payload alive after three settles
+  ---
+  duration_ms: 206.415375
+  type: 'test'
+  ...
+# Subtest: U1-a. a call() whose handler finished with no value resolves undefined (async, sync, return undefined)
+ok 69 - U1-a. a call() whose handler finished with no value resolves undefined (async, sync, return undefined)
+  ---
+  duration_ms: 3.455333
+  type: 'test'
+  ...
+# Subtest: U1-b. (d, reply) handler: its late reply() wins (guard); one that never replies stays pending (guard)
+ok 70 - U1-b. (d, reply) handler: its late reply() wins (guard); one that never replies stays pending (guard)
+  ---
+  duration_ms: 84.212167
+  type: 'test'
+  ...
+# Subtest: U1-c. a logging handler beside one that returns a value 20 ms later, both orders: the value (guard on base)
+ok 71 - U1-c. a logging handler beside one that returns a value 20 ms later, both orders: the value (guard on base)
+  ---
+  duration_ms: 23.070334
+  type: 'test'
+  ...
+# Subtest: U1-d. a logging handler beside one that keeps reply for later, both orders: the late value (guard)
+ok 72 - U1-d. a logging handler beside one that keeps reply for later, both orders: the late value (guard)
+  ---
+  duration_ms: 22.368334
+  type: 'test'
+  ...
+# Subtest: U1-e. a logging handler beside one that throws (sync / async, both orders): rejects with that error (guard)
+ok 73 - U1-e. a logging handler beside one that throws (sync / async, both orders): rejects with that error (guard)
+  ---
+  duration_ms: 2.26575
+  type: 'test'
+  ...
+# Subtest: U1-f. two logging handlers: resolves undefined, not before the slower one (30 ms) has finished
+ok 74 - U1-f. two logging handlers: resolves undefined, not before the slower one (30 ms) has finished
+  ---
+  duration_ms: 96.24025
+  type: 'test'
+  ...
+# Subtest: U1-g. a handler that unsubscribes itself / adds / removes a handler during the call: undefined, exactly one reply message
+ok 75 - U1-g. a handler that unsubscribes itself / adds / removes a handler during the call: undefined, exactly one reply message
+  ---
+  duration_ms: 129.481917
+  type: 'test'
+  ...
+# Subtest: U1-h. a thenable calling resolve twice beside a value 20 ms later: the value (guard on base); alone: undefined, one reply
+ok 76 - U1-h. a thenable calling resolve twice beside a value 20 ms later: the value (guard on base); alone: undefined, one reply
+  ---
+  duration_ms: 77.523166
+  type: 'test'
+  ...
+# Subtest: U1-i. exactly one reply envelope leaves the worker for each call(), in every case of U1-a .. U1-h, beside a handler that never ends, and after a throw
+ok 77 - U1-i. exactly one reply envelope leaves the worker for each call(), in every case of U1-a .. U1-h, beside a handler that never ends, and after a throw
+  ---
+  duration_ms: 136.826125
+  type: 'test'
+  ...
+# Subtest: U1-j. a returned Float32Array, a returned subarray and reply(view) are copied: the worker's array keeps its length
+ok 78 - U1-j. a returned Float32Array, a returned subarray and reply(view) are copied: the worker's array keeps its length
+  ---
+  duration_ms: 59.362292
+  type: 'test'
+  ...
+# Subtest: U1-j. reply(v, [v.buffer]) still transfers: the value arrives, the worker's array is empty (guard)
+ok 79 - U1-j. reply(v, [v.buffer]) still transfers: the value arrives, the worker's array is empty (guard)
+  ---
+  duration_ms: 22.704833
+  type: 'test'
+  ...
+# Subtest: U1-k. send() of a view over a SharedArrayBuffer to the worker: arrives, one memory both ways
+ok 80 - U1-k. send() of a view over a SharedArrayBuffer to the worker: arrives, one memory both ways
+  ---
+  duration_ms: 20.535458
+  type: 'test'
+  ...
+# Subtest: U1-k. ctx.send() of a view over a SharedArrayBuffer to main: arrives, one memory both ways
+ok 81 - U1-k. ctx.send() of a view over a SharedArrayBuffer to main: arrives, one memory both ways
+  ---
+  duration_ms: 19.157375
+  type: 'test'
+  ...
+# Subtest: U1-k. a reply that is a view over a SharedArrayBuffer (returned, and reply(view)): arrives, one memory both ways
+ok 82 - U1-k. a reply that is a view over a SharedArrayBuffer (returned, and reply(view)): arrives, one memory both ways
+  ---
+  duration_ms: 19.184958
+  type: 'test'
+  ...
+# Subtest: U1-l. send() and ctx.send() of a view over an ArrayBuffer from another realm still transfer it (guard)
+ok 83 - U1-l. send() and ctx.send() of a view over an ArrayBuffer from another realm still transfer it (guard)
+  ---
+  duration_ms: 0.650417
+  type: 'test'
+  ...
+# Subtest: U1-m. throw Object.create(null) in a call() handler (sync, async): rejects with an Error, the call in flight is answered, onError not called
+ok 84 - U1-m. throw Object.create(null) in a call() handler (sync, async): rejects with an Error, the call in flight is answered, onError not called
+  ---
+  duration_ms: 55.537833
+  type: 'test'
+  ...
+# Subtest: U1-m. throw Object.create(null) in a sync post() handler: one 'error' message, onError not called
+ok 85 - U1-m. throw Object.create(null) in a sync post() handler: one 'error' message, onError not called
+  ---
+  duration_ms: 54.470166
+  type: 'test'
+  ...
+# Subtest: U1-n. thrown values with a throwing message or stack getter / a function name or stack / a symbol message: the call rejects, the worker survives
+ok 86 - U1-n. thrown values with a throwing message or stack getter / a function name or stack / a symbol message: the call rejects, the worker survives
+  ---
+  duration_ms: 55.133208
+  type: 'test'
+  ...
+# Subtest: U1-o. ordinary thrown values keep today's name / message (Error, custom TypeError, text, 5, null, undefined, {message: ''}) (guard)
+ok 87 - U1-o. ordinary thrown values keep today's name / message (Error, custom TypeError, text, 5, null, undefined, {message: ''}) (guard)
+  ---
+  duration_ms: 3.186833
+  type: 'test'
+  ...
+# Subtest: U2-a1. V04: mode auto, respawn: a kept consumer reads the next producer in the worker
+ok 88 - U2-a1. V04: mode auto, respawn: a kept consumer reads the next producer in the worker
+  ---
+  duration_ms: 2.464375
+  type: 'test'
+  ...
+# Subtest: U2-a1. V04: mode auto, replaced: a kept consumer reads the next producer in the worker
+ok 89 - U2-a1. V04: mode auto, replaced: a kept consumer reads the next producer in the worker
+  ---
+  duration_ms: 0.460292
+  type: 'test'
+  ...
+# Subtest: U2-a1. V04: mode transfer, respawn (guard): a kept consumer reads the next producer in the worker
+ok 90 - U2-a1. V04: mode transfer, respawn (guard): a kept consumer reads the next producer in the worker
+  ---
+  duration_ms: 0.559417
+  type: 'test'
+  ...
+# Subtest: U2-a1. V04: mode transfer, replaced (guard): a kept consumer reads the next producer in the worker
+ok 91 - U2-a1. V04: mode transfer, replaced (guard): a kept consumer reads the next producer in the worker
+  ---
+  duration_ms: 0.36975
+  type: 'test'
+  ...
+# Subtest: U2-a2. V04: mode auto: a producer built BEFORE the old one's dispose(), in the worker: the consumer reads the new one
+ok 92 - U2-a2. V04: mode auto: a producer built BEFORE the old one's dispose(), in the worker: the consumer reads the new one
+  ---
+  duration_ms: 0.500166
+  type: 'test'
+  ...
+# Subtest: U2-a3. V04: mode auto: a producer built BEFORE the old one's dispose(), on main (F008 with the order turned): the consumer reads the new one
+ok 93 - U2-a3. V04: mode auto: a producer built BEFORE the old one's dispose(), on main (F008 with the order turned): the consumer reads the new one
+  ---
+  duration_ms: 0.524375
+  type: 'test'
+  ...
+# Subtest: U2-a2. V04: mode transfer (guard): a producer built BEFORE the old one's dispose(), in the worker: the consumer reads the new one
+ok 94 - U2-a2. V04: mode transfer (guard): a producer built BEFORE the old one's dispose(), in the worker: the consumer reads the new one
+  ---
+  duration_ms: 0.447916
+  type: 'test'
+  ...
+# Subtest: U2-a3. V04: mode transfer (guard): a producer built BEFORE the old one's dispose(), on main (F008 with the order turned): the consumer reads the new one
+ok 95 - U2-a3. V04: mode transfer (guard): a producer built BEFORE the old one's dispose(), on main (F008 with the order turned): the consumer reads the new one
+  ---
+  duration_ms: 0.451875
+  type: 'test'
+  ...
+# Subtest: U2-a4. F008: mode transfer (guard): p1.dispose(), then a second producer on the same transport is read
+ok 96 - U2-a4. F008: mode transfer (guard): p1.dispose(), then a second producer on the same transport is read
+  ---
+  duration_ms: 0.381042
+  type: 'test'
+  ...
+# Subtest: U2-a4. F008: mode auto: p1.dispose(), then a second producer on the same transport is read
+ok 97 - U2-a4. F008: mode auto: p1.dispose(), then a second producer on the same transport is read
+  ---
+  duration_ms: 0.235417
+  type: 'test'
+  ...
+# Subtest: U2-a5. V04 on a real thread: terminate() + spawn(), the next producer is read (auto)
+ok 98 - U2-a5. V04 on a real thread: terminate() + spawn(), the next producer is read (auto)
+  ---
+  duration_ms: 55.724291
+  type: 'test'
+  ...
+# Subtest: U2-a6. M4: two same-size channels on one worker: the first consumer reads only producer 1, also after producer 1 ended and c2 was rebuilt (guard)
+ok 99 - U2-a6. M4: two same-size channels on one worker: the first consumer reads only producer 1, also after producer 1 ended and c2 was rebuilt (guard)
+  ---
+  duration_ms: 1.803584
+  type: 'test'
+  ...
+# Subtest: U2-a7. R3: an attached consumer whose producer ENDED takes a free offer, not an ENDED or a TAKEN one
+ok 100 - U2-a7. R3: an attached consumer whose producer ENDED takes a free offer, not an ENDED or a TAKEN one
+  ---
+  duration_ms: 0.157541
+  type: 'test'
+  ...
+# Subtest: U2-a8. V04: two same-size channels, terminate() + spawn(), producers rebuilt in the same order: each consumer reads its own
+ok 101 - U2-a8. V04: two same-size channels, terminate() + spawn(), producers rebuilt in the same order: each consumer reads its own
+  ---
+  duration_ms: 0.9395
+  type: 'test'
+  ...
+# Subtest: U2-a9. V04: three consumers of one producer all follow it after terminate() + spawn()
+ok 102 - U2-a9. V04: three consumers of one producer all follow it after terminate() + spawn()
+  ---
+  duration_ms: 0.29875
+  type: 'test'
+  ...
+# Subtest: U2-a10. A4: the same offer 3 times (cloned), our memory live and then ENDED: nothing moves, no SharedArrayBuffer is allocated (guard)
+ok 103 - U2-a10. A4: the same offer 3 times (cloned), our memory live and then ENDED: nothing moves, no SharedArrayBuffer is allocated (guard)
+  ---
+  duration_ms: 0.138416
+  type: 'test'
+  ...
+# Subtest: U2-a10b. A4: our memory ENDED and MOVED (another consumer went on), its own offer 3 times: nothing moves (guard; the offered-ENDED mutant fails here)
+ok 104 - U2-a10b. A4: our memory ENDED and MOVED (another consumer went on), its own offer 3 times: nothing moves (guard; the offered-ENDED mutant fails here)
+  ---
+  duration_ms: 0.075
+  type: 'test'
+  ...
+# Subtest: U2-a11. V02 / M2 / F041: producer transfer, its pool gone before the consumer exists: a late consumer reads, at rest free + held === count
+ok 105 - U2-a11. V02 / M2 / F041: producer transfer, its pool gone before the consumer exists: a late consumer reads, at rest free + held === count
+  ---
+  duration_ms: 0.470208
+  type: 'test'
+  ...
+# Subtest: U2-a11. V02 / M2 / F041: producer auto, no isolation, its pool gone before the consumer exists: a late consumer reads, at rest free + held === count
+ok 106 - U2-a11. V02 / M2 / F041: producer auto, no isolation, its pool gone before the consumer exists: a late consumer reads, at rest free + held === count
+  ---
+  duration_ms: 0.293666
+  type: 'test'
+  ...
+# Subtest: U2-a12. V02 on a real thread: producer transfer, pool gone, a late consumer reads
+ok 107 - U2-a12. V02 on a real thread: producer transfer, pool gone, a late consumer reads
+  ---
+  duration_ms: 21.274042
+  type: 'test'
+  ...
+# Subtest: U2-a13. F042: 200 replaced consumers, frames in flight each time: free never above count, at rest free + held === count
+ok 108 - U2-a13. F042: 200 replaced consumers, frames in flight each time: free never above count, at rest free + held === count
+  ---
+  duration_ms: 7.759583
+  type: 'test'
+  ...
+# Subtest: U2-a14. A5 (guard): two sizes on one transport, c2 rebuilt 200 times: producer 1 allocates 0 buffers
+ok 109 - U2-a14. A5 (guard): two sizes on one transport, c2 rebuilt 200 times: producer 1 allocates 0 buffers
+  ---
+  duration_ms: 7.81175
+  type: 'test'
+  ...
+# Subtest: U2-a15. V22: mode auto: 5 published (waiting for the attach first), 1 read: dropped 4; before the read lastFrame -1, received 0
+ok 110 - U2-a15. V22: mode auto: 5 published (waiting for the attach first), 1 read: dropped 4; before the read lastFrame -1, received 0
+  ---
+  duration_ms: 0.218708
+  type: 'test'
+  ...
+# Subtest: U2-a15. V22: mode transfer (guard): 5 published (waiting for the attach first), 1 read: dropped 4; before the read lastFrame -1, received 0
+ok 111 - U2-a15. V22: mode transfer (guard): 5 published (waiting for the attach first), 1 read: dropped 4; before the read lastFrame -1, received 0
+  ---
+  duration_ms: 0.146
+  type: 'test'
+  ...
+# Subtest: U2-a16. M3: attach at 10,000 frames, 2 published, 1 read: dropped 1, lastFrame 10,002
+ok 112 - U2-a16. M3: attach at 10,000 frames, 2 published, 1 read: dropped 1, lastFrame 10,002
+  ---
+  duration_ms: 0.792958
+  type: 'test'
+  ...
+# Subtest: U2-a17. A-8: FRAMES past 2^31 in the offered memory: 5 published, each read: dropped 0 (guard)
+ok 113 - U2-a17. A-8: FRAMES past 2^31 in the offered memory: 5 published, each read: dropped 0 (guard)
+  ---
+  duration_ms: 0.074334
+  type: 'test'
+  ...
+# Subtest: U2-a18. V21: readInto() run at each of the 5 atomics and in fill() of produce(), then hasNew + readInto(): dst is frame lastFrame, the new frame is given once
+ok 114 - U2-a18. V21: readInto() run at each of the 5 atomics and in fill() of produce(), then hasNew + readInto(): dst is frame lastFrame, the new frame is given once
+  ---
+  duration_ms: 0.292292
+  type: 'test'
+  ...
+# Subtest: U2-a19. V21: a publish run at each of the 5 atomics and at the copy of readInto(): true means dst is frame lastFrame (guard)
+ok 115 - U2-a19. V21: a publish run at each of the 5 atomics and at the copy of readInto(): true means dst is frame lastFrame (guard)
+  ---
+  duration_ms: 0.108833
+  type: 'test'
+  ...
+# Subtest: U2-a20. V21 / R14: read() run at each point of produce() gives the new frame twice at exactly one point (after PUB, before FRAMES), and never loses it
+ok 116 - U2-a20. V21 / R14: read() run at each point of produce() gives the new frame twice at exactly one point (after PUB, before FRAMES), and never loses it
+  ---
+  duration_ms: 0.089875
+  type: 'test'
+  ...
+# Subtest: U2-a21. A10: shared producer dispose() with a throwing off(): that error comes out, fields cleared, ENDED set
+ok 117 - U2-a21. A10: shared producer dispose() with a throwing off(): that error comes out, fields cleared, ENDED set
+  ---
+  duration_ms: 0.107541
+  type: 'test'
+  ...
+# Subtest: U2-a22. A10: ring producer dispose() with a throwing raw off(): that error comes out, the hello listener was still removed, produce() is false
+ok 118 - U2-a22. A10: ring producer dispose() with a throwing raw off(): that error comes out, the hello listener was still removed, produce() is false
+  ---
+  duration_ms: 0.05875
+  type: 'test'
+  ...
+# Subtest: U2-a23. a ring produce() posts nothing and allocates no ArrayBuffer while a mark is open
+ok 119 - U2-a23. a ring produce() posts nothing and allocates no ArrayBuffer while a mark is open
+  ---
+  duration_ms: 0.354916
+  type: 'test'
+  ...
+# Subtest: U2-a24. a bare { send, onRaw } transport: no post, no throw, the ring and its drops as before (guard)
+ok 120 - U2-a24. a bare { send, onRaw } transport: no post, no throw, the ring and its drops as before (guard)
+  ---
+  duration_ms: 0.118917
+  type: 'test'
+  ...
+# Subtest: U2-a25. 1.4.0 peers: mode auto: new producer + 1.4.0 consumer and 1.4.0 producer + new consumer behave as 1.4.0 / 1.4.0 (frames, pool, mode) (guard)
+ok 121 - U2-a25. 1.4.0 peers: mode auto: new producer + 1.4.0 consumer and 1.4.0 producer + new consumer behave as 1.4.0 / 1.4.0 (frames, pool, mode) (guard)
+  ---
+  duration_ms: 0.546875
+  type: 'test'
+  ...
+# Subtest: U2-a25. 1.4.0 peers: mode transfer: new producer + 1.4.0 consumer and 1.4.0 producer + new consumer behave as 1.4.0 / 1.4.0 (frames, pool, mode) (guard)
+ok 122 - U2-a25. 1.4.0 peers: mode transfer: new producer + 1.4.0 consumer and 1.4.0 producer + new consumer behave as 1.4.0 / 1.4.0 (frames, pool, mode) (guard)
+  ---
+  duration_ms: 0.363167
+  type: 'test'
+  ...
+# Subtest: U2-f1. T11: a shared producer ended beside a live ring producer (same size and another size): the messages stop (bounded) (guard)
+ok 123 - U2-f1. T11: a shared producer ended beside a live ring producer (same size and another size): the messages stop (bounded) (guard)
+  ---
+  duration_ms: 0.286459
+  type: 'test'
+  ...
+# Subtest: U2-f2. T12: a constructor whose hello throws leaves no listener on the transport (auto and transfer)
+ok 124 - U2-f2. T12: a constructor whose hello throws leaves no listener on the transport (auto and transfer)
+  ---
+  duration_ms: 0.077292
+  type: 'test'
+  ...
+# Subtest: U2-f3. T6 / R6 / A-1: a move adds the old producer's unread frames to dropped; lastFrame, received and hasNew restart
+ok 125 - U2-f3. T6 / R6 / A-1: a move adds the old producer's unread frames to dropped; lastFrame, received and hasNew restart
+  ---
+  duration_ms: 0.070542
+  type: 'test'
+  ...
+# Subtest: U2-f4. V1 / R9: an answer to an older mark, arriving after a newer hello, adds nothing (total stays count)
+ok 126 - U2-f4. V1 / R9: an answer to an older mark, arriving after a newer hello, adds nothing (total stays count)
+  ---
+  duration_ms: 0.049666
+  type: 'test'
+  ...
+# Subtest: U2-f5. T2 / R9: the same answer twice adds nothing
+ok 127 - U2-f5. T2 / R9: the same answer twice adds nothing
+  ---
+  duration_ms: 0.048125
+  type: 'test'
+  ...
+# Subtest: U2-f6. T3 / R8: buffers that come back between hello and answer are counted (guard)
+ok 128 - U2-f6. T3 / R8: buffers that come back between hello and answer are counted (guard)
+  ---
+  duration_ms: 0.043708
+  type: 'test'
+  ...
+# Subtest: U2-f7. V2 / R10 / A-9: a ring producer replaced while its consumer is kept: free never above count
+ok 129 - U2-f7. V2 / R10 / A-9: a ring producer replaced while its consumer is kept: free never above count
+  ---
+  duration_ms: 0.042041
+  type: 'test'
+  ...
+# Subtest: U2-f8. V3 / R7: a consumer of another size, registered first, does not answer for ours (guard)
+ok 130 - U2-f8. V3 / R7: a consumer of another size, registered first, does not answer for ours (guard)
+  ---
+  duration_ms: 0.0325
+  type: 'test'
+  ...
+# Subtest: U2-f9. R9: an answer that carries another byteLength is not ours (the producer's size check)
+ok 131 - U2-f9. R9: an answer that carries another byteLength is not ours (the producer's size check)
+  ---
+  duration_ms: 0.041125
+  type: 'test'
+  ...
+# Subtest: U2-f10. T7 / R3 / W8-E1: a transfer consumer never takes shared memory, and gets the frame on the ring (fill 7 -> reads 7)
+ok 132 - U2-f10. T7 / R3 / W8-E1: a transfer consumer never takes shared memory, and gets the frame on the ring (fill 7 -> reads 7)
+  ---
+  duration_ms: 0.033958
+  type: 'test'
+  ...
+# Subtest: U2-f11. T5 / R1: a throwing bye post stays inside dispose(); ENDED is set
+ok 133 - U2-f11. T5 / R1: a throwing bye post stays inside dispose(); ENDED is set
+  ---
+  duration_ms: 0.038167
+  type: 'test'
+  ...
+# Subtest: U2-f12. T8 / R1: disposed consumers leave the handle's registry
+ok 134 - U2-f12. T8 / R1: disposed consumers leave the handle's registry
+  ---
+  duration_ms: 0.029417
+  type: 'test'
+  ...
+# Subtest: U2-f13. T9 / R1: terminate() sets ENDED also when retireLanes() throws
+ok 135 - U2-f13. T9 / R1: terminate() sets ENDED also when retireLanes() throws
+  ---
+  duration_ms: 0.062042
+  type: 'test'
+  ...
+# Subtest: U2-f14. R14: a read() that meets a publish between its loads loses no frame (it may give one twice) (guard)
+ok 136 - U2-f14. R14: a read() that meets a publish between its loads loses no frame (it may give one twice) (guard)
+  ---
+  duration_ms: 0.069334
+  type: 'test'
+  ...
+# Subtest: U2-f15. R8: a ring produce() with a mark open does not wait for the answer (guard)
+ok 137 - U2-f15. R8: a ring produce() with a mark open does not wait for the answer (guard)
+  ---
+  duration_ms: 0.034958
+  type: 'test'
+  ...
+# Subtest: U2-f16. R3: a mark is not a bye: a consumer whose producer has ended does not answer a mark with a hello (no loop) (guard)
+ok 138 - U2-f16. R3: a mark is not a bye: a consumer whose producer has ended does not answer a mark with a hello (no loop) (guard)
+  ---
+  duration_ms: 0.033334
+  type: 'test'
+  ...
+# Subtest: U2-f17. Q1: 1.4.0 peers, plain page and isolated, both modes, five schedules each: same as 1.4.0 / 1.4.0 (guard)
+ok 139 - U2-f17. Q1: 1.4.0 peers, plain page and isolated, both modes, five schedules each: same as 1.4.0 / 1.4.0 (guard)
+  ---
+  duration_ms: 0.667959
+  type: 'test'
+  ...
+# Subtest: U3-1. a producer built while another lives and both sent frames: after the old one is disposed the new one sends every time and its last frame is read (24 cells, then 200 chained overlaps)
+ok 140 - U3-1. a producer built while another lives and both sent frames: after the old one is disposed the new one sends every time and its last frame is read (24 cells, then 200 chained overlaps)
+  ---
+  duration_ms: 5.400667
+  type: 'test'
+  ...
+# Subtest: U3-2. a producer whose pool holds only detached buffers passes over: produce() is false and fill() does not run; with one live buffer it runs once and the frame arrives
+ok 141 - U3-2. a producer whose pool holds only detached buffers passes over: produce() is false and fill() does not run; with one live buffer it runs once and the frame arrives
+  ---
+  duration_ms: 0.118125
+  type: 'test'
+  ...
+# Subtest: U3-3. buffers that come back take the place of detached ones in the pool; the consumer kept (a: both detached, b: one detached)
+ok 142 - U3-3. buffers that come back take the place of detached ones in the pool; the consumer kept (a: both detached, b: one detached)
+  ---
+  duration_ms: 0.076666
+  type: 'test'
+  ...
+# Subtest: U3-4. a new consumer's hello counts only the live buffers: the producer gets back what is lost, and nothing it already has (a: both detached, b: one detached, c: a pool that is not full, a question still open)
+ok 143 - U3-4. a new consumer's hello counts only the live buffers: the producer gets back what is lost, and nothing it already has (a: both detached, b: one detached, c: a pool that is not full, a question still open)
+  ---
+  duration_ms: 0.124209
+  type: 'test'
+  ...
+# Subtest: U3-5. a plain hello (no consumer behind it) makes the producers allocate no buffer; the old one ended, the new one still has two
+ok 144 - U3-5. a plain hello (no consumer behind it) makes the producers allocate no buffer; the old one ended, the new one still has two
+  ---
+  duration_ms: 0.054375
+  type: 'test'
+  ...
+# Subtest: U3-6. (guard) a lone producer pays nothing: 100 frames, produce() reads no byteLength, each returned buffer is read exactly once
+ok 145 - U3-6. (guard) a lone producer pays nothing: 100 frames, produce() reads no byteLength, each returned buffer is read exactly once
+  ---
+  duration_ms: 0.2605
+  type: 'test'
+  ...
+# Subtest: U3-7. a fill() that detaches its own buffer: the error comes out, the buffer is not pooled; a fill() that throws without detaching changes nothing
+ok 146 - U3-7. a fill() that detaches its own buffer: the error comes out, the buffer is not pooled; a fill() that throws without detaching changes nothing
+  ---
+  duration_ms: 0.117041
+  type: 'test'
+  ...
+# Subtest: U3-8. seeded fuzz, 5 rows x 300 schedules: two ring producers overlap, one survives: no throw, the last of 12 frames is read, writable + held >= count, free <= count at every step
+ok 147 - U3-8. seeded fuzz, 5 rows x 300 schedules: two ring producers overlap, one survives: no throw, the last of 12 frames is read, writable + held >= count, free <= count at every step
+  ---
+  duration_ms: 73.222042
+  type: 'test'
+  ...
+# Subtest: W8-F23-1. two consumers of one ring, the old one disposed: the new one goes on with no throw, 20 frames true, the last read, free === count - 1 (24 cells)
+ok 148 - W8-F23-1. two consumers of one ring, the old one disposed: the new one goes on with no throw, 20 frames true, the last read, free === count - 1 (24 cells)
+  ---
+  duration_ms: 1.495333
+  type: 'test'
+  ...
+# Subtest: W8-F23-2. two consumers of one ring, none disposed: both read every value, and from the pump after the second was built there are 0 typed messages and 0 ArrayBuffers built (24 cells)
+ok 149 - W8-F23-2. two consumers of one ring, none disposed: both read every value, and from the pump after the second was built there are 0 typed messages and 0 ArrayBuffers built (24 cells)
+  ---
+  duration_ms: 0.401583
+  type: 'test'
+  ...
+# Subtest: W8-F23-3. a consumer disposed with a frame held asks for it: the lost buffer is built once, nothing the others hold or have is built, and 20 frames then flow ((a) .. (d))
+ok 150 - W8-F23-3. a consumer disposed with a frame held asks for it: the lost buffer is built once, nothing the others hold or have is built, and 20 frames then flow ((a) .. (d))
+  ---
+  duration_ms: 0.367166
+  type: 'test'
+  ...
+# Subtest: W8-F23-4. the first consumer's onFrame throws "user" at value 2 so the second never gets it: after c1.dispose() the lost buffer is built (free 2) and 20 frames flow
+ok 151 - W8-F23-4. the first consumer's onFrame throws "user" at value 2 so the second never gets it: after c1.dispose() the lost buffer is built (free 2) and 20 frames flow
+  ---
+  duration_ms: 0.117375
+  type: 'test'
+  ...
+# Subtest: W8-F23-5. the typed messages of dispose() are bounded: (a) lone, held a frame: 1 hello, 1 mark, then silence; one survivor: 2 hellos, 1 mark; (b) no frame: 0; (c) shared: 0; (d) bare transport: no throw; (e) post() without on(): 0 posts
+ok 152 - W8-F23-5. the typed messages of dispose() are bounded: (a) lone, held a frame: 1 hello, 1 mark, then silence; one survivor: 2 hellos, 1 mark; (b) no frame: 0; (c) shared: 0; (d) bare transport: no throw; (e) post() without on(): 0 posts
+  ---
+  duration_ms: 0.273208
+  type: 'test'
+  ...
+# Subtest: W8-F23-6. the ask of dispose() comes after the teardown and stays inside dispose(): a throwing post is called once with 0 raw and 0 sab listeners and read() null; a throwing raw off() comes out, the hello is still posted, the sab listener is gone
+ok 153 - W8-F23-6. the ask of dispose() comes after the teardown and stays inside dispose(): a throwing post is called once with 0 raw and 0 sab listeners and read() null; a throwing raw off() comes out, the hello is still posted, the sab listener is gone
+  ---
+  duration_ms: 0.147042
+  type: 'test'
+  ...
+# Subtest: W8-F23-7. (guard) what dispose() must not change: a held view stays readable; the survivor reads; another size builds nothing; a shared pair beside a ring pair stays quiet; a throwing send() on a live buffer comes out and keeps frame 1
+ok 154 - W8-F23-7. (guard) what dispose() must not change: a held view stays readable; the survivor reads; another size builds nothing; a shared pair beside a ring pair stays quiet; a throwing send() on a live buffer comes out and keeps frame 1
+  ---
+  duration_ms: 1.07075
+  type: 'test'
+  ...
+# Subtest: W8-F23-8. a consumer disposed inside an onFrame, at value 3 (c1's own, c1's disposing c2, c2's disposing c1), count 2 and 3: 0 throws, 0 ArrayBuffers built, 20 frames read, free === count - 1
+ok 155 - W8-F23-8. a consumer disposed inside an onFrame, at value 3 (c1's own, c1's disposing c2, c2's disposing c1), count 2 and 3: 0 throws, 0 ArrayBuffers built, 20 frames read, free === count - 1
+  ---
+  duration_ms: 0.464458
+  type: 'test'
+  ...
+# Subtest: W8-F23-9. seeded fuzz, 4 rows x 300 (one or two producers x plain or throwing onFrame), 1 to 3 consumers, one survivor: no throw, the last of 12 frames read, writable + held >= count (=== with one producer), free <= count at every step, the pump never at its cap
+ok 156 - W8-F23-9. seeded fuzz, 4 rows x 300 (one or two producers x plain or throwing onFrame), 1 to 3 consumers, one survivor: no throw, the last of 12 frames read, writable + held >= count (=== with one producer), free <= count at every step, the pump never at its cap
+  ---
+  duration_ms: 51.700292
+  type: 'test'
+  ...
+# Subtest: W8-F23-10. a lone consumer, count 3, the user transfers away every frame's buffer: 3 frames read, 0 throws, the 4th produce() is false; after dispose() and a new consumer it reads 99 and free is 2
+ok 157 - W8-F23-10. a lone consumer, count 3, the user transfers away every frame's buffer: 3 frames read, 0 throws, the 4th produce() is false; after dispose() and a new consumer it reads 99 and free is 2
+  ---
+  duration_ms: 0.127084
+  type: 'test'
+  ...
+# Subtest: W8-F23-11. the rules hold for a consumer in mode "auto" that runs on the ring and for a frame nobody has read: no throw and `dropped` counted in the overlap, the lost buffer built at dispose(), a detached frame not counted as held (4 cells)
+ok 158 - W8-F23-11. the rules hold for a consumer in mode "auto" that runs on the ring and for a frame nobody has read: no throw and `dropped` counted in the overlap, the lost buffer built at dispose(), a detached frame not counted as held (4 cells)
+  ---
+  duration_ms: 0.412542
+  type: 'test'
+  ...
+# Subtest: W8-E1-1. a "transfer" consumer and an "auto" producer (both build orders, count 2 and 3, 0 / 1 / 3 frames before the first pump): both on the ring, the newest frame resent, 3 and 2 typed posts, 10 frames flow
+ok 159 - W8-E1-1. a "transfer" consumer and an "auto" producer (both build orders, count 2 and 3, 0 / 1 / 3 frames before the first pump): both on the ring, the newest frame resent, 3 and 2 typed posts, 10 frames flow
+  ---
+  duration_ms: 0.399875
+  type: 'test'
+  ...
+# Subtest: W8-E1-2. a strict "shared" producer with a "transfer" consumer never works and never storms; a shared consumer then takes the memory; two strict producers and one transfer consumer end after exactly 11 steps
+ok 160 - W8-E1-2. a strict "shared" producer with a "transfer" consumer never works and never storms; a shared consumer then takes the memory; two strict producers and one transfer consumer end after exactly 11 steps
+  ---
+  duration_ms: 0.06275
+  type: 'test'
+  ...
+# Subtest: W8-E1-3. "auto" on both sides with different counts (c 2, p 3) and (c 3, p 2): the consumer takes the producer's count, runs shared, reads 10 of 10; after p.dispose() a ring producer is followed for 8 of 8
+ok 161 - W8-E1-3. "auto" on both sides with different counts (c 2, p 3) and (c 3, p 2): the consumer takes the producer's count, runs shared, reads 10 of 10; after p.dispose() a ring producer is followed for 8 of 8
+  ---
+  duration_ms: 0.089042
+  type: 'test'
+  ...
+# Subtest: W8-E1-4. a shared producer replaced by a ring producer: the kept consumer follows, received 1, lastFrame 1, dropped 4 (2 + the 5 - 3 = 2 unread of the old one)
+ok 162 - W8-E1-4. a shared producer replaced by a ring producer: the kept consumer follows, received 1, lastFrame 1, dropped 4 (2 + the 5 - 3 = 2 unread of the old one)
+  ---
+  duration_ms: 0.050375
+  type: 'test'
+  ...
+# Subtest: W8-E1-5. a producer that SWITCHED to the ring (RESENT): a kept auto consumer subtracts the resent frame: (a) 4, 5 unread -> dropped 3, both read 5, free 1; (b) nothing unread -> hasNew, reads 3 again, dropped stays 2
+ok 163 - W8-E1-5. a producer that SWITCHED to the ring (RESENT): a kept auto consumer subtracts the resent frame: (a) 4, 5 unread -> dropped 3, both read 5, free 1; (b) nothing unread -> hasNew, reads 3 again, dropped stays 2
+  ---
+  duration_ms: 0.068209
+  type: 'test'
+  ...
+# Subtest: W8-E1-6. overlap of a shared and a ring producer (count 2 and 3, 0 .. count ring frames): after the shared one's dispose() the exchange ends (< 50 steps), 8 of 8 frames flow, free === count - 1
+ok 164 - W8-E1-6. overlap of a shared and a ring producer (count 2 and 3, 0 .. count ring frames): after the shared one's dispose() the exchange ends (< 50 steps), 8 of 8 frames flow, free === count - 1
+  ---
+  duration_ms: 0.205958
+  type: 'test'
+  ...
+# Subtest: W8-E1-7. synchronous transport: (a) consumer first, then producer: the producer is on the ring when its constructor returns; (b) frame 5 produced, then the consumer: it has the frame when its constructor returns
+ok 165 - W8-E1-7. synchronous transport: (a) consumer first, then producer: the producer is on the ring when its constructor returns; (b) frame 5 produced, then the consumer: it has the frame when its constructor returns
+  ---
+  duration_ms: 0.186833
+  type: 'test'
+  ...
+# Subtest: W8-E1-8. synchronous: a transfer and an auto consumer, then an auto producer: free 2, produce(7) is read by both, the auto one is on the ring
+ok 166 - W8-E1-8. synchronous: a transfer and an auto consumer, then an auto producer: free 2, produce(7) is read by both, the auto one is on the ring
+  ---
+  duration_ms: 0.057834
+  type: 'test'
+  ...
+# Subtest: W8-E1-9. a transfer consumer built INSIDE fill() of an auto producer: produce() is true, the frame being filled goes out on the ring (reads 7, received 2, dropped 1, published 2, free 1); as the first frame received 1 / published 1; a throwing fill after the switch: that error, published 1, next produce true
+ok 167 - W8-E1-9. a transfer consumer built INSIDE fill() of an auto producer: produce() is true, the frame being filled goes out on the ring (reads 7, received 2, dropped 1, published 2, free 1); as the first frame received 1 / published 1; a throwing fill after the switch: that error, published 1, next produce true
+  ---
+  duration_ms: 0.217625
+  type: 'test'
+  ...
+# Subtest: W8-E1-10. the same with a strict "shared" producer: produce() is false, no throw, published 0; an auto consumer then takes it (produce(8) true, read); produce(() => p.dispose()) on an attached pair is false with no throw
+ok 168 - W8-E1-10. the same with a strict "shared" producer: produce() is false, no throw, published 0; an auto consumer then takes it (produce(8) true, read); produce(() => p.dispose()) on an attached pair is false with no throw
+  ---
+  duration_ms: 0.142666
+  type: 'test'
+  ...
+# Subtest: W8-E1-11. a throw at the switch leaves the state the plan's table says: (a) bye, (b) off() of the hello, (c) the resend, (d) pool allocation
+ok 169 - W8-E1-11. a throw at the switch leaves the state the plan's table says: (a) bye, (b) off() of the hello, (c) the resend, (d) pool allocation
+  ---
+  duration_ms: 0.282125
+  type: 'test'
+  ...
+# Subtest: W8-E1-12. a constructor that throws leaves nothing: (a) the first offer throws, (b) the producer's off() throws on a synchronous bus, (c) the consumer's hello throws
+ok 170 - W8-E1-12. a constructor that throws leaves nothing: (a) the first offer throws, (b) the producer's off() throws on a synchronous bus, (c) the consumer's hello throws
+  ---
+  duration_ms: 0.202542
+  type: 'test'
+  ...
+# Subtest: W8-E1-13. FRAMES near 2^31: the counters go on unsigned past it, dropped counts by | 0 differences, a switch subtracts its resent frame, FRAMES -1 reads null for one frame
+ok 171 - W8-E1-13. FRAMES near 2^31: the counters go on unsigned past it, dropped counts by | 0 differences, a switch subtracts its resent frame, FRAMES -1 reads null for one frame
+  ---
+  duration_ms: 0.138292
+  type: 'test'
+  ...
+# Subtest: W8-E1-14. WorkerHandle: a kept auto consumer follows a respawn to a ring producer; a transfer consumer reads before and after a respawn; destroy() leaves no raw listener
+ok 172 - W8-E1-14. WorkerHandle: a kept auto consumer follows a respawn to a ring producer; a transfer consumer reads before and after a respawn; destroy() leaves no raw listener
+  ---
+  duration_ms: 2.67675
+  type: 'test'
+  ...
+# Subtest: W8-E1-15. a worker that died before its hello left: the refusal bit stays, so the next transfer consumer takes the ring at once and reads the newest frame
+ok 173 - W8-E1-15. a worker that died before its hello left: the refusal bit stays, so the next transfer consumer takes the ring at once and reads the newest frame
+  ---
+  duration_ms: 0.073042
+  type: 'test'
+  ...
+# Subtest: W8-E1-16. (guard) with SharedArrayBuffer gone a transfer consumer offered a plain ArrayBuffer does not throw and stays on the ring
+ok 174 - W8-E1-16. (guard) with SharedArrayBuffer gone a transfer consumer offered a plain ArrayBuffer does not throw and stays on the ring
+  ---
+  duration_ms: 0.06575
+  type: 'test'
+  ...
+# Subtest: W8-E1-17. (guard) a consumer attached to LIVE shared memory is silent (3 buses): a hello, a ring producer's mark and another shared producer's bye make no answer, no hello, leave no raw listener; it keeps reading the shared frame
+ok 175 - W8-E1-17. (guard) a consumer attached to LIVE shared memory is silent (3 buses): a hello, a ring producer's mark and another shared producer's bye make no answer, no hello, leave no raw listener; it keeps reading the shared frame
+  ---
+  duration_ms: 0.1985
+  type: 'test'
+  ...
+# Subtest: W8-E1-18. (guard) a live attachment whose off() of the raw listener failed does not move on a raw ring frame
+ok 176 - W8-E1-18. (guard) a live attachment whose off() of the raw listener failed does not move on a raw ring frame
+  ---
+  duration_ms: 0.065375
+  type: 'test'
+  ...
+# Subtest: W8-E1-19. (guard) an offer with count 0, 1 or -1 is ignored: the consumer stays on the ring with its own count and the memory is not marked TAKEN
+ok 177 - W8-E1-19. (guard) an offer with count 0, 1 or -1 is ignored: the consumer stays on the ring with its own count and the memory is not marked TAKEN
+  ---
+  duration_ms: 0.056167
+  type: 'test'
+  ...
+# Subtest: W8-E1-20. a transport that keeps its raw listeners in a list gets one listener, not two, after a bye and a mark (listen() checks its own off)
+ok 178 - W8-E1-20. a transport that keeps its raw listeners in a list gets one listener, not two, after a bye and a mark (listen() checks its own off)
+  ---
+  duration_ms: 0.111333
+  type: 'test'
+  ...
+# Subtest: W8-E1-21. dispose() called inside off() of the hello, or inside the bye, of a switch (3 buses): produce() is false and no listener is left on the producer's side
+ok 179 - W8-E1-21. dispose() called inside off() of the hello, or inside the bye, of a switch (3 buses): produce() is false and no listener is left on the producer's side
+  ---
+  duration_ms: 0.191833
+  type: 'test'
+  ...
+# Subtest: W8-E1-22. (guard) a producer whose memory ended (dispose()) gets no hello from a transfer consumer built before it: ENDED memory gets the refusal bit, but no hello
+ok 180 - W8-E1-22. (guard) a producer whose memory ended (dispose()) gets no hello from a transfer consumer built before it: ENDED memory gets the refusal bit, but no hello
+  ---
+  duration_ms: 0.036875
+  type: 'test'
+  ...
+# Subtest: W8-E1-23. a constructor that fails twice throws the FIRST error (the offer's or the hello's), never the one from its own clean-up (producer; consumer with offRaw or off(sab) failing)
+ok 181 - W8-E1-23. a constructor that fails twice throws the FIRST error (the offer's or the hello's), never the one from its own clean-up (producer; consumer with offRaw or off(sab) failing)
+  ---
+  duration_ms: 0.193833
+  type: 'test'
+  ...
+# Subtest: W8-E1-24. (guard) published is 0 after dispose() of a producer that had switched to the ring
+ok 182 - W8-E1-24. (guard) published is 0 after dispose() of a producer that had switched to the ring
+  ---
+  duration_ms: 0.043458
+  type: 'test'
+  ...
+# Subtest: W8-E1-25. the bye still goes out when off() of the hello throws at the switch: the kept consumer follows the ring and reads the newest frame
+ok 183 - W8-E1-25. the bye still goes out when off() of the hello throws at the switch: the kept consumer follows the ring and reads the newest frame
+  ---
+  duration_ms: 0.073916
+  type: 'test'
+  ...
+# Subtest: W8-E1-26. readInto() over 2^31 with 4 unread frames: dropped 3 (the | 0 difference, as read())
+ok 184 - W8-E1-26. readInto() over 2^31 with 4 unread frames: dropped 3 (the | 0 difference, as read())
+  ---
+  duration_ms: 0.041292
+  type: 'test'
+  ...
+# Subtest: W8-E1-27. the new producer ends between the consumer's check and its TAKEN: the consumer listens, and follows a ring producer
+ok 185 - W8-E1-27. the new producer ends between the consumer's check and its TAKEN: the consumer listens, and follows a ring producer
+  ---
+  duration_ms: 0.0725
+  type: 'test'
+  ...
+# Subtest: W8-F21-1. a destroyed handle: frameChannel(), both forms, both roles, auto and transfer, spawned or never, throws the destroyed message and leaves nothing on the handle (16 cells)
+ok 186 - W8-F21-1. a destroyed handle: frameChannel(), both forms, both roles, auto and transfer, spawned or never, throws the destroyed message and leaves nothing on the handle (16 cells)
+  ---
+  duration_ms: 0.380666
+  type: 'test'
+  ...
+# Subtest: W8-F21-2. a destroyed handle: a bad role, a missing layout and mode 'bogus' all give the destroyed message; on a live handle each gives its own (control)
+ok 187 - W8-F21-2. a destroyed handle: a bad role, a missing layout and mode 'bogus' all give the destroyed message; on a live handle each gives its own (control)
+  ---
+  duration_ms: 0.31625
+  type: 'test'
+  ...
+# Subtest: W8-F21-3. (guard) channels built before the first spawn(), both forms and both directions, deliver a frame (8 cells)
+ok 188 - W8-F21-3. (guard) channels built before the first spawn(), both forms and both directions, deliver a frame (8 cells)
+  ---
+  duration_ms: 3.299791
+  type: 'test'
+  ...
+# Subtest: W8-F21-3. (guard) channels built between terminate() and spawn(), both forms and both directions, deliver a frame (8 cells)
+ok 189 - W8-F21-3. (guard) channels built between terminate() and spawn(), both forms and both directions, deliver a frame (8 cells)
+  ---
+  duration_ms: 0.546208
+  type: 'test'
+  ...
+# Subtest: W8-F21-4. (guard) a channel built before destroy() keeps its last frame and disposes without a throw; a foreign transport with _dead: true is accepted
+ok 190 - W8-F21-4. (guard) a channel built before destroy() keeps its last frame and disposes without a throw; a foreign transport with _dead: true is accepted
+  ---
+  duration_ms: 0.26375
+  type: 'test'
+  ...
+# Subtest: W8-E2-1. adoptCanvas() before spawn(), after terminate() and after destroy(): throws, 0 transfers, 0/0/0
+ok 191 - W8-E2-1. adoptCanvas() before spawn(), after terminate() and after destroy(): throws, 0 transfers, 0/0/0
+  ---
+  duration_ms: 1.000375
+  type: 'test'
+  ...
+# Subtest: W8-E2-2. a late onCanvas() gets the last canvas with its newest size, hidden tab and pause, after it returned, then each listener its first call
+ok 192 - W8-E2-2. a late onCanvas() gets the last canvas with its newest size, hidden tab and pause, after it returned, then each listener its first call
+  ---
+  duration_ms: 0.741583
+  type: 'test'
+  ...
+# Subtest: W8-E2-3. a throwing callback (early and late): one { message } in h.on('error'), no unhandled rejection, no onError, a pending call stays pending, listeners get their first calls
+ok 193 - W8-E2-3. a throwing callback (early and late): one { message } in h.on('error'), no unhandled rejection, no onError, a pending call stays pending, listeners get their first calls
+  ---
+  duration_ms: 32.688792
+  type: 'test'
+  ...
+# Subtest: W8-E2-4. callback counts: dispose before the microtask 0; two late controls on a free canvas 1 each; on a taken canvas 0 until the next canvas; dispose then a new onCanvas 1 (free) / 0 (taken); onCanvas inside a callback waits for the next canvas; inside a raw lw:canvas handler before any control 1; a newer canvas first 1
+ok 194 - W8-E2-4. callback counts: dispose before the microtask 0; two late controls on a free canvas 1 each; on a taken canvas 0 until the next canvas; dispose then a new onCanvas 1 (free) / 0 (taken); onCanvas inside a callback waits for the next canvas; inside a raw lw:canvas handler before any control 1; a newer canvas first 1
+  ---
+  duration_ms: 1.186
+  type: 'test'
+  ...
+# Subtest: W8-E2-5. a second canvas: callback again; callback listeners dropped, outer ones kept; a loop not restarted ticks on and reads the new width
+ok 195 - W8-E2-5. a second canvas: callback again; callback listeners dropped, outer ones kept; a loop not restarted ticks on and reads the new width
+  ---
+  duration_ms: 0.344584
+  type: 'test'
+  ...
+# Subtest: W8-E2-6. a pause holds through hide/show; a new canvas or resume() clears it; ctl.pause() before the first canvas holds
+ok 196 - W8-E2-6. a pause holds through hide/show; a new canvas or resume() clears it; ctl.pause() before the first canvas holds
+  ---
+  duration_ms: 0.466791
+  type: 'test'
+  ...
+# Subtest: W8-E2-7. an old adoption's resize/pause/resume/dispose post nothing after a second adoption or after terminate()+spawn()+new; dispose() alone keeps resize() and pause()
+ok 197 - W8-E2-7. an old adoption's resize/pause/resume/dispose post nothing after a second adoption or after terminate()+spawn()+new; dispose() alone keeps resize() and pause()
+  ---
+  duration_ms: 0.415
+  type: 'test'
+  ...
+# Subtest: W8-E2-8. a second adoption that fails (rect, transfer, post) leaves the first alive 1/1/1; observe() throwing is cleaned by terminate()
+ok 198 - W8-E2-8. a second adoption that fails (rect, transfer, post) leaves the first alive 1/1/1; observe() throwing is cleaned by terminate()
+  ---
+  duration_ms: 0.403041
+  type: 'test'
+  ...
+# Subtest: W8-E2-9. terminate() and destroy() end the adoption (0/0/0); a throwing disconnect() still lets the rest of the teardown finish
+ok 199 - W8-E2-9. terminate() and destroy() end the adoption (0/0/0); a throwing disconnect() still lets the rest of the teardown finish
+  ---
+  duration_ms: 0.826167
+  type: 'test'
+  ...
+# Subtest: W8-E2-10. onVisibility gives 'visible and not paused'; ctl.visible is the tab only; resume() in a hidden tab waits for the tab
+ok 200 - W8-E2-10. onVisibility gives 'visible and not paused'; ctl.visible is the tab only; resume() in a hidden tab waits for the tab
+  ---
+  duration_ms: 0.589042
+  type: 'test'
+  ...
+# Subtest: W8-E2-11. frame() rate: the onCanvas() rate is the default, a frame() rate is its own, a later plain frame() goes back, no rate means rAF
+ok 201 - W8-E2-11. frame() rate: the onCanvas() rate is the default, a frame() rate is its own, a later plain frame() goes back, no rate means rAF
+  ---
+  duration_ms: 0.371292
+  type: 'test'
+  ...
+# Subtest: W8-E2-12. rAF timestamps below the loop start give dt 0, never negative
+ok 202 - W8-E2-12. rAF timestamps below the loop start give dt 0, never negative
+  ---
+  duration_ms: 0.174625
+  type: 'test'
+  ...
+# Subtest: W8-E2-13. listeners walk live: self-removal, A removes B, same function twice, added in the walk, dispose in a listener
+ok 203 - W8-E2-13. listeners walk live: self-removal, A removes B, same function twice, added in the walk, dispose in a listener
+  ---
+  duration_ms: 0.696041
+  type: 'test'
+  ...
+# Subtest: W8-E2-14. a stop function ends only its own loop; frame() after dispose() still runs (guard)
+ok 204 - W8-E2-14. a stop function ends only its own loop; frame() after dispose() still runs (guard)
+  ---
+  duration_ms: 0.19125
+  type: 'test'
+  ...
+# Subtest: W8-E2-15. width writes: early 1 before the callback and 1 per size message (also when equal); a fresh late control the same as an early one (2 in all, 1 before the callback); a second control on a canvas in use waits (0 callbacks, 0 writes) and gets the next canvas; vis/hold 0
+ok 205 - W8-E2-15. width writes: early 1 before the callback and 1 per size message (also when equal); a fresh late control the same as an early one (2 in all, 1 before the callback); a second control on a canvas in use waits (0 callbacks, 0 writes) and gets the next canvas; vis/hold 0
+  ---
+  duration_ms: 0.933
+  type: 'test'
+  ...
+# Subtest: W8-E2-16. retention: 200 adoptions on one handle, the last disposed: 0/0/0 and no element alive after three forced GCs
+ok 206 - W8-E2-16. retention: 200 adoptions on one handle, the last disposed: 0/0/0 and no element alive after three forced GCs
+  ---
+  duration_ms: 162.317
+  type: 'test'
+  ...
+# Subtest: W8-E2-17. a listener that takes itself off and registers again is called once per message (resize, visibility)
+ok 207 - W8-E2-17. a listener that takes itself off and registers again is called once per message (resize, visibility)
+  ---
+  duration_ms: 1.052958
+  type: 'test'
+  ...
+# Subtest: W8-E2-18. the rest of the rules: visibility listeners of the callback, a hold that ends with its adoption, dispose(), interval, an old controller before the next adoption
+ok 208 - W8-E2-18. the rest of the rules: visibility listeners of the callback, a hold that ends with its adoption, dispose(), interval, an old controller before the next adoption
+  ---
+  duration_ms: 1.510042
+  type: 'test'
+  ...
+# Subtest: W8-E3-1. a late control writes nothing at a size message while a live early control does: [77], the listener saw 1, an equal message 1; two early controls [77,77], then 2
+ok 209 - W8-E3-1. a late control writes nothing at a size message while a live early control does: [77], the listener saw 1, an equal message 1; two early controls [77,77], then 2
+  ---
+  duration_ms: 0.927541
+  type: 'test'
+  ...
+# Subtest: W8-E3-2. early + late, a second canvas: 1 write, before control 1's callback; the late callback runs once
+ok 210 - W8-E3-2. early + late, a second canvas: 1 write, before control 1's callback; the late callback runs once
+  ---
+  duration_ms: 0.53025
+  type: 'test'
+  ...
+# Subtest: W8-E3-3. control 1 sets its own width 20: a late control on that canvas gets nothing and writes 0, the width stays 20, an equal message gives [100,20]; two late controls in one tick: the second writes 0 and the width stays 20
+ok 211 - W8-E3-3. control 1 sets its own width 20: a late control on that canvas gets nothing and writes 0, the width stays 20, an equal message gives [100,20]; two late controls in one tick: the second writes 0 and the width stays 20
+  ---
+  duration_ms: 0.748792
+  type: 'test'
+  ...
+# Subtest: W8-E3-4. control 1 drew and was disposed, then a late control: every cell 0 writes and 0 callbacks (also with its own width 20; also 77x50 and 100x33); a second canvas then gives [write 100, cb w1]
+ok 212 - W8-E3-4. control 1 drew and was disposed, then a late control: every cell 0 writes and 0 callbacks (also with its own width 20; also 77x50 and 100x33); a second canvas then gives [write 100, cb w1]
+  ---
+  duration_ms: 1.654208
+  type: 'test'
+  ...
+# Subtest: W8-E3-5. a fresh late control logs the same as an early one: write, cb, vis true, write, resize 100
+ok 213 - W8-E3-5. a fresh late control logs the same as an early one: write, cb, vis true, write, resize 100
+  ---
+  duration_ms: 0.49775
+  type: 'test'
+  ...
+# Subtest: W8-E3-6. control disposed, a second canvas of equal size with nobody alive, then a late control: 2 writes
+ok 214 - W8-E3-6. control disposed, a second canvas of equal size with nobody alive, then a late control: 2 writes
+  ---
+  duration_ms: 0.36675
+  type: 'test'
+  ...
+# Subtest: W8-E3-7. two late controls in one tick on a fresh canvas: 2 writes in all, both before the second callback; then 1 per size message and 1 per new canvas
+ok 215 - W8-E3-7. two late controls in one tick on a fresh canvas: 2 writes in all, both before the second callback; then 1 per size message and 1 per new canvas
+  ---
+  duration_ms: 0.447167
+  type: 'test'
+  ...
+# Subtest: W8-E3-8. early + late, control 1 disposed, size message 77: no write and the late ctl.width is 0; a second canvas then writes 100 and the late ctl.width is 100
+ok 216 - W8-E3-8. early + late, control 1 disposed, size message 77: no write and the late ctl.width is 0; a second canvas then writes 100 and the late ctl.width is 100
+  ---
+  duration_ms: 0.416167
+  type: 'test'
+  ...
+# Subtest: W8-E3-9. the mark holds when control 1 throws; a control made inside a user handler after control 1 waits for the next canvas (before control 1, on lw:canvas: it replays); terminate + spawn forgets the old writes
+ok 217 - W8-E3-9. the mark holds when control 1 throws; a control made inside a user handler after control 1 waits for the next canvas (before control 1, on lw:canvas: it replays); terminate + spawn forgets the old writes
+  ---
+  duration_ms: 1.712209
+  type: 'test'
+  ...
+# Subtest: W8-E4-1. P1: next() as a promise, two layers in one worker: the second control gets the second canvas, not the first again
+ok 218 - W8-E4-1. P1: next() as a promise, two layers in one worker: the second control gets the second canvas, not the first again
+  ---
+  duration_ms: 0.376166
+  type: 'test'
+  ...
+# Subtest: W8-E4-2. P2: a callback that disposes and registers again after await 0, early and late: 1 call per canvas (capped at 50)
+ok 219 - W8-E4-2. P2: a callback that disposes and registers again after await 0, early and late: 1 call per canvas (capped at 50)
+  ---
+  duration_ms: 0.523833
+  type: 'test'
+  ...
+# Subtest: W8-E4-3. P3: a callback that disposes and registers again in a timer: 1 call after 10 ticks, 2 after a second canvas
+ok 220 - W8-E4-3. P3: a callback that disposes and registers again in a timer: 1 call after 10 ticks, 2 after a second canvas
+  ---
+  duration_ms: 1.208667
+  type: 'test'
+  ...
+# Subtest: W8-E4-4. P4: a scene message, then its canvas, twice: each scene draws on its own canvas
+ok 221 - W8-E4-4. P4: a scene message, then its canvas, twice: each scene draws on its own canvas
+  ---
+  duration_ms: 0.407042
+  type: 'test'
+  ...
+# Subtest: W8-E4-5. P5: a callback that disposes and registers again at once, early and late (capped at 50): 1 call per canvas
+ok 222 - W8-E4-5. P5: a callback that disposes and registers again at once, early and late (capped at 50): 1 call per canvas
+  ---
+  duration_ms: 0.492458
+  type: 'test'
+  ...
+# Subtest: W8-E4-6. P6: a waiting control is not held by the old adoption's pause: its frames run on the next canvas
+ok 223 - W8-E4-6. P6: a waiting control is not held by the old adoption's pause: its frames run on the next canvas
+  ---
+  duration_ms: 0.336834
+  type: 'test'
+  ...
+# Subtest: W8-E4-7. retention: 20 canvases, a waiting control made on each and kept: none of the first 19 worker canvases is alive after 3 GCs
+ok 224 - W8-E4-7. retention: 20 canvases, a waiting control made on each and kept: none of the first 19 worker canvases is alive after 3 GCs
+  ---
+  duration_ms: 169.604959
+  type: 'test'
+  ...
+# Subtest: W8-E4-8. ctl.pause() cancels the pending frame (rAF and timer): the queue is empty, cancelAnimationFrame is called once, no frame runs
+ok 225 - W8-E4-8. ctl.pause() cancels the pending frame (rAF and timer): the queue is empty, cancelAnimationFrame is called once, no frame runs
+  ---
+  duration_ms: 2.3575
+  type: 'test'
+  ...
+# Subtest: W8-E4-9. a size message updates the dpr: E.dpr 2 and a resize give (200, 100, 2) and ctl.dpr 2
+ok 226 - W8-E4-9. a size message updates the dpr: E.dpr 2 and a resize give (200, 100, 2) and ctl.dpr 2
+  ---
+  duration_ms: 0.76975
+  type: 'test'
+  ...
+# Subtest: W8-E4-10. an adoption sets the dpr: at E.dpr 2 the early callback sees ctl.dpr 2 and a 200-wide canvas
+ok 227 - W8-E4-10. an adoption sets the dpr: at E.dpr 2 the early callback sees ctl.dpr 2 and a 200-wide canvas
+  ---
+  duration_ms: 0.589125
+  type: 'test'
+  ...
+# Subtest: W8-E4-11. a frame loop's own stop function cancels the pending frame (rAF and timer): the queue is empty, cancelAnimationFrame once
+ok 228 - W8-E4-11. a frame loop's own stop function cancels the pending frame (rAF and timer): the queue is empty, cancelAnimationFrame once
+  ---
+  duration_ms: 0.697958
+  type: 'test'
+  ...
+# Subtest: W8-E4-12. a resize listener of a control that shares the canvas sees the canvas's size (20, 50) after another listener set its width, at a size message and in the same-run replay
+ok 229 - W8-E4-12. a resize listener of a control that shares the canvas sees the canvas's size (20, 50) after another listener set its width, at a size message and in the same-run replay
+  ---
+  duration_ms: 0.65125
+  type: 'test'
+  ...
+# Subtest: W8-E4-13. adoptCanvas() maxDpr: 1 at E.dpr 3 gives a 100-wide canvas at dpr 1; maxDpr 3 gives 300 at dpr 3
+ok 230 - W8-E4-13. adoptCanvas() maxDpr: 1 at E.dpr 3 gives a 100-wide canvas at dpr 1; maxDpr 3 gives 300 at dpr 3
+  ---
+  duration_ms: 0.572458
+  type: 'test'
+  ...
+1..230
+# tests 230
+# suites 0
+# pass 230
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 5746.01525

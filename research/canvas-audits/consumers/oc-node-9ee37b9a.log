@@ -1,0 +1,9 @@
+== oc-node-9ee37b9a | engine ../../frozen/Worker-9ee37b9a.js sha 9ee37b9a | v26.8.2 | 2026-12-19T12:08:30Z | load { 1.87 2.20 2.13 }
+== node v26.8.2 engine Worker-9ee37b9a.js 9ee37b9a, 2026-12-19T12:08:31.452Z, load 1.87
+transfer overlap: stopped 14 of 24 (2/0/3 2/0/8 2/1/0 2/1/3 2/1/8 2/3/0 2/3/3 2/3/8 3/0/3 3/0/8 3/1/3 3/1/8 3/3/3 3/3/8); with an uncaught error 12, stopped with none 2, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 14; producer too: 24 of 24 | Cannot transfer object of unsupported type.
+transfer before: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+transfer both: stopped 24 of 24 (2/0/0 2/0/1 2/0/3 2/0/8 2/1/0 2/1/1 2/1/3 2/1/8 2/3/0 2/3/1 2/3/3 2/3/8 3/0/0 3/0/1 3/0/3 3/0/8 3/1/0 3/1/1 3/1/3 3/1/8 3/3/0 3/3/1 3/3/3 3/3/8); with an uncaught error 24, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 24; producer too: 24 of 24 | Cannot transfer object of unsupported type.
+shared overlap: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared before: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+shared both: stopped 0 of 24 (); with an uncaught error 0, stopped with none 0, produce() threw in 0; all consumers disposed and one built: works in 24 of 24, of the stopped 0; producer too: 24 of 24
+rc 0

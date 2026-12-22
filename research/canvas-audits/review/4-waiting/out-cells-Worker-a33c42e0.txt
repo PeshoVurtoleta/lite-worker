@@ -1,0 +1,22 @@
+TAP version 13
+# Subtest: R1-A. a waiting control's own listeners stay silent until the next canvas (the replay line's !skip)
+ok 1 - R1-A. a waiting control's own listeners stay silent until the next canvas (the replay line's !skip)
+  ---
+  duration_ms: 2.947625
+  type: 'test'
+  ...
+# Subtest: R1-B. retention: a waiting control disposed and kept does not keep the canvas it waited out
+ok 2 - R1-B. retention: a waiting control disposed and kept does not keep the canvas it waited out
+  ---
+  duration_ms: 162.098375
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 216.565833

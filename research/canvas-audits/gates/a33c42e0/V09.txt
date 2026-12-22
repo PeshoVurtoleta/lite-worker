@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"threw":null,"s":{"n":2,"same":true,"width":80,"firstWidth":80}} 
+NOTE chromium 151.0.7922.34 old {"threw":null,"s":{"n":1,"same":false,"width":80,"firstWidth":40}} 
+NOTE firefox 153.0 new {"threw":null,"s":{"n":2,"same":true,"width":80,"firstWidth":80}} 
+NOTE firefox 153.0 old {"threw":null,"s":{"n":1,"same":false,"width":80,"firstWidth":40}} 
+VERDICT HELD 2 checks, 0 bad

@@ -1,0 +1,7 @@
+case	node	status	claim	first line
+M4-two-channels-frozen	22	HELD	main check M4 on engine frozen	VERDICT HELD 3 checks, 0 bad
+M4-two-channels-frozen	24	HELD	main check M4 on engine frozen	VERDICT HELD 3 checks, 0 bad
+M4-two-channels-frozen	26	HELD	main check M4 on engine frozen	VERDICT HELD 3 checks, 0 bad
+M4-two-channels-probe	22	VIOLATION	main check M4 on engine probe	VIOLATION same size: channel 1's consumer reads producer 2
+M4-two-channels-probe	24	VIOLATION	main check M4 on engine probe	VIOLATION same size: channel 1's consumer reads producer 2
+M4-two-channels-probe	26	VIOLATION	main check M4 on engine probe	VIOLATION same size: channel 1's consumer reads producer 2

@@ -1,0 +1,49 @@
+HEAD {'chromium': 'c176ce31', 'firefox': 'c176ce31'} 22 rows chromium = firefox
+PARKED {'chromium': '7fd47700', 'firefox': '7fd47700'} 22 rows chromium = firefox
+N {'chromium': '1b79b4dd', 'firefox': '1b79b4dd'} 22 rows chromium = firefox
+NEW {'chromium': 'c11c1b23', 'firefox': 'c11c1b23'} 22 rows chromium = firefox
+HEAD against the first run: same
+PARKED against the first run: same
+N against the first run: same
+NEW differs from N: chromium, early ownonce, late look: N late 40/0/1 -> NEW late 20/255/2
+NEW differs from N: firefox, early ownonce, late look: N late 40/0/1 -> NEW late 20/255/2
+NEW differs from N: chromium, once, 60, late draw: N 60/255/4 -> NEW 60/255/2
+NEW differs from N: firefox, once, 60, late draw: N 60/255/4 -> NEW 60/255/2
+184 cells compared
+chromium late draw after 60: True second canvas: 40/255/2 ownonce late: late 20/255/2
+firefox late draw after 60: True second canvas: 40/255/2 ownonce late: late 20/255/2
+early cb, late -
+   HEAD    start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   PARKED  start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   N       start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   NEW     start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+early -, late cb
+   HEAD    start none | late none | equal none | 60 none | 2nd 90/0/1
+   PARKED  start none | late 40/255/2 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   N       start none | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   NEW     start none | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+early raw, late look
+   HEAD    start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 40/255/2 | 2nd 90/0/1
+   PARKED  start 40/255/2 | late 40/255/2 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   N       start 40/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   NEW     start 40/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+early hand, late -
+   HEAD    start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   PARKED  start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   N       start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   NEW     start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+once, 60, late look
+   HEAD    40/255/2
+   PARKED  60/0/1
+   N       60/0/1
+   NEW     60/0/1
+once, 60, late draw
+   HEAD    40/255/2
+   PARKED  60/255/4
+   N       60/255/4
+   NEW     60/255/2
+once, second canvas 40, late draw
+   HEAD    40/255/2
+   PARKED  40/255/4
+   N       40/255/2
+   NEW     40/255/2

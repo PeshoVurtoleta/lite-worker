@@ -1,0 +1,7 @@
+NOTE chromium 151.0.7922.34 new {"before":[0,30],"after":[0,0]} 
+NOTE chromium 151.0.7922.34 old {"before":[0,30],"after":[0,0]} 
+NOTE firefox 153.0 new {"before":[0,16],"after":[0,0]} 
+NOTE firefox 153.0 old {"before":[0,16],"after":[0,0]} 
+VIOLATION chromium 151.0.7922.34: the first loop's stop function ended the second loop (frames before 30, after 0)
+VIOLATION firefox 153.0: the first loop's stop function ended the second loop (frames before 16, after 0)
+VERDICT VIOLATION 4 checks, 2 bad

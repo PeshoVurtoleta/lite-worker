@@ -1,0 +1,5 @@
+NOTE chromium 151.0.7922.34 new {"late":1,"control":1} 
+NOTE chromium 151.0.7922.34 old {"late":0,"control":1} 
+NOTE firefox 153.0 new {"late":1,"control":1} 
+NOTE firefox 153.0 old {"late":0,"control":1} 
+VERDICT HELD 4 checks, 0 bad

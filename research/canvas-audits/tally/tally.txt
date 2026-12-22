@@ -1,0 +1,63 @@
+== the canvas cases of the 2026-12-15 audit, before and after (gates/)
+c176ce31: HELD 0 of 9, VIOLATION 9
+a33c42e0: HELD 9 of 9, VIOLATION 0
+mutants of the landed rules: 70 killed, 0 survived
+== loops and listeners put on the control before the canvas, c1 to c4, two browsers (refused/A30-*)
+with the rule: 0 of 8 work
+without it: 8 of 8 work
+== a handler that registers itself again: the W8-E5 rows of handlers.test.js (handlers/)
+tests-a33c42e0.txt: 14 rows, 10 red
+tests-fixed.txt: 14 rows, 0 red
+bytes per message, w raw: 1.5.0 [160.05, 160.05, 160.05], 1.6.0 code [168.05, 168.05, 168.05]
+bytes per message, w post: 1.5.0 [160.05, 160.05, 160.05], 1.6.0 code [168.06, 168.06, 168.06]
+bytes per message, h raw: 1.5.0 [96.05, 96.05, 96.05], 1.6.0 code [104.06, 104.06, 104.06]
+bytes per message, h typed: 1.5.0 [96.05, 96.05, 96.05], 1.6.0 code [104.06, 104.06, 104.06]
+bytes per message, h reply-env: 1.5.0 [40.0, 40.0, 40.12], 1.6.0 code [48.0, 48.0, 48.0]
+== two ring consumers (consumers/)
+9ee37b9a, Node: overlap 14 of 24, before 0 of 24, both 24 of 24
+9ee37b9a, a real handle and worker in two browsers: 12 of 32 stopped
+a91fa9d2, Node: overlap 0 of 24, before 0 of 24, both 0 of 24
+a91fa9d2, a real handle and worker in two browsers: 0 of 32 stopped
+fuzz2c, Worker-9ee37b9a.js, typed: dead 308 / 287 / 410 / 391 of 2,000 each
+fuzz2c, Worker-9ee37b9a.js, bare: dead 608 / 592 / 520 / 472 of 2,000 each
+fuzz2c, Worker-ask.js, typed: dead 279 / 224 / 392 / 342 of 2,000 each
+fuzz2c, Worker-ask.js, bare: dead 608 / 585 / 530 / 471 of 2,000 each
+fuzz2c, Worker-skip-ask.js, typed: dead 0 / 3 / 0 / 1 of 2,000 each
+fuzz2c, Worker-skip-ask.js, bare: dead 170 / 214 / 17 / 24 of 2,000 each
+fuzz2c, Worker-skip-held-ask.js, typed: dead 0 / 0 / 0 / 0 of 2,000 each
+fuzz2c, Worker-skip-held-ask.js, bare: dead 170 / 214 / 17 / 24 of 2,000 each
+fuzz2c, Worker-skip-held.js, typed: dead 15 / 33 / 1 / 0 of 2,000 each
+fuzz2c, Worker-skip-held.js, bare: dead 170 / 213 / 18 / 23 of 2,000 each
+fuzz2c, Worker-skip-return.js, typed: dead 0 / 0 / 0 / 0 of 2,000 each
+fuzz2c, Worker-skip-return.js, bare: dead 0 / 0 / 0 / 0 of 2,000 each
+fuzz2c, Worker-skip.js, typed: dead 15 / 34 / 1 / 0 of 2,000 each
+fuzz2c, Worker-skip.js, bare: dead 170 / 213 / 18 / 23 of 2,000 each
+fz.mjs, ring rows: 24 rows, 48,000 schedules; dead before 267 to 750 a row, after 0
+== what the fix makes worse: schedules that stop on one build only (consumers/fz-N.txt, 2,000 a row)
+producers of different modes, transport in order: 6 rows, 12,000 schedules; only the new build stops 10, only the old one 463
+the same, transport that delivers inside send(): 6 rows, 12,000 schedules; only the new build stops 0, only the old one 665
+one shared producer: 4 rows, 8,000 schedules; only the new build stops 0, only the old one 794
+consumers of 1.4.0: 4 rows, 8,000 schedules; only the new build stops 0, only the old one 0
+producers of 1.4.0: 8 rows, 16,000 schedules; only the new build stops 24, only the old one 4,807
+one end mixed, ring: 12 rows, 24,000 schedules; only the new build stops 273, only the old one 2,972
+one end mixed, shared: 8 rows, 16,000 schedules; only the new build stops 22, only the old one 283
+all 48 rows: only the new build stops 329, only the old one 9,984
+  stop on both builds: 33,907 of 96,000
+the mixed rows of fz-2000.txt: 24 rows, 48,000 schedules; only the new build stops 255, only the old one 4,069, both 16,485
+== two ring producers, a smaller fix tried (producers/): dead in 4 rows of 4,000 schedules; produce() still throws after the old producer ended
+skip: 1 + 2 + 3 + 1 = 7 of 16,000; throws after 0
+skip-hello: 1 + 0 + 0 + 0 = 1 of 16,000; throws after 0
+skip-evict: 0 + 0 + 2 + 0 = 2 of 16,000; throws after 0
+skip-hello-evict: 0 + 0 + 0 + 0 = 0 of 16,000; throws after 0
+catch: 1 + 12 + 3 + 5 = 21 of 16,000; throws after 2,219
+catch-hello: 1 + 0 + 0 + 0 = 1 of 16,000; throws after 2,043
+catch-evict: 0 + 0 + 2 + 2 = 4 of 16,000; throws after 2,119
+catch-hello-evict: 0 + 0 + 0 + 0 = 0 of 16,000; throws after 1,961
+== the controls of the browser gate on hosted CI (hosted/controls.txt)
+50853581931 on d91ca26: 18 of 18, 18 of 18, 25 of 25, 25 of 25
+50896386215 on 62b3b73: 27 of 27, 27 of 27, 34 of 34, 33 of 34
+50902821746 on 51c8802: 27 of 27, 27 of 27, 34 of 34, 34 of 34
+51094069267 on d3384fc: 29 of 29, 29 of 29, 36 of 36, 36 of 36
+51125445145 on e305b73: 29 of 29, 29 of 29, 36 of 36, 36 of 36
+51134971697 on 67c1fd6: 29 of 29, 29 of 29, 36 of 36
+51142161781 on 51becc0: 29 of 29, 29 of 29, 36 of 36, 36 of 36

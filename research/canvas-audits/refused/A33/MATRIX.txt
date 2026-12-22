@@ -1,0 +1,98 @@
+chromium [('HEAD', 'c176ce31'), ('PARKED', '7fd47700'), ('E', '8be72689'), ('M', '605abfdb'), ('N', '1b79b4dd')]
+firefox [('HEAD', 'c176ce31'), ('PARKED', '7fd47700'), ('E', '8be72689'), ('M', '605abfdb'), ('N', '1b79b4dd')]
+early draw, late -
+   HEAD    start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 60/255/4
+   PARKED  start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early -, late draw
+   HEAD    start none | late none | equal none | 60 none | 2nd 90/255/2
+   PARKED  start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start none | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early draw, late look
+   HEAD    start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 60/255/4
+   PARKED  start 40/255/2 | late 40/255/2 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   E       start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early draw, late draw
+   HEAD    start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   PARKED  start 40/255/2 | late 40/255/8 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start 40/255/2 | late 40/255/8 | equal 40/255/4 | 60 60/255/4 | 2nd 90/255/4
+   M       start 40/255/2 | late 40/255/8 | equal 40/255/4 | 60 60/255/4 | 2nd 90/255/4
+   N       start 40/255/2 | late 40/255/8 | equal 40/255/4 | 60 60/255/4 | 2nd 90/255/4
+early own, late look
+   HEAD    start 20/255/2 | late 20/255/2 | equal 20/255/2 | 60 20/255/2 | 2nd 20/255/2
+   PARKED  start 20/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   E       start 20/255/2 | late 40/0/1 | equal 20/255/2 | 60 20/255/2 | 2nd 20/255/2
+   M       start 20/255/2 | late 20/255/2 | equal 20/255/2 | 60 20/255/2 | 2nd 20/255/2
+   N       start 20/255/2 | late 20/255/2 | equal 20/255/2 | 60 20/255/2 | 2nd 20/255/2
+early once, late look
+   HEAD    start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 40/255/2 | 2nd 40/255/2
+   PARKED  start 40/255/2 | late 40/255/2 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   E       start 40/255/2 | late 40/255/2 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   M       start 40/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   N       start 40/255/2 | late 40/255/2 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+early once, late draw
+   HEAD    start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 40/255/2 | 2nd 90/255/2
+   PARKED  start 40/255/2 | late 40/255/8 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start 40/255/2 | late 40/255/8 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start 40/255/2 | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start 40/255/2 | late 40/255/8 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early ownonce, late look
+   HEAD    start 20/255/2 | late 20/255/2 | equal 20/255/2 | 60 20/255/2 | 2nd 20/255/2
+   PARKED  start 20/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   E       start 20/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   M       start 20/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+   N       start 20/255/2 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/0/1
+early draw+look, late -
+   HEAD    start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/255/2
+   PARKED  start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   E       start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   M       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+early look+draw, late -
+   HEAD    start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 60/255/4
+   PARKED  start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early draw+draw, late -
+   HEAD    start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 60/255/8
+   PARKED  start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start 40/255/4 | equal 40/255/4 | 60 60/255/4 | 2nd 90/255/4
+   N       start 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early -, late draw+look
+   HEAD    start none | late none | equal none | 60 none | 2nd 90/0/1
+   PARKED  start none | late 40/255/4 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   E       start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start none | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early -, late look+draw
+   HEAD    start none | late none | equal none | 60 none | 2nd 90/255/2
+   PARKED  start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start none | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early look, late draw
+   HEAD    start 40/0/1 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/255/2
+   PARKED  start 40/0/1 | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   E       start 40/0/1 | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   M       start 40/0/1 | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start 40/0/1 | late 40/255/4 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+early draw+look, late look
+   HEAD    start 40/0/1 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 60/255/2
+   PARKED  start 40/0/1 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   E       start 40/0/1 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+   M       start 40/255/2 | late 40/255/2 | equal 40/255/2 | 60 60/255/2 | 2nd 90/255/2
+   N       start 40/0/1 | late 40/0/1 | equal 40/0/1 | 60 60/0/1 | 2nd 90/0/1
+once, 60, late look
+   HEAD    40/255/2
+   PARKED  60/0/1
+   E       60/0/1
+   M       60/0/1
+   N       60/0/1

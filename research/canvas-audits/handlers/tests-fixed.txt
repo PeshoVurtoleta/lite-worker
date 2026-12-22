@@ -1,0 +1,35 @@
+✔ I2a. (...args) reading args[1]: call() resolves undefined, the late reply is ignored (fails on 1.4.0) (3.414167ms)
+✔ I2b. arguments[1]: call() resolves undefined, the late reply is ignored (fails on 1.4.0) (1.677334ms)
+✔ I2c. a default on the second parameter (d, reply = null): call() resolves undefined (fails on 1.4.0) (1.569708ms)
+✔ I2d. a default on the first parameter (d = 0, reply): call() resolves undefined (fails on 1.4.0) (0.203916ms)
+✔ I2e. guard: (d, reply) declared waits and gets the late value (1.508083ms)
+✔ I2f. guard: a hidden form that replies synchronously still delivers its value (0.15775ms)
+✔ C68. post() handler: a rejected promise and a synchronous throw each give one { message } error message and no onError; a timer throw calls onError (control) (3600.738ms)
+✔ C68 control. without --unhandled-rejections=none the same rejection ends the thread and DOES call onError (so the flag is what models the browser) (3585.528ms)
+✔ C8. SLAB_EXHAUSTED (2) never comes back from push() / pushSlab(); every other code a lane can return did occur (19.808666ms)
+ℹ codes per kind/path: {"slab/transfer":{"0":760,"1":913,"3":837,"4":475},"slab/shared":{"0":592,"1":544,"3":575,"4":402,"5":342},"fixed/shared":{"0":796,"1":925,"4":428,"5":349},"fixed/transfer":{"0":765,"1":1386,"4":380}}
+✔ I18a. shared producer dispose() with a throwing off(): its error comes out and the lane is let go (published 0) (fails on 1.4.0 at 'published') (0.774333ms)
+✔ I18b. ring producer dispose() with a throwing raw off(): its error comes out and the buffer pool is emptied (free 0) (fails on 1.4.0 at 'free') (0.2605ms)
+✔ W8-E5-1a. worker ctx.on(type) post and ctx.onRaw: 2 messages give 2 calls each, not CAP (1.574792ms)
+✔ W8-E5-1b. handle h.on(type) and h.onRaw: 2 worker messages give 2 calls each, not CAP (51.790458ms)
+✔ W8-E5-1c. worker ctx.on(type) call branch (id > 0): a call() whose handler re-registers itself resolves after ONE call (1.372084ms)
+✔ W8-E5-1d. worker ctx.on(type) post branch: one post() reaches a re-registering handler once (the new one waits for the next) (1.20225ms)
+✔ W8-E5-1e. h.on("error") fed by a worker-posted error (via _onMessage): a handler that re-registers itself gets one call per error, not CAP (52.408917ms)
+✔ W8-E5-1f. no cap: a worker handler that takes itself off and registers again still answers a ping after ONE message (real thread) (58.117459ms)
+✔ W8-E5-1g. h.on("error") fed by the Worker onerror path (_onErr): a re-registering handler gets one call per error, not CAP (0.922334ms)
+✔ W8-E5-1c2. call branch, handler returns undefined: resolves undefined, and the handler ran ONCE (0.822ms)
+✔ W8-E5-1h. edge S3: worker ctx.on post, two messages give A C / A C (0.811209ms)
+✔ W8-E5-1h. edge S3: handle h.on, two messages give A C / A C (43.970791ms)
+✔ W8-E5-1h. edge S5: worker ctx.on post, two messages give A A / A (0.925542ms)
+✔ W8-E5-1h. edge S5: handle h.on, two messages give A A / A (42.332458ms)
+✔ W8-E5-1h. edge remount: worker ctx.on post, two messages give A1 B1 / B1 B2 (1.078416ms)
+✔ W8-E5-1h. edge remount: handle h.on, two messages give A1 B1 / B1 B2 (42.07325ms)
+ℹ tests 25
+ℹ suites 0
+ℹ pass 25
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7558.68375
+exit 0

@@ -1,0 +1,40 @@
+# scrubbed copy: temporary path x3 replaced by a <placeholder>; nothing else changed
+TAP version 13
+# Subtest: R1-A. a waiting control's own listeners stay silent until the next canvas (the replay line's !skip)
+ok 1 - R1-A. a waiting control's own listeners stay silent until the next canvas (the replay line's !skip)
+  ---
+  duration_ms: 3.1095
+  type: 'test'
+  ...
+# Subtest: R1-B. retention: a waiting control disposed and kept does not keep the canvas it waited out
+not ok 2 - R1-B. retention: a waiting control disposed and kept does not keep the canvas it waited out
+  ---
+  duration_ms: 163.052666
+  type: 'test'
+  location: '<tmp>/tmp.dVK3dzAXGv/p/test/Worker.test.js:4296:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    worker canvases among the first 19 still alive: a disposed waiting control keeps the canvas it waited out
+    
+    19 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 19
+  operator: 'strictEqual'
+  stack: |-
+    file://<tmp>/tmp.dVK3dzAXGv/p/test/Worker.test.js:4306:10
+    async e2run (file://<tmp>/tmp.dVK3dzAXGv/p/test/Worker.test.js:3511:16)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 216.520459
