@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `frameChannel`: `dispose()` inside the `fill()` of a ring producer makes that `produce()`
+  return `false` and nothing is sent; the frame was sent. A throw after it keeps no buffer.
+- `frameChannel`: a ring consumer whose frame has been sent away (an earlier consumer's
+  `onFrame` threw, or your code transferred the buffer) has `readInto()` and `hasNew`
+  `false` until the next frame. `readInto()` threw a `TypeError`, and `hasNew` could stay
+  `true`. `read()` still gives an empty view until then.
+- `frameChannel`: `dropped` counts a lag of 2^31 to 2^32 - 1 frames, at a read and at a move,
+  and no longer one too few after a switch to the ring at exactly 2^32 published frames. At
+  exactly 2^32 the newest frame is still not sent again.
+- `frameChannel`: `dropped` counts a ring frame that was never read when the consumer moves to
+  shared memory.
+- `mailbox`: when the consumer cannot make a view of the shared memory (no memory or no stack
+  left), that producer's records now go as messages and none is lost, in mode `"shared"` too.
+  In 1.6.0 a slab consumer could get records without their payload (`onRecord` got
+  `view === null`), or `push()` returned `FULL` for ever, on fixed lanes too.
+- `mailbox`: a consumer that threw at the stack limit as the offer came in no longer takes the
+  same producer twice. Accepted records were lost, or `dispose()` told the producer nothing.
+
+### Tests
+
+- 8 new tests in `test/frame-switch.test.js` (W9-E-1 to W9-E-8). The 2^31 and 2^32 cases set
+  the frame counter by hand.
+- 19 new tests in `test/mailbox-slab.test.js` (W9-F24-1 to W9-F24-10, and 9 controls).
+
 ## [1.6.0] - 2026-12-21
 
 ### Changed

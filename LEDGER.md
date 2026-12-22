@@ -47,6 +47,8 @@ V14 come from wave 8 lane E1's 5f02fe9 (Worker.js c176ce31). C25, the D22 update
 V29, V32, V34 (README), V35 and V40 come from wave 8 lane C's 14a1aff (tests, typings and the README texts). Folded in by lane E2 (2026-12-20).
 B32, A32, A33, D39 to D41, E21, the closing of F19's nine canvas rows and V34's comment, and the rulings Q-E2-1, Q-E3-1 and Q-E4-1 come from the canvas fix of wave 8 lanes E2, E3 and E4 (Worker.js a33c42e0); folded in by lane E4.
 A34, B33, B34 come from lane E5's aa3d5bc (R1, R12; DRAFTS.md), F25 to F28 from the audit-w8 verdicts of rows R8, R9, R13 and R15 (not fixed, Q-V1 / Q-V6 / Q-V7); B35, E22 and the correction of E21 come from the E-2 unit of lane E6 (Worker.js 80f542ed); folded in by lane E6.
+B36 to B39, F29 and the closing of F25 to F28 come from wave 9 lane E's "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24" (Worker.js ab4be794, 2026-12-22).
+B40, F30 to F35 and the closing of F24 come from the same commit (Worker.js 64dc30e0, 2026-12-22).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -106,7 +108,7 @@ plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 6. **Bytes are not time, and a ratio without an A/A copy and a slow control is not a result.**
    *(A5, A10, D2, D4, D25, D26)*
 7. **Check the proposed fix as hard as the finding.** Several confirmed findings came with a fix
-   that was wrong. *(A3, A7, A8, A9, D6, D22, D24)*
+   that was wrong. *(A3, A7, A8, A9, B37, B40, D6, D22, D24)*
 8. **Finish your own teardown before you call foreign code, and clear the field first.**
    *(B2, B4)*
 
@@ -1018,6 +1020,49 @@ comes back on a destroyed handle); unproven.
 **Limits of R7 (reviewer-verified, documented).** (1) `dispose()` of the control that added the listener does NOT remove it from the other control: `mine` is emptied, not called; the off function it returned does. (2) A listener added inside a resize or visibility listener, or after an `await` in the callback, is permanent, as in 1.5.0 (`kept.cur` is the list only while the callback runs, and `inCb` is false after it).
 **Evidence.** Gates: Worker.test.js W8-E6-2a to 2h (R2, R2 edge, R4, R5, R6, R7, R10, R11), W8-E2-14 (its last line now reads: frame() after dispose() runs nothing, Q-V5 a) and W8-E2-18 (interval line [40, 70, 70, 40, 40]). Review `w8/E6/review-e2` r1 REJECTED one blocker: X10's rethrow (M10) and native-only check (M18) survived; closed by 2g's added asserts; r2 APPROVED. Docs: README canvas bullets, Worker.d.ts, llms.txt, CHANGELOG Fixed (lane E6).
 **Reopen only if:** a control row has no row of Worker.test.js, or R7's limits (1) or (2) bite a program.
+
+### B36. frameChannel ring: dispose() inside fill() sent the frame, and a throw after it kept a buffer (was F25, R8)
+
+**Found.** F25.
+**Verdict.** FIXED, X8 (Worker.js ab4be794; before: ff9a4777). Commit "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24", wave 9 lane E: the ring `produce()` reads `disposed` after `fill()` and returns false; its catch rethrows without putting the buffer back.
+**Evidence.** 2026-12-22, Node v26.8.2, one run each, correctness only. `test/frame-switch.test.js` W9-E-1 to -8: ff9a4777 21 of 28 in the file (red: W9-E-1 and -3 to -8), ab4be794 28 of 28. V08 and N021 HELD. Each half of X8 reverted alone turns a test red. W9-E-2 (a shared producer whose `fill()` loses the memory and disposes) is a guard: green on both builds.
+**Source.** `.handoff/lanes-w9/E/NOTES-E4.md`, `.handoff/lanes-w9/E/probe/`, `.handoff/lanes-w9/E/review-e4/`.
+**Reopen only if:** W9-E-1, V08 or N021 fails.
+
+### B37. frameChannel ring: a consumer built after one whose onFrame throws got a TypeError from readInto() (was F26, R9)
+
+**Found.** F26. The audit's fix (X9: `readInto()` false on a detached frame) left `hasNew` true, so `while (c.hasNew) c.readInto(d)` did not end (law 7).
+**Verdict.** FIXED, X9 and X9b (Worker.js ab4be794). Commit "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24", wave 9 lane E: `readInto()` and `hasNew` are false while the held ring frame is detached (Q-E9-1, RULED by the maintainer, 2026-12-22). `dropped` still counts the frame, unless a `read()` took it (see Limits).
+**Evidence.** 2026-12-22, Node v26.8.2, one run each. `probe/hasnew.log`: the loop on an unread frame ends on a TypeError on ff9a4777, ran 1,000 turns (the probe's cap) with the audit's fix alone. V09 and N022: `readInto()` false, no TypeError. Gates: W9-E-3 and W9-E-8; X9 and X9b reverted alone turn them red.
+**Limits.** `read()` still gives an empty view until the next frame (pinned; V09 and N022 stay VIOLATION for it). Such a `read()` also marks the frame read, so `dropped` then does not count it (2026-12-22, one run each on ff9a4777 and b6418c41, `review-docs/out.log`).
+**Source.** `.handoff/lanes-w9/E/NOTES-E4.md`, `.handoff/lanes-w9/E/probe/`, `.handoff/lanes-w9/E/review-e4/`.
+**Reopen only if:** W9-E-3 or -8 fails, or a program needs `read()` to give null there.
+
+### B38. frameChannel counters: the switch at exactly 2^32 frames, and a lag of 2^31 to 2^32 - 1 (was F27, R13)
+
+**Found.** F27.
+**Verdict.** FIXED, X13 and X13b (Worker.js ab4be794). Commit "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24", wave 9 lane E: a FRAMES difference takes `>>> 0` at both reads and both moves (RESENT is taken off after it), and the switch sets RESENT only when it sends a frame (`letGo(sent !== 0 ? 17 : 1)`). `>>> 0` is safe because FRAMES of one memory only goes up.
+**Evidence.** 2026-12-22, Node v26.8.2, one run each. 2^31 and 2^32 frames are simulated: FRAMES set through the offered memory. N023's lag line reads 2,147,483,649 and V13's lag check passes; both stay VIOLATION for the frame not sent again. Gates: W9-E-4 to -6; each edit reverted alone turns a test red. torture rc 0, shared path 0.00 B/op in all four rows.
+**Limits.** At exactly 2^32 published frames a switch to the ring sends nothing again (FRAMES reads 0; pinned, W9-E-6). A lag of 2^32 or more counts mod 2^32.
+**Source.** `.handoff/lanes-w9/E/NOTES-E4.md`, `.handoff/lanes-w9/E/probe/`, `.handoff/lanes-w9/E/review-e4/`.
+**Reopen only if:** W9-E-4, -5 or -6 fails, or a program needs the newest frame at that switch.
+
+### B39. frameChannel: a ring frame never read was not counted at the move to shared memory (was F28, R15)
+
+**Found.** F28.
+**Verdict.** FIXED, X15 (Worker.js ab4be794). Commit "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24", wave 9 lane E. It also counts a frame read in shared memory, sent again on the ring, not read there, then dropped at the move, as the ring already did when a newer frame replaced it.
+**Evidence.** 2026-12-22, Node v26.8.2, one run each. V15 and N024 HELD; N025 counts 4 (was 3), and FX-N005's ring-unread-to-shared line 1 (was 0). Gate: W9-E-7; X15 reverted turns it red. Its `was === null` term is redundant (`display` is null while `hdr` is set), so no test can turn red without it. After the review W9-E-7 gained a detached-frame scene (`test/frame-switch.test.js` ee85ca39), which kills the mutant the review found alive.
+**Source.** `.handoff/lanes-w9/E/NOTES-E4.md`, `.handoff/lanes-w9/E/probe/`, `.handoff/lanes-w9/E/review-e4/`.
+**Reopen only if:** W9-E-7, V15 or N024 fails.
+
+### B40. mailbox: a throw while the consumer handled an offer left null views, a FULL for good or a producer taken twice (was F24)
+
+**Found.** F24. Probes on the same engine found more (p1, p2): a view of the shared memory that cannot be made at any of the three places left `push()` at FULL for good, fixed lanes too; a stack overflow as the offer came in could make the consumer adopt the producer it already served as a new one, with records lost or a `dispose()` that sent no bye.
+**Verdict.** FIXED (Worker.js 64dc30e0, which differs from the b6418c41 of the runs below in one comment). Commit "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24", wave 9 lane E. `serve()` marks its answer unsent before the first thing that can throw and sets the header, payload and slab views together or not at all. `adopt()` answers the offer of the producer it already serves and keeps its counts. `dispose()` in that state posts its bye. RULED by the maintainer, 2026-12-22: Q-F24-1, a "shared" lane whose consumer cannot map the memory runs on messages; Q-F24-2, scope is F24 and the double adopt, the producer-constructor and `poke()` order defects are rows here (F30, F31).
+**Evidence.** 2026-12-22, Node v26.8.2, one run each, correctness only, before on ff9a4777, after on b6418c41 (`probe-f24/logs/before`, `logs/final`). p1, 180 fault rows: on ff9a4777 HANG 92 (fault once) and 100 (always), null view 8 and 8; after, 0. p2 stack sweeps, bad of 496: same producer twice, manual 8 to 0, watched 8 and 8 to 0 and 0; `dispose()` without a bye, 8 and 12 to 0 and 0. slabview.mjs: null views 11 to 0 in the fault row, and no ack that says attached; in the stack sweep 11 to 0. Gates: W9-F24-1 to -10 and 9 controls in `test/mailbox-slab.test.js`. 0 in a sweep is not a proof: 8 frame sizes, one Node version.
+**Law 7.** The plan's guard in `adopt()` without `poke()` left a watched lane with no pass queued (p2: 4 per 496; 0 with it). W9-F24-7.
+**Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`; `decisions/0002`, Amendment W9-F24.
+**Reopen only if:** a W9-F24 test or slabview.mjs fails, or a `"shared"` lane has to say REJECTED when its consumer cannot map the memory (Q-F24-1).
 
 ---
 
@@ -2440,8 +2485,9 @@ already set and `sv` is null. The consumer says `attached` true, the first recor
 **What the user sees.** A callback that reads the view: every drain() throws, the record is not consumed, push() returns FULL after 4 (capacity 4). A callback that reads only the fixed words: 11 of 12 payloads lost, no error.
 It also comes without a patched constructor, when the offer is handled near the stack limit: 11 of 496 tries.
 **Evidence.** Node v26.8.2, one run each: `w8/A/qa/slabview.mjs`, `w8/A/qa/slabview-a91fa9d2.log`, `w8/A/qa/slabview-9ee37b9a.log`. No browser was run.
-**State.** OPEN, fix in the next wave (RULED by the maintainer, 2026-12-20).
+**State.** FIXED, B40 (wave 9 lane E, Worker.js 64dc30e0). Gate: W9-F24-1 to -10 and slabview.mjs. It was OPEN, fix in the next wave (RULED by the maintainer, 2026-12-20).
 **Gate of a fix.** slabview.mjs: no null view in either row, and no ack that says attached.
+**Reopen only if:** see B40.
 
 ### F25. frameChannel ring: dispose() inside fill() still sends the frame, and a throw after it keeps a buffer (R8, N-07)
 
@@ -2451,10 +2497,10 @@ back into the emptied pool. A shared producer returns false (F024 HELD).
 **Evidence.** `.handoff/audit-w8/verify/cases/V08-ring-dispose-in-fill.mjs`, `N021-fc-ring-dispose-in-fill-reduced.mjs`: a "transfer" producer and an "auto" one that
 went to the ring: produce() true and the consumer gets the frame after dispose() inside fill(); dispose() then a throw: the disposed producer keeps 1 buffer. 3 of 3 Node versions
 (VERDICTS.md section 3, R8).
-**State.** OPEN, ships as a limit (Q-V6, "Leave for next wave", 2026-12-21); written in decisions/0001 W8E-F4 and Worker.d.ts producer dispose().
+**State.** FIXED, B36 (wave 9 lane E, Worker.js ab4be794). Gate: W9-E-1. It was OPEN, shipped as a limit (Q-V6, 2026-12-21).
 **Gate of a fix.** V08 / N021: produce() false and no frame after dispose(); no buffer kept on a throw. Candidate X8 in `.handoff/audit-w8/verify/fix/mkfix.py`
 (`if (disposed) return false;` before the send, the catch rethrows without keeping the buffer when disposed); tested in Worker.fixall.js: V08 and N021 HELD.
-**Reopen only if:** a program disposes a producer from inside its own fill().
+**Reopen only if:** see B36.
 
 ### F26. frameChannel ring: a consumer built after one whose onFrame throws loses the frame it holds (R9, N-02)
 
@@ -2462,10 +2508,10 @@ went to the ring: produce() true and the consumer gets the frame after dispose()
 throws and the throw ends the dispatch, so the next consumer keeps a detached buffer: read() has length 0 and readInto() throws a TypeError until the next frame.
 **Evidence.** `V09-overlap-onframe-throw.mjs` (a transport that stops the walk at a throw, as WorkerHandle._onMessage does), 3 of 3 Node versions;
 N128 shows it over a real Worker in both browsers, so it is not the transport; frame 3 reaches both again (VERDICTS.md section 3, R9).
-**State.** OPEN, ships as a limit (Q-V6, "Leave for next wave"); written in README (Replacing an end, two consumers at once) and llms.txt.
+**State.** FIXED, B37 (wave 9 lane E, Worker.js ab4be794). Gate: W9-E-3 and -8. It was OPEN, shipped as a limit (Q-V6, 2026-12-21).
 **Gate of a fix.** V09 / N022 readInto: false, no TypeError. Candidate X9 in `.handoff/audit-w8/verify/fix/mkfix.py`
 (`if (display === null || display.byteLength === 0) return false;` in readInto()); tested in Worker.fixall.js: V09 and N022 HELD. read() would still return an empty view.
-**Reopen only if:** a program lets an onFrame throw with two consumers of one channel.
+**Reopen only if:** see B37.
 
 ### F27. frameChannel counters: the switch to the ring at exactly 2^32 frames, and a lag of 2^31 to 2^32 - 1 (R13, N-10)
 
@@ -2474,17 +2520,79 @@ published" as `sent !== 0` with sent = FRAMES: at exactly 2^32 frames nothing is
 (N023: dropDelta 2 for 3 missed). (b) read() and readInto() take `(f - base) | 0`: a consumer whose lag is 2^31 to 2^32 - 1 frames (mod 2^32) adds nothing to `dropped`.
 **Evidence.** `V13-frames-2p32.mjs`: control (1 frame) and 2^31 resend, 2^32 does not; dropped 0 for a lag of 2^31 + 2. `N023-fc-2p32-toRing-and-lag-reduced.mjs` (VERDICTS.md section 3, R13).
 Reach: a lag of 2^31 frames, 36 min at 1 M frames per second (a lag of 2^32 or more reduces mod 2^32 first).
-**State.** OPEN, ships as a limit (Q-V6 / Q-V7, "Leave for next wave"); written in decisions/0001 W8E-F5, README and CHANGELOG.
+**State.** FIXED, B38 (wave 9 lane E, Worker.js ab4be794). Gate: W9-E-4 to -6. It was OPEN, shipped as a limit (Q-V6 / Q-V7, 2026-12-21).
 **Gate of a fix.** V13's lag line (dropped 0 for 2^31 + 2), N023. Candidate X13 in `.handoff/audit-w8/verify/fix/mkfix.py` (`(f - base) >>> 0` in both reads; `letGo(sent !== 0 ? 17 : 1)`);
 tested in Worker.fixall.js: frame-switch 20 of 20, boundary 11 of 11. X13 does not make a switch at exactly 2^32 frames send the frame: FRAMES is 0 then.
-**Reopen only if:** a consumer lags 2^31 to 2^32 - 1 frames (mod 2^32) behind a channel that publishes that many.
+**Reopen only if:** see B38.
 
 ### F28. frameChannel: a ring frame never read is not counted in `dropped` at the move to shared memory (R15, N-12)
 
 **Found.** 2026-12-21, audit-w8 round 3 (R15, VERY LOW; 1.5.0 the same). On the move from the ring to shared memory the consumer drops `display` without counting it when it was
 never read; the shared-to-shared move and the shared-to-ring follow do count.
 **Evidence.** `V15-ring-unread-to-shared.mjs`, `N024-fc-ring-unread-to-shared.mjs`: dropped 0, want 1 (VERDICTS.md section 3, R15).
-**State.** OPEN, ships as a limit (Q-V7, "Leave for next wave"); written in README (dropped) and Worker.d.ts `dropped`.
+**State.** FIXED, B39 (wave 9 lane E, Worker.js ab4be794). Gate: W9-E-7. It was OPEN, shipped as a limit (Q-V7, 2026-12-21).
 **Gate of a fix.** V15 / N024. Candidate X15 in `.handoff/audit-w8/verify/fix/mkfix.py` (before `display = null` at the move to shared: `if (was === null && display !== null && !readSinceSwap) dropped++;`);
 tested in Worker.fixall.js: V15 and N024 HELD. N025's count moves 3 -> 4 (correct, x15 run).
-**Reopen only if:** a program reads `dropped` across the ring-to-shared move and needs the count exact.
+**Reopen only if:** see B39.
+
+### F29. frameChannel: produce() inside the bye of a producer that never published sends an all-zero frame
+
+**Found.** 2026-12-22, review of wave 9 lane E. `toRing()` reads `sent` again after `letGo()`. User code that calls `produce()` during a synchronous bye raises it from 0, and the switch then sends slot 0, a frame nobody produced.
+**Evidence.** 2026-12-22, `.handoff/lanes-w9/E/review-e4/cases.mjs` row byeProduce, one run: the consumer gets the user's frame, then an all-zero one; the same on ff9a4777 (1.6.0) and ab4be794. Seen on a synchronous bus only. By reading, a real Worker does not reach it.
+**State.** OPEN, VERY LOW.
+**Gate of a fix.** byeProduce: the consumer ends on the user's frame and the producer sends one buffer.
+**Reopen only if:** a program calls `produce()` from a listener of a transport whose `post()` delivers inside the call.
+
+### F30. mailbox: a producer constructor whose view throws leaves its id "already live"
+
+**Found.** 2026-12-22, wave 9 lane E (F24): a view that the producer constructor cannot make throws with the id still taken: every later producer with that id on that transport is refused.
+**Evidence.** 2026-12-22, Node v26.8.2, `probe-f24/p3.mjs`: seen with patched views. A lead: 1 of 1475 ids stayed taken in one unpatched stack sweep whose log was overwritten; not seen again (law 5).
+**State.** OPEN, VERY LOW. Left out of B40 (Q-F24-2).
+**Gate of a fix.** after a failed constructor the same id can be built again.
+**Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`.
+**Reopen only if:** it is seen with the native views.
+
+### F31. mailbox: a `then()` that throws before it queues stops a watched lane for good
+
+**Found.** 2026-12-22, wave 9 lane E (F24): a `Promise.prototype.then` that throws before it queues its callback leaves `due` true: that watched lane never wakes by itself again.
+**Evidence.** 2026-12-22, Node v26.8.2, `probe-f24/p2.mjs det watched`: no wakeup in 32 of 32 rows, on ff9a4777 and after B40. Not seen with the native `then`.
+**State.** OPEN, VERY LOW. Left out of B40 (Q-F24-2).
+**Gate of a fix.** after one such throw the lane still delivers without a `drain()`.
+**Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`.
+**Reopen only if:** it is seen with the native `then`.
+
+### F32. mailbox: a stack overflow before the first line of the offer handler loses the offer
+
+**Found.** 2026-12-22, wave 9 lane E (F24): the offer is lost and `push()` stays FULL for a producer whose window is closed.
+**Evidence.** 2026-12-22, Node v26.8.2, p2, one run per build: 16 of 496 in each C (hello lost) and G (second producer) push group, manual and watched, on ff9a4777 and on b6418c41.
+**State.** OPEN, VERY LOW.
+**Gate of a fix.** the p2 rows "offer handler never entered" read 0.
+**Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`.
+**Reopen only if:** it is seen away from the stack limit.
+
+### F33. mailbox: a stack overflow before the first line of the `lw:mb:rec` handler loses one record
+
+**Found.** 2026-12-22, wave 9 lane E (F24): one accepted record is lost while `push()` returned 0.
+**Evidence.** 2026-12-22, Node v26.8.2, p2, one run per build, 1,476 tries each: ff9a4777 8 manual and 10 watched, b6418c41 10 and 9.
+**State.** OPEN, VERY LOW.
+**Gate of a fix.** every record that `push()` accepted arrives, or the lane fails closed (law 1).
+**Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`.
+**Reopen only if:** it is seen away from the stack limit.
+
+### F34. mailbox: a watched lane whose `poke()` itself has no stack needs one `drain()`
+
+**Found.** 2026-12-22, wave 9 lane E (F24): no pass is queued, so the lane does not wake by itself until a `drain()` is called.
+**Evidence.** 2026-12-22, Node v26.8.2, p2, one run per build: 4 of 496 on b6418c41 and 8 on ff9a4777 (frame sizes, by reading) in the watched groups C (hello lost) and G (second producer).
+**State.** OPEN, VERY LOW.
+**Gate of a fix.** those rows need no `drain()`.
+**Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`.
+**Reopen only if:** it is seen away from the stack limit, or one `drain()` does not heal it.
+
+### F35. mailbox (a lead): with no microtask between the operations a lane can end FULL for good
+
+**Found.** 2026-12-22, wave 9 lane E (F24): by the review of B40: a consumer is disposed, `push()` returns 0 with nobody listening, a new consumer is built in the same turn, so the delayed bye is skipped and that credit never returns. `decisions/0002` said that in the same block the lane is kept; its item 6 now names this case.
+**Evidence.** 2026-12-22, Node v26.8.2, `review-f24/`: 42 of 20,000 fault-free random schedules ended FULL for good, the same on ab4be794 (1.6.0's mailbox code); 2 were traced. Hand-pumped and synchronous buses only.
+**State.** OPEN, a lead, VERY LOW.
+**Gate of a fix.** the traced seeds (900188, 900194) do not end FULL.
+**Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`.
+**Reopen only if:** it is seen over a real Worker.

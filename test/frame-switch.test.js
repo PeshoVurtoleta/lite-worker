@@ -479,3 +479,244 @@ test("W8-G-10. a consumer answers a mark of its own size only: a mark of another
   assert.deepEqual(answer, { mark: 8, held: 0, byteLength: 16 });
   void c;
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// W9-E: the four frameChannel findings of the wave 8 audit (LEDGER.md F25 to F28). W9-E-2 is a control: it passed before
+// the fix too.
+// ---------------------------------------------------------------------------------------------------------------
+// A producer on the ring and a consumer that counts what arrives: a "transfer" one, or an "auto" one that was refused.
+const onTheRing = (mk, mode) => {
+  const B = mk(), got = [];
+  const c = C(B.b, L, "transfer", 2, { onFrame: (v) => got.push(v[0]) });
+  const p = P(B.a, L, mode, 2);
+  B.pump();
+  assert.equal(p.mode, "transfer");
+  return { ...B, p, c, got };
+};
+
+test("W9-E-1. ring producer, dispose() inside fill(): produce() is false, nothing is sent, no buffer is kept, also " +
+     "when fill() then throws; a throw without dispose() keeps the buffer", () => {
+  // dispose() gives up the pool (free 0) and nothing leaves after it. A throw alone is a frame not made: free stays 2.
+  for (const [n, mk] of BUS) for (const mode of ["transfer", "auto"]) {
+    const tag = n + " " + mode;
+    {
+      const { a, p, got, pump } = onTheRing(mk, mode);
+      assert.equal(p.produce((v) => { p.dispose(); v.fill(7); }), false, tag);
+      pump();
+      assert.deepEqual([a.sent, got.length, p.free], [0, 0, 0], tag + " sent, arrived, free");
+      if (mode === "auto") assert.equal(p.published, 0, tag);
+      assert.equal(p.produce(() => assert.fail("fill() called after dispose()")), false, tag);
+    }
+    {
+      const { a, p, got, pump } = onTheRing(mk, mode);
+      assert.throws(() => p.produce(() => { p.dispose(); throw new Error("user"); }), /^Error: user$/, tag);
+      pump();
+      assert.deepEqual([a.sent, got.length, p.free], [0, 0, 0], tag + " throw: sent, arrived, free");
+    }
+    {
+      const { a, p, got, pump } = onTheRing(mk, mode);
+      assert.throws(() => p.produce(() => { throw new Error("user"); }), /^Error: user$/, tag);
+      assert.deepEqual([a.sent, p.free], [0, 2], tag + " throw alone: the buffer is kept");
+      assert.equal(put(p, 8), true, tag);
+      pump();
+      assert.deepEqual(got, [8], tag);
+    }
+  }
+});
+
+test("W9-E-2. shared producer whose fill() loses the memory to a transfer consumer and disposes, in both orders: " +
+     "produce() is false and the frame is not sent", () => {
+  // Not a finding: the copy to the ring starts with a new produce(), which reads `disposed` first. Frame 1 is sent again
+  // by the switch itself (one send); with dispose() first there is no switch and no send.
+  for (const [n, mk] of BUS) for (const before of [0, 1]) for (const first of ["lose", "dispose"]) {
+    const tag = [n, before, first].join(" ");
+    const { a, b, pump } = mk(), got = [], p = P(a, L, "auto", 2);
+    pump();
+    if (before) put(p, 1);
+    const lose = () => { C(b, L, "transfer", 2, { onFrame: (v) => got.push(v[0]) }); pump(); };
+    const r = p.produce((v) => {
+      if (first === "dispose") p.dispose();
+      lose();
+      if (first === "lose") { assert.equal(p.mode, "transfer", tag); p.dispose(); }
+      v.fill(2);
+    });
+    pump();
+    assert.equal(r, false, tag);
+    assert.deepEqual(got, before && first === "lose" ? [1] : [], tag);
+    assert.equal(a.sent, got.length, tag);
+    assert.equal(p.published, 0, tag);
+  }
+});
+
+test("W9-E-3. two consumers, the onFrame of the first throws: readInto() of the second is false and dst is " +
+     "untouched, read() is an empty view, the next frame reaches both", () => {
+  // At frame 2 the first consumer sends buffer 1 back (detached for both) and throws, which ends the delivery: the second
+  // still holds buffer 1. An empty view from read() is the limit README names.
+  for (const [n, mk] of BUS) for (const readFirst of [false, true]) {
+    const tag = n + " frame 1 read " + readFirst;
+    const { a, b, pump } = mk(), got = [], dst = new Float32Array(4).fill(-1);
+    C(b, L, "transfer", 2, { onFrame: (v) => { got.push(v[0]); if (v[0] === 2) throw new Error("user"); } });
+    const c = C(b, L, "transfer", 2), p = P(a, L, "transfer", 3);
+    pump();
+    put(p, 1); pump();
+    if (readFirst) assert.equal(val(c), 1, tag);
+    assert.throws(() => { put(p, 2); pump(); }, /^Error: user$/, tag);
+    pump();
+    assert.equal(c.readInto(dst), false, tag);
+    assert.deepEqual([...dst], [-1, -1, -1, -1], tag + " dst");
+    assert.equal(put(p, 3), true, tag);
+    pump();
+    assert.equal(c.readInto(dst), true, tag);
+    assert.deepEqual([...dst], [3, 3, 3, 3], tag);
+    assert.deepEqual(got, [1, 2, 3], tag);
+    assert.equal(c.dropped, readFirst ? 0 : 1, tag + " frame 1, never read");
+    // Again, for read(): frame 2 once more, so buffer 3 is detached under the second consumer.
+    assert.throws(() => { put(p, 2); pump(); }, /^Error: user$/, tag);
+    pump();
+    assert.equal(c.read().length, 0, tag + " pinned limit");
+  }
+});
+
+// Lags in frames, on both sides of 2^31 and up to the last one that 32 bits can tell from 0. FRAMES is set through the
+// offered memory. The two starts (5, and 2^32 - 3) put the 32-bit wrap inside the lag or not; FRAMES is never 0 here.
+const LAGS = [1, 2, 2 ** 31 - 1, 2 ** 31, 2 ** 31 + 2, 2 ** 32 - 1];
+const lagged = (start, lag) => {
+  const S = at32(start);
+  S.H[2] = (start + lag) | 0;
+  assert.equal(S.p.published, (start + lag + 2 ** 32) % 2 ** 32);
+  return S;
+};
+
+test("W9-E-4. dropped after a lag of 1 to 2^32 - 1 frames, read() and readInto(): lag - 1, and 0 more when " +
+     "everything is read", () => {
+  // The consumer reads the newest frame, so it missed the lag - 1 before it.
+  const dst = new Float32Array(4);
+  for (const how of ["read", "readInto"]) for (const start of [5, -3]) for (const lag of LAGS) {
+    const { c } = lagged(start, lag), tag = [how, start, lag].join(" ");
+    const get = () => (how === "read" ? c.read() !== null : c.readInto(dst));
+    assert.equal(get(), true, tag);
+    assert.equal(c.dropped, lag - 1, tag);
+    assert.equal(get(), true, tag);
+    assert.equal(c.dropped, lag - 1, tag + " read again");
+  }
+});
+
+test("W9-E-5. dropped over a move after a lag of 1 to 2^32 - 1 frames: to other shared memory and to a ring takes in " +
+     "the whole lag, to the ring of the same producer all but the frame sent again; 0 when all was read", () => {
+  const moves = {
+    // The producer ends, another one offers its memory: all `lag` frames are lost.
+    shared: ({ a, p, pump }) => { p.dispose(); pump(); P(a, L, "auto", 2); pump(); return 0; },
+    // The producer ends, a ring producer sends.
+    ring: ({ a, p, pump }) => { p.dispose(); pump(); put(P(a, L, "transfer", 2), 9); pump(); return 0; },
+    // A transfer consumer joins: the producer goes to the ring and sends its newest frame again, so that one is not lost.
+    resent: ({ b, pump }) => { C(b, L, "transfer", 2); pump(); return 1; }
+  };
+  for (const to of Object.keys(moves)) for (const start of [5, -3]) for (const lag of LAGS) for (const all of [false, true]) {
+    const S = lagged(start, lag), { c, H } = S, tag = [to, start, lag, all ? "all read" : "unread"].join(" ");
+    if (all) c.read();
+    const again = moves[to](S);
+    assert.equal(c.mode, to === "shared" ? "shared" : "transfer", tag);
+    assert.equal(H[3] & 17, again ? 17 : 1, tag + " ENDED, RESENT");
+    assert.equal(c.dropped, all ? lag - 1 : lag - again, tag);
+  }
+});
+
+test("W9-E-6. RESENT is set only when the newest frame is sent again: not by a producer that never published, nor " +
+     "at exactly 2^32 frames, where nothing is sent (pinned limit)", () => {
+  // [FRAMES at the consumer's attach, frames produced, sent again]. -4 is 2^32 - 4: four frames later FRAMES is 0.
+  for (const [start, frames, again] of [[0, 0, 0], [0, 1, 1], [2 ** 31 - 1, 1, 1], [-4, 3, 1], [-4, 4, 0]]) {
+    const { a, b, p, c, H, pump } = at32(start | 0), tag = [start, frames].join(" + ");
+    for (let i = 1; i <= frames; i++) put(p, i);
+    const t = C(b, L, "transfer", 2);
+    pump();
+    assert.equal(p.mode, "transfer", tag);
+    assert.equal(H[3] & 17, again ? 17 : 1, tag + " ENDED, RESENT");
+    assert.deepEqual([a.sent, t.received], [again, again], tag);
+    // The next frame moves the consumer that stayed, if the resent one has not: what it never got is lost.
+    put(p, 50); pump();
+    assert.equal(val(c), 50, tag);
+    assert.equal(c.dropped, frames, tag + " every frame before 50 is lost unread, sent again or not");
+  }
+});
+
+test("W9-E-7. a ring frame never read is dropped at the move to shared memory: counted once; one that was read or " +
+     "given to onFrame is not", () => {
+  // [ring frames, read the last one, onFrame, dropped]: each frame is lost unless it was read or given to onFrame.
+  for (const [n, mk] of BUS) for (const [frames, read, on, want] of
+    [[0, 0, 0, 0], [1, 0, 0, 1], [1, 1, 0, 0], [1, 0, 1, 0], [2, 0, 0, 2], [2, 1, 0, 1], [2, 0, 1, 0]]) {
+    const tag = [n, frames, read, on].join(" ");
+    const { a, b, pump } = mk();
+    const c = C(b, L, "auto", 2, on ? { onFrame() {} } : {}), p1 = P(a, L, "transfer", 3);
+    pump();
+    for (let i = 1; i <= frames; i++) { assert.equal(put(p1, i), true, tag); pump(); }
+    if (read) assert.equal(val(c), frames, tag);
+    p1.dispose();
+    const p2 = P(a, L, "auto", 2);
+    pump();
+    assert.equal(c.mode, "shared", tag);
+    assert.equal(c.dropped, want, tag);
+    // The same memory offered again (a plain hello asks for it), then the next producer's: nothing was unread.
+    b.post("lw:fc:hello", null); pump();
+    assert.equal(c.dropped, want, tag + " offered again");
+    put(p2, 5);
+    assert.equal(val(c), 5, tag);
+    p2.dispose(); pump();
+    P(a, L, "auto", 2); pump();
+    assert.equal(c.dropped, want, tag + " next producer");
+  }
+  // The unread frame is also detached: the first of two consumers throws at frame 2, after it has sent frame 1's buffer
+  // back and before the second one is called. The second one never read frame 1 and never got frame 2: at the move it
+  // drops the one frame it holds, 1 (0 if it had read frame 1). The first got both frames in onFrame: 0.
+  for (const [n, mk] of BUS) for (const readFirst of [false, true]) {
+    const tag = n + " detached, frame 1 read " + readFirst;
+    const { a, b, pump } = mk(), dst = new Float32Array(4).fill(-1);
+    const c1 = C(b, L, "auto", 2, { onFrame: (v) => { if (v[0] === 2) throw new Error("user"); } });
+    const c = C(b, L, "auto", 2), p1 = P(a, L, "transfer", 4);
+    pump();
+    assert.equal(put(p1, 1), true, tag); pump();
+    if (readFirst) assert.equal(val(c), 1, tag);
+    assert.throws(() => { put(p1, 2); pump(); }, /^Error: user$/, tag);
+    pump();
+    // Without these the frame may still be there to read, and the scene would prove nothing.
+    assert.equal(c.mode, "transfer", tag);
+    assert.equal(c.hasNew, false, tag + " detached: hasNew");
+    assert.equal(c.readInto(dst), false, tag + " detached: readInto");
+    // No read() here: it gives the empty view and marks the frame as read, which would leave nothing to drop.
+    assert.equal(c.dropped, 0, tag + " before the move");
+    p1.dispose();
+    P(a, L, "auto", 2);
+    pump();
+    assert.equal(c.mode, "shared", tag);
+    assert.equal(c.dropped, readFirst ? 0 : 1, tag + " dropped at the move");
+    assert.equal(c1.dropped, 0, tag + " the consumer that threw");
+  }
+});
+
+test("W9-E-8. the held frame of a consumer was sent back by one whose onFrame threw: hasNew is false, so a " +
+     "while (hasNew) loop ends; the lost frame counts in dropped at the next one if it was unread", () => {
+  // Frame 1 is held by the second consumer when the first throws at frame 2 (see W9-E-3): nothing is left to read.
+  // Unread, frame 1 is lost: dropped 1 when frame 3 takes its place. Read before, it is not: 0.
+  for (const [n, mk] of BUS) for (const readFirst of [false, true]) {
+    const tag = n + " frame 1 read " + readFirst;
+    const { a, b, pump } = mk(), dst = new Float32Array(4);
+    C(b, L, "transfer", 2, { onFrame: (v) => { if (v[0] === 2) throw new Error("user"); } });
+    const c = C(b, L, "transfer", 2), p = P(a, L, "transfer", 3);
+    // The bound stops a loop that would never end: a frame arrives by a message, so never inside the loop.
+    const drain = () => { let turns = 0; while (c.hasNew && turns < 100) { c.readInto(dst); turns++; } return turns; };
+    pump();
+    put(p, 1); pump();
+    assert.equal(c.hasNew, true, tag + " frame 1");
+    if (readFirst) assert.equal(drain(), 1, tag);
+    assert.throws(() => { put(p, 2); pump(); }, /^Error: user$/, tag);
+    pump();
+    assert.equal(c.hasNew, false, tag);
+    assert.equal(drain(), 0, tag + " turns");
+    assert.equal(c.dropped, 0, tag + " before frame 3");
+    assert.equal(put(p, 3), true, tag);
+    pump();
+    assert.equal(c.hasNew, true, tag + " frame 3");
+    assert.equal(drain(), 1, tag + " frame 3");
+    assert.deepEqual([...dst], [3, 3, 3, 3], tag);
+    assert.equal(c.dropped, readFirst ? 0 : 1, tag + " after frame 3");
+  }
+});

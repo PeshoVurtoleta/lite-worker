@@ -10,6 +10,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { splice, importText } from "./torture/parity-trace.mjs";
 
 const NS = await import("../Worker.js");
@@ -459,4 +461,286 @@ test("capacity: 2^28 builds on an i32 lane of 1 word, 2^29 on no lane, and the t
   assert.deepEqual(said("README.md", /records the lane holds, a power of two up to 2\^(\d+)/g), [28]);
   assert.deepEqual(said("llms.txt", /capacity \(power of two, 1 to 2\^(\d+)\)/g), [28]);
   assert.deepEqual(said("Worker.d.ts", /a power of two in \[1, 2\^(\d+)\]/g), [28, 27]); // fixed lane, slab lane
+});
+
+// ======================= W9-F24: a throw while the consumer handles an offer =======================
+// The view faults: a Proxy on the typed-array constructors that throws once, for one byte offset of a SAB (hv 0, pv 384, sv 640 here), and only
+// while the consumer handles the offer. The entry throw (what no stack does): one Promise.prototype.then of a watched consumer throws.
+// CAP 4, words 1, slotWords 4. The answer must come from the next drain(), and no accepted record may be lost.
+Object.assign(MUT, {
+  f24AckedLate: [["    acked = ~fbHead;\n    if (share)", "    if (share)"], ["    if (why === 0) transport.post(", "    acked = ~fbHead;\n    if (why === 0) transport.post("]],
+  f24PvFirst: [["var v = tcode === 1 ? new Float64Array(buf, 384, n)", "var v = pv = tcode === 1 ? new Float64Array(buf, 384, n)"]],
+  f24HvFirst: [["      var v = tcode === 1 ? new Float64Array(buf, 384, n)", "      i32 = hv;\n      var v = tcode === 1 ? new Float64Array(buf, 384, n)"]],
+  f24NoRestore: [["{ acked = a; return; }", "return;"]],
+  f24NoGuard: [["    if (nx.gen === (cg || 1)) { poke(); serve(); return; }\n", ""]],
+  f24NoPoke: [["{ poke(); serve(); return; }", "{ serve(); return; }"]],
+  f24OldSay: [["      if (nx !== null && nx.gen === (cg || 1)) say = !dead && !sealed;\n", ""]],
+  f24ModeFirst: [["      var v = tcode === 1 ? new Float64Array(buf, 384, n)", "      mode = \"shared\";\n      var v = tcode === 1 ? new Float64Array(buf, 384, n)"], ["i32 = hv; pv = v; sv = sl;\n      mode = \"shared\";", "i32 = hv; pv = v; sv = sl;"]],
+  f24Keeps: [["    nx = null; cg = g;\n", "    (transport.kept = transport.kept || []).push(buf); nx = null; cg = g;\n"]],
+});
+const F24_OFF = { hv: 0, pv: 384, sv: 640 }, NOMEM = "f24: no memory", NOSTACK = "f24: no stack";
+function viewFault(name, fn) {
+  const i = globalThis.Int32Array, f = globalThis.Float64Array; let hits = 0;
+  const trap = (K) => new Proxy(K, { construct(k, a) { if (hits === 0 && a[0] instanceof SharedArrayBuffer && a[1] === F24_OFF[name]) { hits++; throw new RangeError(NOMEM); } return Reflect.construct(k, a); } });
+  globalThis.Int32Array = trap(i); globalThis.Float64Array = trap(f);
+  try { fn(); } finally { globalThis.Int32Array = i; globalThis.Float64Array = f; }
+  assert.equal(hits, 1, "the fault was met: " + name);
+}
+// queued: the reaction is queued first, as when the stack ends after poke().
+function thenFault(queued, fn) {
+  const real = Promise.prototype.then; let n = 0;
+  Promise.prototype.then = function (...a) { if (n++ > 0) return real.apply(this, a); if (queued) real.apply(this, a); throw new RangeError(NOSTACK); };
+  try { fn(); } finally { Promise.prototype.then = real; }
+  assert.equal(n, 1, "then() was called once");
+}
+function f24(mb, slab, mode, type = "i32") {
+  const w = wire("manual"), L = { capacity: 4, words: 1, type, ...(slab ? { slotWords: 4 } : {}) }, s = { w, got: [], errs: [], nulls: 0, k: 0, c: null, p: null };
+  s.C = () => { s.c = mb(w.b, L, { role: "consumer", mode, onRecord(v, o, n, m, mo) { if (v === null) s.nulls++; s.got.push(!slab ? [v[o]] : v === null ? [m[mo]] : [m[mo], ...v.subarray(o, o + n)]); } }); };
+  s.P = () => { s.p = mb(w.a, L, { role: "producer", mode }); };
+  s.push = () => { const j = s.k + 1, r = slab ? s.p.pushSlab([10 * j, 10 * j + 1], 0, 2, [j], 0) : s.p.push([j], 0); if (r === 0) s.k = j; return r; };
+  s.keep = (fn) => { try { return fn(); } catch (e) { s.errs.push(e.message); return "T"; } };
+  s.pump = () => { while (w.a.q.length || w.b.q.length) s.keep(w.pump); };
+  s.drain = () => { const n = s.keep(() => s.c.drain()); s.pump(); return n; };
+  s.wait = async (n) => { for (let i = 0; i < 100 && s.got.length < n; i++) { await tick(); s.pump(); } };
+  s.rounds = (n) => { let codes = "", drains = ""; for (let i = 0; i < n; i++) { codes += s.push(); s.pump(); drains += s.drain(); } return { codes, drains }; };
+  s.exact = () => s.got.length === s.k && s.got.every((r, i) => r.join() === (slab ? [i + 1, 10 * i + 10, 10 * i + 11] : [i + 1]).join());
+  s.attached = () => [s.p.attached, s.c.attached];
+  s.posts = (from) => w.posts.slice(from).filter((x) => x[0] === "C").map((x) => [x[1].slice(6), x[2]]);
+  s.end = () => { s.c.dispose(); s.p.dispose(); };
+  return s;
+}
+const ROWS = []; // every lane kind, mode and view of the consumer
+for (const slab of [true, false]) for (const mode of ["auto", "shared"]) for (const name of slab ? ["hv", "pv", "sv"] : ["hv", "pv"]) ROWS.push([slab, mode, name]);
+const rowName = (r) => (r[0] ? "slab " : "fixed ") + r[1] + " " + r[2];
+
+// The producer is first and has heard the hello, so its window is open. The offer comes once.
+function heard(s) { s.P(); s.pump(); s.C(); s.w.a.pump(); }
+function f24First(mb, slab, mode, name, type) {
+  const s = f24(mb, slab, mode, type);
+  heard(s);
+  if (name === null) s.pump(); else viewFault(name, s.pump);
+  const met = s.c.mode;   // read before any record: a record on messages sets "transfer"
+  const o = { met, ...s.rounds(12), nulls: s.nulls, exact: s.exact(), acks: [...new Set(s.posts(0).filter((x) => x[0] === "ack").map((x) => x[1].attached))], attached: s.attached(), errs: s.errs };
+  s.end();
+  return o;
+}
+const Z12 = "0".repeat(12), ONE12 = "1".repeat(12);
+test("W9-F24-1: a view of the first producer cannot be made: the consumer's mode stays as configured, no null view, 12 of 12 records on messages, both ends attached false, one error", T, () => {
+  for (const type of ["i32", "f64"]) for (const r of ROWS) {
+    const want = { codes: Z12, drains: ONE12, nulls: 0, exact: true };
+    assert.deepEqual(f24First(REF, r[0], r[1], null, type), { ...want, met: "shared", acks: [true], attached: [true, true], errs: [] }, rowName(r) + " " + type + ", no fault");
+    assert.deepEqual(f24First(REF, ...r, type), { ...want, met: r[1], acks: [false], attached: [false, false], errs: [NOMEM] }, rowName(r) + " " + type);
+  }
+});
+test("W9-F24-1 control pvFirst (pv set before the slab view is made): the consumer attaches without the slab view", T, async () => {
+  const o = f24First(await mutant("f24PvFirst"), true, "auto", "sv", "i32");
+  assert.deepEqual([o.exact, o.acks], [false, [true]], JSON.stringify(o));
+});
+test("W9-F24-1 control modeFirst (mode set before the views are made): the consumer says \"shared\" with nothing attached", T, async () => {
+  const o = f24First(await mutant("f24ModeFirst"), true, "auto", "sv", "i32");
+  assert.deepEqual([o.met, o.acks, o.exact], ["shared", [false], true], JSON.stringify(o));
+});
+
+// Up to a second producer's offer with the fault in it. "left": 2 records of the first one are still in its SAB, so a drain() handles the offer.
+// "lost hello": the consumer is first, and no producer has heard it.
+async function toFault(s, name, ord, watched) {
+  if (ord === "lost hello") { s.C(); s.pump(); }
+  else { s.P(); s.pump(); s.C(); s.pump(); }
+  if (watched) assert.equal(s.c.watch(), true);
+  if (ord !== "lost hello") {
+    s.push(); s.push(); s.pump();
+    if (watched) await s.wait(2); else s.drain();
+    assert.equal(s.got.length, 2);
+    if (ord === "left") { s.push(); s.push(); }
+    s.p.dispose(); s.pump();
+  } else await tick();
+  s.P();
+  if (ord === "left") { s.pump(); viewFault(name, s.drain); } else viewFault(name, s.pump);
+  return ord === "lost hello" ? 1 : 2;
+}
+async function f24Next(mb, [slab, mode, name], ord) {
+  const s = f24(mb, slab, mode), gen = await toFault(s, name, ord, false), from = s.w.posts.length;
+  s.drain();
+  const answer = s.posts(from), o = { ...s.rounds(12), exact: s.exact(), attached: s.attached() };
+  s.p.dispose(); s.pump(); s.P(); s.pump(); s.drain();
+  o.third = [s.push(), ...s.attached()]; s.pump(); s.drain();
+  o.thirdExact = s.exact(); o.errs = s.errs;
+  s.end();
+  return { gen, answer, o };
+}
+test("W9-F24-2: the same for a producer whose window is closed: the next drain() posts one ack {delivered 0, attached false}, 12 pushes give 0, a third producer attaches", T, async () => {
+  for (const ord of ["drained", "left", "lost hello"]) for (const r of ROWS) {
+    const { gen, answer, o } = await f24Next(REF, r, ord), at = rowName(r) + ", " + ord;
+    assert.deepEqual(answer, [["ack", { id: 0, gen, delivered: 0, attached: false }]], at);
+    assert.deepEqual(o, { codes: Z12, drains: ONE12, exact: true, attached: [false, false], third: [0, true, true], thirdExact: true, errs: [NOMEM] }, at);
+  }
+});
+test("W9-F24-2 control ackedLate (the answer is marked unsent only before its post()): no ack, FULL 12 times", T, async () => {
+  const { answer, o } = await f24Next(await mutant("f24AckedLate"), [true, "shared", "pv"], "drained");
+  assert.deepEqual([answer, o.codes], [[], ONE12]);
+});
+test("W9-F24-3: watched, no drain(): the first push() gives 0 within 2 setImmediate, and 12 records come", T, async () => {
+  for (const ord of ["drained", "lost hello"]) for (const r of ROWS) {
+    const s = f24(REF, r[0], r[1]), at = rowName(r) + ", " + ord;
+    await toFault(s, r[2], ord, true);
+    for (let i = 0; i < 2; i++) { await tick(); s.pump(); }
+    let codes = "";
+    for (let i = 0; i < 12; i++) { codes += s.push(); s.pump(); await s.wait(s.k); }
+    assert.deepEqual({ codes, exact: s.exact(), attached: s.attached(), errs: s.errs }, { codes: Z12, exact: true, attached: [false, false], errs: [NOMEM] }, at);
+    s.end();
+  }
+});
+
+// The consumer that met the fault ends, with nothing drained: the SAB of the second producer must still be good for the next one.
+async function f24Heir(mb, [slab, mode, name]) {
+  const s = f24(mb, slab, mode);
+  await toFault(s, name, "drained", false);
+  s.c.dispose(); await tick(); s.pump();
+  s.C(); s.pump();
+  const o = { code: s.push(), attached: s.attached() };
+  s.pump(); s.drain();
+  o.exact = s.exact();
+  s.end();
+  return o;
+}
+test("W9-F24-4: after the fault a new consumer attaches the second producer", T, async () => {
+  for (const r of ROWS) assert.deepEqual(await f24Heir(REF, r), { code: 0, attached: [true, true], exact: true }, rowName(r));
+});
+test("W9-F24-4 control hvFirst (i32 set before the views are made): dispose() retires that SAB, the producer is REJECTED", T, async () => {
+  assert.deepEqual(await f24Heir(await mutant("f24HvFirst"), [true, "shared", "pv"]), { code: 5, attached: [false, false], exact: true });
+});
+
+// The offer handler throws at its first step, with the offer in nx; then `sent` records come, not drained.
+async function toEntryThrow(s, sent, queued) {
+  s.P(); s.pump(); s.C();
+  assert.equal(s.c.watch(), true);
+  await tick();
+  s.w.a.pump();
+  for (let i = 0; i < sent; i++) assert.equal(s.push(), 0);
+  thenFault(queued, () => s.keep(() => s.w.b.pump(1)));
+  s.pump();
+}
+async function f24Entry(mb, slab) {
+  const s = f24(mb, slab, "auto");
+  await toEntryThrow(s, 2, false);
+  s.c.unwatch();
+  const { codes } = s.rounds(12), ds = s.posts(0).filter((x) => x[0] === "ack").map((x) => x[1].delivered);
+  const o = { codes, exact: s.exact(), down: ds.some((d, i) => i > 0 && d < ds[i - 1]), attached: s.attached(), errs: s.errs };
+  s.end();
+  return o;
+}
+test("W9-F24-5: the offer handler throws before the answer, 2 records wait: 12 more pushes arrive, `delivered` never goes down, the lane attaches", T, async () => {
+  for (const slab of [true, false]) assert.deepEqual(await f24Entry(REF, slab), { codes: Z12, exact: true, down: false, attached: [true, true], errs: [NOSTACK] }, slab ? "slab" : "fixed");
+});
+test("W9-F24-5 control noGuard (the producer is adopted a second time): its count goes back to 0 and push() stays FULL", T, async () => {
+  const o = await f24Entry(await mutant("f24NoGuard"), true);
+  assert.deepEqual([o.down, o.codes.at(-1), o.exact], [true, "1", false], JSON.stringify(o));
+});
+// The same state, then dispose(): one bye. A producer that sent a record ends (4); one that sent none waits (1) for the next consumer.
+async function f24Bye(mb, slab, sent) {
+  const s = f24(mb, slab, "auto");
+  await toEntryThrow(s, sent, false);
+  s.c.dispose(); await tick(); s.pump();
+  const o = { byes: byes(s.w), code: s.push(), next: null };
+  if (o.code === 1) { s.C(); s.pump(); o.next = s.push(); s.pump(); s.drain(); o.exact = s.exact(); }
+  s.end();
+  return o;
+}
+test("W9-F24-6: the same throw, then dispose(): one bye; the producer ends at 4 after 2 records, and waits for the next consumer after none", T, async () => {
+  for (const slab of [true, false]) {
+    assert.deepEqual(await f24Bye(REF, slab, 2), { byes: 1, code: 4, next: null });
+    assert.deepEqual(await f24Bye(REF, slab, 0), { byes: 1, code: 1, next: 0, exact: true });
+  }
+});
+test("W9-F24-6 control oldSay (an offer that waits always means that its producer sent nothing): no bye, push() gives 0 to nobody", T, async () => {
+  const m = await mutant("f24OldSay");
+  assert.deepEqual(await f24Bye(m, true, 2), { byes: 0, code: 0, next: null });
+  assert.deepEqual(await f24Bye(m, true, 0), { byes: 0, code: 0, next: null });
+});
+// Watched all the time: the pass was queued, then the handler threw. That pass must queue one more, which waits on the new SAB.
+async function f24Watched(mb, slab) {
+  const s = f24(mb, slab, "auto");
+  await toEntryThrow(s, 2, true);
+  await s.wait(2);
+  for (let i = 0; i < 3; i++) { await tick(); s.pump(); }
+  let codes = "";
+  for (let i = 0; i < 6; i++) { codes += s.push(); s.pump(); await s.wait(s.k); }
+  const o = { codes, got: s.got.length, exact: s.exact(), attached: s.attached(), errs: s.errs };
+  s.end();
+  return o;
+}
+test("W9-F24-7: the same throw on a watched lane: the 2 records and 6 later ones come without a drain()", T, async () => {
+  for (const slab of [true, false]) assert.deepEqual(await f24Watched(REF, slab), { codes: "000000", got: 8, exact: true, attached: [true, true], errs: [NOSTACK] }, slab ? "slab" : "fixed");
+});
+test("W9-F24-7 control noPoke (no pass queued before the late answer): the lane attaches and nothing wakes it", T, async () => {
+  assert.deepEqual(await f24Watched(await mutant("f24NoPoke"), true), { codes: "000011", got: 2, exact: false, attached: [true, true], errs: [NOSTACK] });
+});
+
+// Both ends are built before anything is delivered, so the offer comes twice: the constructor's and the answer to the hello. The first copy meets
+// the fault in the header view, which comes before the generation is taken as answered; the second copy attaches.
+function f24Twice(mb, slab, mode) {
+  const s = f24(mb, slab, mode);
+  s.P(); s.C();
+  s.w.a.pump();
+  const copies = s.w.b.q.filter((m) => m[0] === "lw:mb:sab").length;
+  viewFault("hv", s.pump);
+  const o = { copies, ...s.rounds(12), exact: s.exact(), attached: s.attached(), errs: s.errs };
+  s.end();
+  return o;
+}
+test("W9-F24-10: the header view of the first of two copies of the offer cannot be made: the second copy attaches both ends, 12 of 12 records in order", T, () => {
+  for (const slab of [true, false]) for (const mode of ["auto", "shared"]) {
+    assert.deepEqual(f24Twice(REF, slab, mode), { copies: 2, codes: Z12, drains: ONE12, exact: true, attached: [true, true], errs: [NOMEM] }, (slab ? "slab " : "fixed ") + mode);
+  }
+});
+
+function f24Retired(mb, slab) {
+  const s = f24(mb, slab, "auto");
+  s.P(); s.pump(); s.C(); s.pump();
+  s.push(); s.push(); s.drain();
+  s.p.dispose(); s.P(); s.p.dispose();   // the offer of the second one is still on its way
+  const from = s.w.posts.length;
+  s.pump(); s.drain();
+  const posts = s.posts(from).map((x) => x[0]);
+  s.P(); s.pump();
+  const o = { posts, code: s.push(), attached: s.attached() };
+  s.pump(); s.drain();
+  o.exact = s.exact();
+  s.end();
+  return o;
+}
+test("W9-F24-8: an offer that is already retired still gets no answer, not from the next drain() either (it held before F24)", T, () => {
+  for (const slab of [true, false]) assert.deepEqual(f24Retired(REF, slab), { posts: [], code: 0, attached: [true, true], exact: true });
+});
+test("W9-F24-8 control noRestore (acked is left behind): the next drain() posts an ack", T, async () => {
+  assert.deepEqual(f24Retired(await mutant("f24NoRestore"), true).posts, ["ack"]);
+});
+
+// One consumer lives on. The witness is a SAB nobody holds: still there = the gc() did no work.
+async function f24Alive(mb) {
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc"), s = f24(mb, true, "shared"), refs = [];
+  const names = ["hv", "pv", "sv"], one = (i) => {
+    s.P(); viewFault(names[i % 3], s.pump);
+    refs.push(new WeakRef(s.w.sabs.pop()), new WeakRef(s.p));
+    s.drain();
+    assert.equal(s.push(), 0); s.pump(); s.drain();
+    s.p.dispose(); s.p = null;
+    s.w.posts.length = 0;
+  };
+  s.C(); s.pump();
+  for (let i = 0; i < 64 + 2; i++) one(i);     // the last fault is in the slab view
+  const witness = (() => new WeakRef(new SharedArrayBuffer(1024)))();
+  for (let i = 0; i < 3; i++) { await tick(); gc(); await new Promise((r) => setTimeout(r, 50)); }
+  assert.equal(witness.deref(), undefined, "gc() ran");
+  const sabs = refs.filter((r, i) => i % 2 === 0 && r.deref() !== undefined).length, producers = refs.filter((r, i) => i % 2 === 1 && r.deref() !== undefined).length;
+  assert.equal(s.exact(), true);
+  s.c.dispose();
+  return { sabs, producers };
+}
+test("W9-F24-9: 66 producers in turn, each with a fault, under one live consumer: no SAB and no producer stays", T, async () => {
+  assert.deepEqual(await f24Alive(REF), { sabs: 0, producers: 0 });
+});
+test("W9-F24-9 control keeps (the consumer keeps every buffer it was offered): 66 stay", T, async () => {
+  assert.equal((await f24Alive(await mutant("f24Keeps"))).sabs, 66);
 });

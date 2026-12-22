@@ -1018,7 +1018,8 @@ from its run; item 7 is stated by reading. Numbers are CAP 4.
    the bye this cell carried on (0, then 0 x 8, all delivered; 9f99d99d,
    lanes-w3d/D/rvw2/run.log). With a producer that pushes every turn it starved in 199
    of 200 rounds (lanes-w1/D/probe/t0.out, prototype). In the same block the lane is kept
-   (test "B3b-2 BY3", k = 0, 1, 4 in flight: nothing lost).
+   (test "B3b-2 BY3", k = 0, 1, 4 in flight: nothing lost). With no microtask between the operations
+   a lane can still end FULL (a lead, LEDGER F35).
 7. **A bye from anyone.** A message with the producer's id and its gen, or 0, retires a
    producer that has attached or sent, and closes the window of any other. Nothing on the
    transport tells it from the consumer's own. Not run as a spoof; what such a bye does is
@@ -1199,3 +1200,29 @@ or `destroy()` called within a few frames of it can still throw half way. Callin
 every consumer and every lane it had not reached. A producer it was ending can stay half ended: its
 id taken and its STATE 0, and after `terminate()` its listeners left (2026-12-19, Node v26.8.2, one run on 2f506166:
 104 of 672 such `terminate()` calls and 29 of 672 `destroy()` calls; 9ee37b9a: 85 and 23).
+
+## Amendment W9-F24 (2026-12-22): a throw while the consumer handles an offer
+
+A view of the shared memory can fail (no memory, no stack) after the consumer has taken an offer.
+Before, it could end with `attached` true and no slab view, or with `push()` at FULL for ever.
+Now `serve()` marks its answer unsent before it builds a view, and sets the header, payload and
+slab views together or not at all. When one cannot be made, the next drain() posts the ack that is
+owed, with `attached` false: the window opens and that producer runs on messages, on a "shared"
+lane too (RULED by the maintainer, Q-F24-1, 2026-12-22). A refusal was not chosen: it needs a catch
+that can post, which the stack limit does not give, and it turns a working "shared" lane into
+REJECTED. Where the error comes out:
+
+- to the transport, from the offer's listener;
+- out of the drain() that took an offer which had to wait;
+- on a watched lane whose offer had to wait, as an unhandled rejection; the records still arrive;
+- on a synchronous transport, out of the constructor (producer or consumer): that end does not
+  exist and nothing goes as messages.
+
+After a fault at the header view, a second copy of the offer that is still on its way attaches the
+lane. A later consumer can attach the SAB, which the failed attach does not mark retired, only
+while that producer has sent no record; otherwise the bye retires it.
+
+A throw on entry to `serve()` leaves the offer of the producer already served waiting. It was then
+adopted as a new producer, its count set back to 0. `adopt()` now tells it from a newer one.
+`dispose()` in that state posts its bye. Scope (Q-F24-2, 2026-12-22): this and the failed views.
+Not covered: LEDGER F30 to F35. Tests W9-F24-1 to 10.

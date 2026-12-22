@@ -141,7 +141,8 @@ of queueing, so a slow consumer cannot make memory grow.
 - Consumer: `read() -> Float32Array | Uint8Array | null` (non-destructive, views cached
   so it is allocation-free per rAF; see the live-view boundary below), `readInto(dst) ->
   boolean` (copies the newest frame and re-checks the seqlock, up to 4 tries; `false` =
-  nothing published yet, or every try lost the race. After `false`, `dst` may hold part of
+  nothing published yet, every try lost the race, or the held ring frame has been sent
+  away. After `false`, `dst` may hold part of
   a lost try: to keep the last frame, read into a second buffer and swap on `true`. In
   SHARED mode the copy is tear-free by ARM's rules (x86: its load order) and V8's code,
   not by the JS spec), `hasNew`, `dropped`, `torn` (shared), `received`, `lastFrame`,
@@ -173,9 +174,8 @@ of queueing, so a slow consumer cannot make memory grow.
   In both modes do NOT hold the view across a yield; use readInto(dst) for data you keep
   or compare.
 - `dropped`: shared mode counts, at each read, the frames published since this consumer
-  attached that it never saw; the ring counts frames replaced before they were read. On the
-  move from the ring to shared memory, a ring frame never read is not counted. A consumer
-  whose lag is 2^31 to 2^32 - 1 frames (mod 2^32) adds nothing to it.
+  attached that it never saw; the ring counts frames replaced before they were read. It goes
+  on over every move and takes in what was not read. The lag is taken mod 2^32.
   A `read()` that meets a publish can leave `hasNew` true for the frame it just gave;
   `readInto()` does not.
 - Replacing an end, on the same transport:
@@ -191,7 +191,8 @@ of queueing, so a slow consumer cannot make memory grow.
     buffer if no other consumer holds it (needs `post` and `on`; on a bare transport a
     disposed consumer still costs the buffer it held). If an onFrame throws, the consumers
     built after it miss the frame and lose the frame they hold until the next one: read() gives
-    an empty view, readInto() throws a TypeError. 1.5.0 and before: the channel could stop.
+    an empty view, readInto() returns false and hasNew is false. 1.5.0 and before: the channel
+    could stop.
   * Do NOT transfer a frame's buffer yourself: it belongs to the channel; copy with
     readInto(). A buffer you send away is lost until the next consumer is built, or one of
     two (one that had a frame) is disposed: after `count` of them produce() returns false,
@@ -313,6 +314,11 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   is cross-origin isolated, else messages with a credit window of `capacity` records. Records
   pushed before the two ends agree travel as messages and arrive first. "shared": throws at
   construction without SAB; such a consumer still takes messages from a producer without one. "transfer": always messages.
+- A consumer that cannot map the shared memory (no memory for a view) takes that producer's
+  records as messages, in mode "shared" too: none is lost, push() does not give REJECTED. The
+  error is thrown where the offer was handled (over a Worker: in its message handler, or out
+  of the drain() that took an offer which had to wait; under watch() an unhandled rejection),
+  and for that producer the lane then normally stays on messages.
 - Lifecycle. Producer dispose(): its accepted records still arrive, then the consumer serves
   the next producer with that id (FULL until then). Consumer dispose(): the producer gets
   RETIRED if it had attached or sent anything, so build both ends again; up to `capacity`

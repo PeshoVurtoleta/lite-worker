@@ -234,7 +234,7 @@ function makeFrameChannel(transport, layout, options) {
   //   [0] SEQ    seqlock -- even = stable, odd = a publish is in progress
   //   [1] PUB    index of the slot holding the newest published frame
   //   [2] FRAMES total frames published (lets a consumer spot missed frames).
-  //              Wraps: compare by a `| 0` difference, show by `>>> 0`
+  //              Wraps: a difference and a shown count take `>>> 0`
   //   [3] LIFE   bits, set only by Atomics.or and only on cold paths:
   //              1 ENDED (the producer is gone), 2 TAKEN (a consumer attached),
   //              4 MOVED (its consumers go over to another producer),
@@ -287,7 +287,7 @@ function makeFrameChannel(transport, layout, options) {
         var r = makeRing(), last = slots[Atomics.load(own, PUB)];
         sent = Atomics.load(own, FRAMES);
         ring = r;
-        try { letGo(17); } finally { if (sent !== 0) ring.produce(copy(last)); }
+        try { letGo(sent !== 0 ? 17 : 1); } finally { if (sent !== 0) ring.produce(copy(last)); }
       };
 
       // A consumer built after our offer says hello and we offer again, so construction
@@ -393,10 +393,12 @@ function makeFrameChannel(transport, layout, options) {
         var buf = free.pop(), v = null;
         try { v = makeView(buf); fill(v, buf); }
         catch (e) {
+          if (disposed) throw e;
           if (buf.byteLength !== 0) free.push(buf);  // keep the pool intact on user error
           else if (v === null) return produce(fill); // another producer has sent it: take the next one
           throw e;
         }
+        if (disposed) return false;   // by fill()
         transport.send(buf); // auto-transfers the ArrayBuffer
         return true;
       },
@@ -472,12 +474,13 @@ function makeFrameChannel(transport, layout, options) {
       attachShared(m.sab, n);
       if (was !== null) {
         // `dropped` goes on over a move: it takes in what we did not read of the old memory.
-        var left = (Atomics.load(was, FRAMES) - base) | 0;
+        var left = (Atomics.load(was, FRAMES) - base) >>> 0;
         if (left > 0) dropped += left;
         Atomics.or(was, LIFE, 4);
       }
       var ended = Atomics.or(hdr, LIFE, 2) & 1;
       fence = word; lastFrame = null; base = Atomics.load(hdr, FRAMES);
+      if (was === null && display !== null && !readSinceSwap) dropped++;
       display = null; view = null;
       if (ended) listen();
       else { var o = off; off = null; if (o) o(); }
@@ -493,7 +496,7 @@ function makeFrameChannel(transport, layout, options) {
     if (!ab || ab.byteLength !== byteLength) return;
     if (hdr) {
       // Ours ended and a ring producer sends: follow it. RESENT: its newest frame is not lost.
-      var left = (Atomics.load(hdr, FRAMES) - base - ((life >> 4) & 1)) | 0;
+      var left = ((Atomics.load(hdr, FRAMES) - base) >>> 0) - ((life >> 4) & 1);
       if (left > 0) dropped += left;
       hdr = null; slots = null; sab = null;
     }
@@ -543,7 +546,7 @@ function makeFrameChannel(transport, layout, options) {
         if (s0 & 1) { torn++; s0 = Atomics.load(hdr, SEQ); }
         var f = Atomics.load(hdr, FRAMES);
         if (f === 0) return null;
-        var d = (f - base) | 0;
+        var d = (f - base) >>> 0;
         if (d > 1) dropped += d - 1;
         base = lastFrame = f;
         return slots[Atomics.load(hdr, PUB)];
@@ -553,13 +556,13 @@ function makeFrameChannel(transport, layout, options) {
       return view;
     },
     // Copies the newest frame into `dst`, re-checks SEQ, retries (4 tries) if a publish landed during the
-    // copy. false: nothing published yet, or every try lost the race.
+    // copy. false: nothing published yet, every try lost the race, or the held ring frame was sent back.
     // Shared mode is tear-free by ARM's rules (x86: its load order) and V8's code, NOT by the JS spec: the
     // copy races with the fill. The store to `fence` keeps the copy's loads before the SEQ re-check.
     // test/torture/frame-tear.mjs matches that store and the re-check by text.
     readInto: function (dst) {
       if (!hdr) {
-        if (display === null) return false;
+        if (display === null || display.byteLength === 0) return false;   // detached: see take()
         dst.set(view); readSinceSwap = true; return true;
       }
       for (var attempt = 0; attempt < 4; attempt++) {
@@ -570,7 +573,7 @@ function makeFrameChannel(transport, layout, options) {
         dst.set(slots[Atomics.load(hdr, PUB)]);
         Atomics.store(fence, 0, 0);
         if (Atomics.load(hdr, SEQ) === s0) {        // nothing published mid-copy
-          var d = (f - base) | 0;
+          var d = (f - base) >>> 0;
           if (d > 1) dropped += d - 1;
           base = lastFrame = f;
           return true;
@@ -581,7 +584,7 @@ function makeFrameChannel(transport, layout, options) {
     },
     get hasNew() {
       if (hdr) return Atomics.load(hdr, FRAMES) !== (lastFrame === null ? 0 : lastFrame);
-      return display !== null && !readSinceSwap;
+      return display !== null && display.byteLength !== 0 && !readSinceSwap;
     },
     /** Frames this consumer never saw. Shared mode counts from the attach, and goes on at the next producer. */
     get dropped() { return dropped; },
@@ -769,9 +772,10 @@ function makeFrameChannel(transport, layout, options) {
 //               throws, when it had done neither, and only if no other consumer
 //               has the id by then. A transport closed before that loses it.
 //               Never: from a consumer that terminate() on its handle ended,
-//               from the dispose() after a fail-closed stop, from a dispose() while an
-//               offer waits, from a constructor whose listeners did not all go
-//               in. One whose post() threw is not repeated.
+//               from the dispose() after a fail-closed stop, from a dispose()
+//               while a newer producer's offer waits, from a constructor whose
+//               listeners did not all go in. One whose post() threw is not
+//               repeated.
 //               A producer still on the fallback that has never tried to post a
 //               lw:mb:rec closes its window and waits for the next consumer.
 //               Any other one retires: its SAB is retired, or the next consumer
@@ -803,10 +807,14 @@ function makeFrameChannel(transport, layout, options) {
 // COI, not a real SharedArrayBuffer) -> nak why 6; a real one whose STATE is not
 // 0 -> no answer; one whose byteLength, SLOTS, SLOT_BYTES (why 1), CAP (2), W
 // (3) or TYPE (4) do not match its own layout, or whose GEN is not msg.gen (5)
-// -> nak with that why (fail closed); else it attaches and acks. SLOTS is CAP
-// on a slab lane, so two slab ends that differ in capacity get why 1, and so do
-// a fixed end and a slab end. Two slab layouts with equal strides are told
-// apart by SLOT_BYTES (why 1) or by TYPE (why 4: i32 x 2 against f64 x 1).
+// -> nak with that why (fail closed); else it attaches and acks. If that throws
+// (no memory or stack for a view), the error goes on to the transport or the
+// caller of drain(), nothing is attached, and the next drain() acks with attached
+// false: that producer runs on the fallback, in mode "shared" too, unless a second
+// copy of its offer was on the way and attaches. SLOTS is CAP on a slab lane, so
+// two slab ends that differ in capacity get why 1, and so do a fixed end and a
+// slab end. Two slab layouts with equal strides are told apart by SLOT_BYTES
+// (why 1) or by TYPE (why 4: i32 x 2 against f64 x 1).
 // Switch: on its attached ack the producer stores FBN (the records it sent on the
 // fallback), and from then on it pushes to the SAB. An attached ack that comes
 // inside the post() of a lw:mb:rec waits until the outermost such post() has
@@ -1291,14 +1299,14 @@ function makeMailbox(transport, layout, options) {
   // records received, fbHead records delivered (both wrap like the positions);
   // acked is the count carried by the last fallback-drain ack whose post()
   // returned. While it differs from fbHead (an onRecord throw after some
-  // deliveries, or a throwing ack post()), drain() runs the fallback pass even
-  // with the ring empty, and the first such pass that completes posts the
-  // current count (after terminate() it runs but posts nothing). A kill or
-  // dispose inside onRecord also leaves it behind; nothing is posted. A new
-  // producer starts all three again from 0 (adopt). On a slab lane the ring is a
-  // plain array that holds each record's own typed array (words + len elements,
-  // as it came); a delivered one's slot is set to null, so the lane keeps no
-  // record it has delivered.
+  // deliveries, a throwing ack post(), or a throw in serve()), drain() runs the
+  // fallback pass even with the ring empty, and the first such pass that
+  // completes posts the current count (after terminate() it runs but posts
+  // nothing). A kill or dispose inside onRecord also leaves it behind; nothing
+  // is posted. A new producer starts all three again from 0 (adopt). On a slab
+  // lane the ring is a plain array that holds each record's own typed array
+  // (words + len elements, as it came); a delivered one's slot is set to null, so
+  // the lane keeps no record it has delivered.
   var ring = null, fbHead = 0, fbTail = 0, acked = 0;
   // cg: the gen of the producer being served, 0 while unknown. sg: the highest
   // gen answered or parked; an offer up to it is ignored. nx: an offer that
@@ -1523,12 +1531,16 @@ function makeMailbox(transport, layout, options) {
   function serve() {
     var g = nx.gen, buf = nx.sab, a = acked, len = -1, hv = null, why = 0;
     nx = null; cg = g;
+    // Unsent until the answer's post() has returned. After a throw on the way (that
+    // post(), or no memory or stack for a view) acked differs from fbHead, so the next
+    // drain() posts an ack for this producer: without one its window may never open.
+    acked = ~fbHead;
     if (share) { try { len = sabLen.call(buf); } catch (e) { len = -1; } }  // not a real SAB
     if (len < 0) why = 6;
     else {
       if (len >= 384) {
         hv = new Int32Array(buf, 0, 96);
-        if (Atomics.load(hv, 65) !== 0) return;
+        if (Atomics.load(hv, 65) !== 0) { acked = a; return; }
       }
       if (len !== stride || Atomics.load(hv, 69) !== slots || Atomics.load(hv, 70) !== slotB) why = 1;
       else if (Atomics.load(hv, 66) !== cap) why = 2;
@@ -1538,14 +1550,12 @@ function makeMailbox(transport, layout, options) {
     }
     sg = g;
     if (why === 0) {
-      i32 = hv;
-      pv = tcode === 1 ? new Float64Array(buf, 384, n) : new Int32Array(buf, 384, n);
-      if (slab) sv = slabView(buf);
+      // All the views or none: with one missing, that ack says attached false and
+      // this producer stays on the fallback.
+      var v = tcode === 1 ? new Float64Array(buf, 384, n) : new Int32Array(buf, 384, n), sl = slab ? slabView(buf) : null;
+      i32 = hv; pv = v; sv = sl;
       mode = "shared";
     } else mode = "transfer";
-    // If post() throws, acked stays different from fbHead, so the next drain()
-    // posts an ack for this producer: without one its window may never open.
-    acked = ~fbHead;
     if (why === 0) transport.post("lw:mb:ack", { id: id, gen: g, delivered: fbHead, attached: true });
     else transport.post("lw:mb:nak", { id: id, gen: g, why: why });
     // Inside that post() a newer producer may have taken this one's place: acked
@@ -1558,7 +1568,10 @@ function makeMailbox(transport, layout, options) {
   // marked retired, any wait on it is ended, and the counts start from 0, like the
   // new producer's own. A watched lane goes on with the new one: its next pass is
   // queued before the answer goes out, so it comes also when that post() throws.
+  // The offer of the producer served already is here when a throw (no stack) kept it
+  // from serve(): it gets its answer, and the counts of its records stay.
   function adopt() {
+    if (nx.gen === (cg || 1)) { poke(); serve(); return; }
     if (fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }
     if (i32 !== null) Atomics.store(i32, 65, 1);
     settle();
@@ -1658,7 +1671,8 @@ function makeMailbox(transport, layout, options) {
     // attached: this end holds the SAB views. terminate() does not clear it;
     // dispose() and a fail-closed stop do, the drop after a gap (below) included.
     // While a new producer's offer waits it is still about the old producer's SAB;
-    // then it follows the new offer (false if that one was refused, or retired).
+    // then it follows the new offer (false if that one was refused, retired, or its
+    // views could not be made).
     get attached() { return pv !== null || spv !== null; },
     // Deliver every record received or published before this call:
     // onRecord(view, offset) with the record at view[offset .. offset + W).
@@ -1730,9 +1744,12 @@ function makeMailbox(transport, layout, options) {
       if (disposed) return;
       // Read before the teardown. No bye after kill(), which has told the producer, or
       // from a sealed lane. With an offer waiting, the producer served has ended and
-      // the one that waits has sent nothing.
+      // the one that waits has sent nothing. The offer of the producer served itself
+      // (see adopt()) is no such offer. It stays in nx until settle() is over: should
+      // that throw, the next drain() still answers it.
       var say = !dead && !sealed && nx === null, took = pv !== null || fbTail !== 0;
       watching = false; settle();
+      if (nx !== null && nx.gen === (cg || 1)) say = !dead && !sealed;
       disposed = true; dead = true; vd = true;
       nx = null;
       // A sealed lane already freed its id; a new lane may hold it now.

@@ -336,9 +336,7 @@ interface FrameChannelBase {
    * Detach from the transport and release references. Idempotent. After a producer's
    * dispose(), a shared consumer you keep goes over to the next producer of the same
    * byte length on the same transport, built before or after this call. Inside `fill()`,
-   * it makes that `produce()` return `false` for a shared producer only: a ring producer
-   * (`"transfer"`, or `"auto"` that went to the ring) still returns `true` and sends that
-   * frame, and a `dispose()` followed by a throw keeps one buffer.
+   * it makes that `produce()` return `false`: the frame is not sent.
    */
   dispose(): void;
 }
@@ -395,20 +393,24 @@ export interface ConsumerFrameChannel extends FrameChannelBase {
   /**
    * Copy the freshest frame into `dst`, then re-check the seqlock; a publish
    * that lands mid-copy costs a try, up to 4. Returns `false` if nothing has
-   * been published yet or every try lost. After `false`, `dst` may hold part of
+   * been published yet, every try lost, or the held ring frame has been sent away
+   * (see {@link ConsumerFrameChannel.hasNew}). After `false`, `dst` may hold part of
    * a lost try: to keep the last frame, read into a second buffer and swap on
    * `true`. In shared mode the copy is tear-free by ARM's rules (x86: its load
    * order) and V8's code, not by the JS spec.
    * {@link ConsumerFrameChannel.read} is the fast path.
    */
   readInto(dst: Float32Array | Uint8Array): boolean;
-  /** True when a frame has arrived that has not yet been read. */
+  /**
+   * True when a frame has arrived that has not yet been read. False when the held ring
+   * frame has been sent away (another consumer sent it back, or your code transferred
+   * its buffer): nothing is left to read.
+   */
   readonly hasNew: boolean;
   /**
    * Frames this consumer never saw (latest-wins). transfer: frames superseded before they were
    * read. shared: counted at each read, from the attach; it goes on at a new producer and takes
-   * in the old one's unread frames. On the move from the ring to shared memory, a ring frame
-   * that was never read is not counted.
+   * in the old one's unread frames, a ring frame included.
    */
   readonly dropped: number;
   /** Shared mode only: `readInto()` tries a publish landed in, plus `read()` calls that met one in progress. */
@@ -517,7 +519,8 @@ interface MailboxBaseOptions {
    *    cross-origin isolated, otherwise messages (the fallback).
    *  - `"shared"` -- throws at construction without a usable SharedArrayBuffer. On a
    *    producer, push returns 5 (REJECTED) if the consumer refuses it. A consumer
-   *    still takes messages from a producer that offers no shared memory.
+   *    still takes messages from a producer that offers no shared memory. If the
+   *    consumer cannot map the memory, the records go as messages instead.
    *  - `"transfer"` -- always the fallback.
    */
   mode?: "auto" | "shared" | "transfer";
