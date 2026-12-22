@@ -21,13 +21,14 @@ claim it is. Paths are relative to this folder. A script wrote the table: it loo
 | `64dc30e0` | b297558 | after 1.6.0, with the fix of F24 |
 
 `tally/hot-same.txt`: the lane's functions for sending, receiving and waiting are the same text in the bench build, 1.6.0 and b297558. So the shared-memory numbers of the bench stand for them. The numbers of the message fallback
-(arm `mb-transfer`) and of `call()` (arm `lw-call`) in the same logs do not: the code they go through changed in 1.6.0. The article quotes none of them.
+(arm `mb-transfer`) and of `call()` (arm `lw-call`) in the same logs do not: the code they go through changed in 1.6.0. The article quotes one of them: the comparison of
+`mb-transfer` with one `postMessage` per record in `tally/fallback.txt`, and the sentence in the article says it was measured on the 1.5.0 build. It quotes no `call()` number.
 
 ## Host
 
 - The bench: Apple M4 Pro, 12 cores, 24 GiB, Darwin 27.2.0, mains power, load average 1.0 to 4.1, no other busy Node process. Node v26.8.2, Playwright's Chromium 151.0.7922.34 and Firefox 153.0 (headless), Safari 27.2 and Google
   Chrome 159.0.8154.107 (by hand). 3 full runs per host, 7 rounds each in Node and 5 in a browser, 2026-12-17.
-- Everything else ran on the same machine with Node v26.8.2. The date and load are in each log or in the notes below. None of it is a timing, except the Firefox timer gaps.
+- Everything else ran on the same machine with Node v26.8.2. The date and load are in each log or in the notes below. None of it is a timing, except the Firefox timer gaps, frame gaps and record counts.
 
 ## What is in the folder
 
@@ -35,7 +36,7 @@ claim it is. Paths are relative to this folder. A script wrote the table: it loo
 |---|---|---|
 | `bench-logs/out/`, `runs.log`, `pins.txt` | what the bench printed, step by step | [`bench/mailbox-ab`](../../bench/mailbox-ab/README.md), [`bench/compare`](../../bench/compare/README.md) |
 | `bench-logs/raw.tar.gz` | every raw run, 39 jsonl files. sha256 in [SCRUB.md](SCRUB.md) | the same |
-| `tally/` | recounts from the reports and the raw runs: the 48 of 60, the garbage table, the pauses, the unchanged code | `tally.py`, `pauses.py`, `hot-same.py`; each names its command |
+| `tally/` | recounts from the reports and the raw runs: the 48 of 60, the garbage table, the pauses, the unchanged code, the lane on messages | `tally.py`, `pauses.py`, `hot-same.py`, `fallback.py`; each names its command |
 | `release-gate/` | the full test run of 1.6.0, 2026-12-21 | `npm test`, `npm run torture`, `npm run browser`, `npm run gate`, `npm run orders` |
 | `probes/wedge/` | a many-producer queue whose producer dies after its claim, 3 runs, 2026-12-22 | `node wedge-first.mjs` |
 | `probes/wake/` | the two models of the sleeping consumer, 2026-12-13. `p1-host.log`: the host was busy (load 6.54); these are counts, not timings | `node p1-wake-model.mjs`, `node f3-wake-model.mjs` |
@@ -192,3 +193,24 @@ own reports are not published here. What this article uses from them, in our wor
 | A130 | 5 | the same with one more drain at the end: delivered 1 | `probes/wake/p1-wake-model.txt:6` | model | REPORTED |
 | A131 | 11 | the other 10 pauses: 52 to 84 ms, 9 batches in Firefox and 1 transfer in Safari | `tally/pauses.txt:8` | bench 6e2f80b2 | REPORTED |
 | A132 | 11 | none of the pauses is the shared-memory lane's | `tally/pauses.txt:9` | bench 6e2f80b2 | REPORTED |
+| A133 | 8 | the lane on messages behind one postMessage per record in 60 of 60 pairs (Node, Chromium, Firefox) | `tally/fallback.txt:89` | bench 6e2f80b2 | REPORTED |
+| A134 | 8 | the same by hand, Safari and Chrome: 28 of 28 | `tally/fallback.txt:90` | bench 6e2f80b2 | REPORTED |
+| A135 | 8 | the lane on messages, smallest record, fast consumer: 0.22x to 0.51x of one postMessage per record | `tally/fallback.txt:91` | bench 6e2f80b2 | REPORTED |
+| A136 | 8 | the lane is drained every 4 ms; ringbuf.js too, but its new worker reads on in the same ring | `../../bench/results/compare.md:650` | bench 6e2f80b2 | REPORTED |
+| A137 | 8 | the step is 1,000 records | `../../bench/compare/PREREG.md:69` | - | rule |
+| A138 | 8 | Comlink in the stall, Node: never refused, not told | `../../bench/results/compare.md:585` | bench 6e2f80b2 | REPORTED |
+| A139 | 9 | minified and gzipped: ringbuf.js, RingBuffer alone, 926 bytes | `probes/size/size-ff9a4777.log:12` | npm latest 2026-12-17 | REPORTED |
+| A140 | 10 | Node: sabcom blocking the main thread, in batches 1.9x | `../../bench/results/compare.md:278` | bench 6e2f80b2 | REPORTED |
+| A141 | 12 | a batch with a window is not measured | `../../bench/mailbox-ab/PREREG.md:161` | - | rule |
+| A142 | 12 | a record on a lane is only valid inside the callback; a consumer that keeps it pays a copy | `../../bench/mailbox-ab/PREREG.md:178` | - | rule |
+| A143 | 3 | pushSlab() code 3: a wrong length | `../../README.md:309` | - | doc |
+| A144 | 3 | push() code 5: the consumer refused the shared memory | `../../README.md:311` | - | doc |
+| A145 | 3 | FULL before a consumer has replied | `../../README.md:307` | - | doc |
+| A146 | 6 | Firefox, round 1, b-ref, at once: 50472138 records delivered, longest frame 89.8 ms | `probes/browser-wake/wake3d-firefox.txt:13` | prototypes, one session | REPORTED, PRELIMINARY |
+| A147 | 6 | Firefox, round 1, c, a task of its own: 31800355 records delivered, longest frame 83.0 ms | `probes/browser-wake/wake3d-firefox.txt:14` | prototypes, one session | REPORTED, PRELIMINARY |
+| A148 | 6 | Firefox, round 2, b-ref, at once: 51425922 records delivered, longest frame 153.0 ms | `probes/browser-wake/wake3d-firefox.txt:15` | prototypes, one session | REPORTED, PRELIMINARY |
+| A149 | 6 | Firefox, round 2, c, a task of its own: 36285638 records delivered, longest frame 57.1 ms | `probes/browser-wake/wake3d-firefox.txt:16` | prototypes, one session | REPORTED, PRELIMINARY |
+| A150 | 6 | Firefox, round 3, b-ref, at once: 49973514 records delivered, longest frame 146.9 ms | `probes/browser-wake/wake3d-firefox.txt:17` | prototypes, one session | REPORTED, PRELIMINARY |
+| A151 | 6 | Firefox, round 3, c, a task of its own: 31543673 records delivered, longest frame 66.6 ms | `probes/browser-wake/wake3d-firefox.txt:18` | prototypes, one session | REPORTED, PRELIMINARY |
+| A152 | 10 | no sabcom write timed out in the speed tests: 0 invalid runs (one of nine such logs) | `bench-logs/out/s1-node-1.txt:25` | bench 6e2f80b2 | REPORTED |
+| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:1980` | prototype, the same at 9ce3052 | REPORTED |
