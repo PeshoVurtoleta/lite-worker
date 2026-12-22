@@ -243,14 +243,18 @@ export interface WorkerHandle {
    * consumer still delivers what had arrived, then serves no later producer. Build
    * both ends again for the next worker. A {@link frameChannel} consumer you keep on
    * this handle reads the next worker's producer. The handle stays reusable -- call
-   * {@link WorkerHandle.spawn} again to restart.
+   * {@link WorkerHandle.spawn} again to restart. If it throws (the Worker's own terminate(),
+   * say), call it again: the next call does what this one did not reach. Of the canvas
+   * two things stay: a listener whose own removal threw, and the listeners of an adoption
+   * that an adoptCanvas() inside the call that threw had replaced.
    */
   terminate(): this;
   /**
    * Idempotent full teardown: terminate, drop all handlers, and mark the handle
    * dead first, so a throw out of terminate() still leaves it destroyed, its handlers
-   * and channels cleared, and the error comes out of this call. Safe to call multiple times. After this, spawn(), mailbox() and frameChannel()
-   * throw and call() rejects.
+   * cleared, and the error comes out of this call. Call it again then: it ends what the first
+   * call did not reach. Safe to call multiple times. After this, spawn(), mailbox() and
+   * frameChannel() throw and call() rejects.
    */
   destroy(): void;
 }
@@ -587,7 +591,8 @@ interface MailboxEnd {
    * The configured mode until the two ends have agreed, or a consumer has taken a
    * record as a message; then what this end uses.
    * A `"shared"` producer that was refused still reports `"shared"`; its push
-   * returns 5 (REJECTED).
+   * returns 5 (REJECTED). A producer whose consumer could not map the memory
+   * keeps its configured `mode`; `attached` is `false`.
    */
   readonly mode: "auto" | "shared" | "transfer";
   /**

@@ -58,7 +58,8 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
     handle then reads the next worker's producer.
   - `destroy()` -- idempotent full teardown. Afterwards spawn(), mailbox() and frameChannel() throw
     and call() rejects. The handle is marked destroyed first; if teardown throws, it stays
-    destroyed, handlers and channels are still cleared, and the error comes out of destroy().
+    destroyed, its handlers are still cleared, and the error comes out of destroy(). Call it
+    again then: it ends what the first call did not reach. The same holds for terminate().
   - `spawned`, `destroyed` -- booleans.
 
 ## Worker-side context (`ctx`)

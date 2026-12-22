@@ -49,6 +49,7 @@ B32, A32, A33, D39 to D41, E21, the closing of F19's nine canvas rows and V34's 
 A34, B33, B34 come from lane E5's aa3d5bc (R1, R12; DRAFTS.md), F25 to F28 from the audit-w8 verdicts of rows R8, R9, R13 and R15 (not fixed, Q-V1 / Q-V6 / Q-V7); B35, E22 and the correction of E21 come from the E-2 unit of lane E6 (Worker.js 80f542ed); folded in by lane E6.
 B36 to B39, F29 and the closing of F25 to F28 come from wave 9 lane E's "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24" (Worker.js ab4be794, 2026-12-22).
 B40, F30 to F35 and the closing of F24 come from the same commit (Worker.js 64dc30e0, 2026-12-22).
+B41 comes from wave 9 lane E2 (Worker.js 8c37fbbe, 2026-12-22); C29, the updates of B34, B35, C28 and D40 from lane T's drafts; D42 and the update of D2 from lane D2's drafts; the corrected counts and wordings of that date from lane RV1's review (`.handoff/research-review/RV1/GAPS.md`); folded in by lane E2.
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -96,11 +97,12 @@ plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
 ## The laws (read this first)
 
 1. **No path loses a record silently.** A push that cannot be kept returns a code; a state that
-   cannot be trusted retires the lane and writes nothing. *(A1, A2, B1, B3, B4, E1)*
+   cannot be trusted retires the lane and writes nothing. The exceptions are recorded limits
+   (E1, E2, E4, E5 and E7 among them); F33 is an open one. *(A1, A2, B1, B3, B4, E1)*
 2. **A limit is accepted from a run, never from a prose trace.** The one time it was not, the
    "limit" was record loss. *(B1, B4, E1, E2, E11, E16)*
-3. **Publish, then look; arm, then look again.** Every lost-wake and lost-record protocol here
-   read a word on the wrong side of a store. *(A3, A4, B4)*
+3. **Publish, then look; arm, then look again.** Every lost-wake protocol here, and the lost records
+   of B4, read a word on the wrong side of a store. *(A3, A4, A11, B4)*
 4. **A gate is tested by its mutants.** A control must fail for its own reason, and a control that
    passes is reported as decorative. *(C1, C2, C3, A6, C13, C16, D26, D28)*
 5. **Say what the gate cannot see.** Retention is not allocation, SAME covers only code that ran,
@@ -565,8 +567,8 @@ across the 2^31 wrap.
 before the teardown.
 **Evidence.** An off() that throws ran again from the constructor catch or dispose(), hid the
 original error, and skipped the registry delete: the id stayed "already live" for good. The new
-tests A1-A7 all fail on 51c3260 (33 of 40 pass there). Of 15 one-line mutants 11 were caught at
-once, 3 needed test A7, 2 counted as equivalent (the commit's own numbers; they add up to 16).
+tests A1-A7 all fail on 51c3260 (33 of 40 pass there). Of 16 one-line mutants 11 were caught at
+once, 3 needed test A7, 2 counted as equivalent (the commit says 15; its parts add up to 16).
 **Verdict.** FIXED in 751b19c: the field is cleared first, and at the teardown sites off() runs
 last. A constructor catch keeps the original error; dispose() lets off()'s error out.
 **Source.** Commit 751b19c; `decisions/0003` "E6"; `.handoff/HISTORY.md` "M3 E6 burst".
@@ -934,7 +936,7 @@ fuzz2c.mjs, 4 rows of 2,000 random schedules, up to three consumers, dead: 9ee37
 Tests W8-F23-1 to -11 (10 fail on 9ee37b9a, -7 is a guard); torture T7 "F23 chain", 4,096 cycles.
 **Limits.** E15 (update), E18; a bare transport (E17). Producers of different modes and one byte length on one transport: the extra hello can bring a live shared producer's offer again, and an "auto" consumer can take it after
 that producer ended: 10 of 12,000 schedules stop only on the new build, 463 only on the old (`w8/A/review-f23/r1/out/fz-N.txt`, run on 82727701, the six fifo rows "shared prods", "... respawn", "... counts"; smallest case: `w8/A/review-f23/r1/min-stale.mjs`); the README asks for one `mode` and different byte lengths. Ends of 1.4.0 and of this build on one transport (same log): 1.4.0 consumers the same on both builds; 1.4.0 producers: 24 of 16,000 stop only
-on the new build, 4,807 only on 9ee37b9a (a 1.4.0 producer cannot answer a hello); one end mixed: 273 of 24,000 and 2,976.
+on the new build, 4,807 only on 9ee37b9a (a 1.4.0 producer cannot answer a hello); one end mixed: 273 of 24,000 and 2,972.
 **Source.** See F23.
 **Reopen only if:** oc.js's overlap row above 0 of 24, or a random schedule of one ring producer and several consumers on a transport with post() and on() leaves the survivor dead.
 
@@ -952,7 +954,7 @@ on the new build, 4,807 only on 9ee37b9a (a 1.4.0 producer cannot answer a hello
 **Evidence.** 2026-12-19, Node v26.8.2: seal.mjs: no error, all ids free, STATE 1 on each, `destroyed` true (`w8/A/qa/seal-a91fa9d2.log`; 9ee37b9a: a RangeError, 2 ids taken, `w8/A/qa/seal-9ee37b9a.log`). Golden of 2,000 random schedules against the build before: 0 differ. The reviewer's
 fault.mjs, 20,000 schedules with refused allocations: 0 violations (`w8/A/review-f20/r1/o5/`). W8-F20-1 to -6 fail on 9ee37b9a.
 **Refused.** The allocation at the attach (a throw there sends no answer, and a later copy of that offer is ignored); carry on past a throwing lane (its STATE stays 0). By reading.
-**Limits.** 384 bytes for every consumer that can share, also in the worker, where nothing seals it. At the stack limit terminate() / destroy() can still throw half way; calling it again ends the rest, but see E19.
+**Limits.** 384 bytes for every consumer that can share, also in the worker, where nothing seals it. At the stack limit terminate() / destroy() can still throw half way; calling it again ends the rest, but see E19. (Not true of `destroy()` from aa3d5bc to B41.)
 **Reopen only if:** terminate() or destroy() throws for a failed allocation.
 
 ### B31. The two ends of a frameChannel differ: no frame, no error (V05); counters past 2^31 (V41)
@@ -961,10 +963,10 @@ fault.mjs, 20,000 schedules with refused allocations: 0 violations (`w8/A/review
 **Verdict.** FIXED in 5f02fe9 (wave 8 lane E1, Worker.js c176ce31), seven rules (decisions/0001 W8E-F1 to -F5): the producer's count; refusal bit + hello; the switch to the ring with the newest frame sent again; the follow; the mark answered by a consumer whose producer has ended; listen before post; a second check of the memory after fill().
 **Evidence.** 2026-12-20, Node v26.8.2, Chromium 151 and Firefox 153, one run each, correctness only. V05 HELD in Node, V06 HELD, 28 of 28, in Chromium 151 and Firefox 153, V41 HELD. Golden, 3,000 random schedules with equal options against a91fa9d2: 0 differ (`w8/E1/golden.mjs`). fov.mjs, one kept consumer, producers of mixed modes replaced with an overlap, 6 rows of 3,000: 1,739 to 1,993 dead on a91fa9d2, 0 now.
 fmix2.mjs: 16 worse in 40,000, all dead on a91fa9d2 too with equal options (E14 (c)). oc.js 0 of 24 in every row and host. Shared produce(), read(), readInto(): 0.00 to 0.08 bytes a call, also past 2^31, control 40. The reviewer's own runs (`w8/E1/review-r1/`): 868 cells with a throw or a re-entry at each foreign call of the switch, 54,000 random schedules with FRAMES seeded at 0, 2^31 - 3 and -3, 37,908 join cells of 2 to 4 consumers: 0 endless, 0 lost, 0 dead outside E14 (c) (0 to 73 of 1,500 random schedules a row, by a heuristic); 48 of the 868 cells throw the TypeError of E20 (a).
-HEAD beside a 1.4.0 end in one channel throws in 72 of 3,000 random schedules where a91fa9d2 did not; all 70 that kept a stack go through the 1.4.0 end (its stale buffer sent twice, or a view on a detached buffer). Whether two versions in one channel are supported was never ruled (`w8/E1/review-r1/gates.txt`, row fz-shared; `.handoff/NEXT.md`).
+HEAD beside a 1.4.0 end in one channel throws in 72 of 3,000 random schedules where a91fa9d2 did not; by the reviewer's reading, those that kept a stack go through the 1.4.0 end (its stale buffer sent twice, or a view on a detached buffer). Whether two versions in one channel are supported was never ruled (`w8/E1/review-r1/gates.txt`, row fz-shared; `.handoff/NEXT.md`).
 **Refused.** A27, A28, A31.
 **Limits.** E14 (c), E15, E20, costs 1 to 5 of `w8/R/PROPOSAL.md` section 2. At 2^32 frames the counters start again at 0 and read() gives null for that one frame, while `hasNew` is true: `while (c.hasNew) c.read()` spins until the next frame (`w8/E1/qa/boundary.test.mjs` QA-11; decisions/0001 W8E-F5).
-**Source.** `w8/E1/PLAN.md`, `w8/E1/CLASS.md`; decisions/0001 W8E-F1 to -F5.
+**Source.** `w8/E1/PLAN.md`, `w8/E1/CLASS.md`; decisions/0001 W8E-F1 to -F5. Tests: `test/frame-switch.test.js` W8-G-1 to -10.
 **Reopen only if:** V05, V06 or V41 fails, or a schedule of fov.mjs with one kept consumer is dead.
 
 ### B32. The canvas: nine ways to lose the picture, the loop or a listener (F19's V07 to V09, V11 to V13, V15, V23, V24)
@@ -1009,8 +1011,10 @@ try/finally; a second adoptCanvas() whose old.end() threw never wired the new ad
 `if (this._cv === me)`, because a foreign teardown that calls terminate(), destroy() or adoptCanvas() before it throws has already ended
 the new adoption (without the guard: 1/1/1 listeners left that nothing removes; RETAIN).
 **Evidence.** Gates: Worker.test.js W8-E5-3a to 3d, 3c2 (mutants A3, B2, C2 each killed by one row). Law 8 held: terminate() and what it
-calls never read `_dead` (review-e3 r1, law-7 check). Not gated: mutant A2 (the clears before terminate()) may be equivalent (no producer
-comes back on a destroyed handle); unproven.
+calls never read `_dead` (review-e3 r1, law-7 check). Mutant A2 (the clears before terminate()) is NOT equivalent (wave 9
+lane T, by run): it empties `__lwFc` before terminate() walks it, so the memory a main consumer reads never gets ENDED (W8-E5-3e: 0 !== 1), and a handler that a foreign
+`removeEventListener` registers during the teardown stays (W8-E5-3f: [1,1,0]). Each half alone is killed by its own test only.
+**Update 2026-12-22.** `_dead` first, with `if (_dead) return` before it, made a destroy() that threw final: B41.
 **Reopen only if:** a foreign throw in destroy() or an adoption teardown leaves a listener, a handler or a channel behind.
 
 ### B35. The canvas control rows R2 R4 R5 R6 R7 R10 R11 (fixed, E-2)
@@ -1018,6 +1022,7 @@ comes back on a destroyed handle); unproven.
 **Found.** Audit-w8 (`audit-w8/verify/VERDICTS.md` section 3): R2 (N-01) a walk of resize or visibility listeners followed a chain of additions to the cap (31 calls, V102); R4 (FA-3 a, N-05) a control made in a hidden tab read visible, and its loop ticked (V104); R5 (FA-3 b, N-06) `ctl.visible` true in the callback of a canvas adopted in a hidden tab, also the first (V105); R6 (FA-4, N-03) a new `frame()` left the old loop's pending frame or timer (V106, V116); R7 (FA-5, new in this release) a listener that B's callback puts on control A piled up, one per canvas (V107); R10 (N-04, MEDIUM) a rejected native promise from the callback never reached `h.on("error")` (V110); R11 (N-08) `frame()` on a disposed control ran a loop (V111). R2, R4, R5, R6, R10, R11 are as old as 1.5.0 (R5: for the first canvas); R7 is of this release.
 **Verdict.** FIXED, Worker.js 80f542ed (frozen before: 3f837e6f): X2c (E21, E22), X3 (`visible = kept.visible !== false`), X4 (lw:canvas carries `visible`), X5 (`pauseLoop()` first), X7 (add() pushes its off function to the list of the control whose callback runs; adopt() runs and empties it), X10 (a native promise gets a `.then` that calls `fail` and throws again; the replay the same), X6 (Q-V5 a: a disposed control's frame() returns a no-op). Q-V4 (a) engine for R7.
 **Limits of R7 (reviewer-verified, documented).** (1) `dispose()` of the control that added the listener does NOT remove it from the other control: `mine` is emptied, not called; the off function it returned does. (2) A listener added inside a resize or visibility listener, or after an `await` in the callback, is permanent, as in 1.5.0 (`kept.cur` is the list only while the callback runs, and `inCb` is false after it).
+The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-4 (added inside a listener) and limit-5 (after an `await`), 3 calls after 3 canvases; red when `kept.cur` is not restored after the callback.
 **Evidence.** Gates: Worker.test.js W8-E6-2a to 2h (R2, R2 edge, R4, R5, R6, R7, R10, R11), W8-E2-14 (its last line now reads: frame() after dispose() runs nothing, Q-V5 a) and W8-E2-18 (interval line [40, 70, 70, 40, 40]). Review `w8/E6/review-e2` r1 REJECTED one blocker: X10's rethrow (M10) and native-only check (M18) survived; closed by 2g's added asserts; r2 APPROVED. Docs: README canvas bullets, Worker.d.ts, llms.txt, CHANGELOG Fixed (lane E6).
 **Reopen only if:** a control row has no row of Worker.test.js, or R7's limits (1) or (2) bite a program.
 
@@ -1035,7 +1040,7 @@ comes back on a destroyed handle); unproven.
 **Verdict.** FIXED, X9 and X9b (Worker.js ab4be794). Commit "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24", wave 9 lane E: `readInto()` and `hasNew` are false while the held ring frame is detached (Q-E9-1, RULED by the maintainer, 2026-12-22). `dropped` still counts the frame, unless a `read()` took it (see Limits).
 **Evidence.** 2026-12-22, Node v26.8.2, one run each. `probe/hasnew.log`: the loop on an unread frame ends on a TypeError on ff9a4777, ran 1,000 turns (the probe's cap) with the audit's fix alone. V09 and N022: `readInto()` false, no TypeError. Gates: W9-E-3 and W9-E-8; X9 and X9b reverted alone turn them red.
 **Limits.** `read()` still gives an empty view until the next frame (pinned; V09 and N022 stay VIOLATION for it). Such a `read()` also marks the frame read, so `dropped` then does not count it (2026-12-22, one run each on ff9a4777 and b6418c41, `review-docs/out.log`).
-**Source.** `.handoff/lanes-w9/E/NOTES-E4.md`, `.handoff/lanes-w9/E/probe/`, `.handoff/lanes-w9/E/review-e4/`.
+**Source.** `.handoff/lanes-w9/E/NOTES-E4.md`, `.handoff/lanes-w9/E/probe/`, `.handoff/lanes-w9/E/review-e4/`, `.handoff/lanes-w9/E/review-docs/`.
 **Reopen only if:** W9-E-3 or -8 fails, or a program needs `read()` to give null there.
 
 ### B38. frameChannel counters: the switch at exactly 2^32 frames, and a lag of 2^31 to 2^32 - 1 (was F27, R13)
@@ -1059,10 +1064,23 @@ comes back on a destroyed handle); unproven.
 
 **Found.** F24. Probes on the same engine found more (p1, p2): a view of the shared memory that cannot be made at any of the three places left `push()` at FULL for good, fixed lanes too; a stack overflow as the offer came in could make the consumer adopt the producer it already served as a new one, with records lost or a `dispose()` that sent no bye.
 **Verdict.** FIXED (Worker.js 64dc30e0, which differs from the b6418c41 of the runs below in one comment). Commit "fix: the frameChannel rows of the audit (R8 R9 R13 R15), mailbox F24", wave 9 lane E. `serve()` marks its answer unsent before the first thing that can throw and sets the header, payload and slab views together or not at all. `adopt()` answers the offer of the producer it already serves and keeps its counts. `dispose()` in that state posts its bye. RULED by the maintainer, 2026-12-22: Q-F24-1, a "shared" lane whose consumer cannot map the memory runs on messages; Q-F24-2, scope is F24 and the double adopt, the producer-constructor and `poke()` order defects are rows here (F30, F31).
-**Evidence.** 2026-12-22, Node v26.8.2, one run each, correctness only, before on ff9a4777, after on b6418c41 (`probe-f24/logs/before`, `logs/final`). p1, 180 fault rows: on ff9a4777 HANG 92 (fault once) and 100 (always), null view 8 and 8; after, 0. p2 stack sweeps, bad of 496: same producer twice, manual 8 to 0, watched 8 and 8 to 0 and 0; `dispose()` without a bye, 8 and 12 to 0 and 0. slabview.mjs: null views 11 to 0 in the fault row, and no ack that says attached; in the stack sweep 11 to 0. Gates: W9-F24-1 to -10 and 9 controls in `test/mailbox-slab.test.js`. 0 in a sweep is not a proof: 8 frame sizes, one Node version.
+**Evidence.** 2026-12-22, Node v26.8.2, one run each, correctness only, before on ff9a4777, after on b6418c41 (`probe-f24/logs/before`, `logs/final`). p1, 180 fault rows: on ff9a4777 HANG 92 (fault once) and 100 (always), null view 8 and 8; after, 0. p2 stack sweeps, bad of 496: same producer twice, manual 8 to 0, watched 8 and 8 to 0 and 0; `dispose()` without a bye, 8 and 12 to 0 and 0. slabview.mjs: null views 11 to 0 in the fault row, and no ack that says attached; in the stack sweep 11 to 0. Gates: W9-F24-1 to -10 and 10 controls in `test/mailbox-slab.test.js`. 0 in a sweep is not a proof: 8 frame sizes, one Node version.
 **Law 7.** The plan's guard in `adopt()` without `poke()` left a watched lane with no pass queued (p2: 4 per 496; 0 with it). W9-F24-7.
 **Source.** `.handoff/lanes-w9/E/NOTES-F24.md`, `.handoff/lanes-w9/E/probe-f24/`, `.handoff/lanes-w9/E/review-f24/`; `decisions/0002`, Amendment W9-F24.
 **Reopen only if:** a W9-F24 test or slabview.mjs fails, or a `"shared"` lane has to say REJECTED when its consumer cannot map the memory (Q-F24-1).
+
+### B41. A destroy() that threw could not be repeated (since B34)
+
+**Found.** 2026-12-22, lane RV1 (P7) at the stack limit; RULED by the maintainer, "Fix in 9a engine" (Q-RV5). aa3d5bc (B34) marks the handle dead first, and destroy() returned on a dead handle: a throw before retireLanes() was final.
+**Wider than found.** (a) No stack limit is needed: a Worker whose own terminate() throws once (a fake or a polyfill; the platform's does not throw) gives the same state. (b) The worker itself could stay running: 117 of 672 calls at the stack limit, a call() pending in 198 (`probe/e2b/stackx-old.log`; one run, the counts move with V8's compile state). (c) destroy()'s finally cleared `__lwFc`, so in 399 of those 672 a frameChannel consumer was never told, and a repeated terminate() had nobody to tell. (d) terminate() took `_cv` first, so no repeat of either call ended the canvas adoption. On 1.5.0 the second destroy() ended (a) to (c) (`probe/out/*-v1.5.0.log`), and terminate() never ended an adoption, thrown or not.
+**Verdict.** FIXED (Worker.js 8c37fbbe, before: 64dc30e0; the runs below are of 3e485e4f, the same but for one comment), commit "fix: a destroy() that threw can be called again", wave 9 lane E2. The re-entry guard is `_ending` (a destroy() is running), not `_dead`; `__lwFc` is walked again in destroy()'s finally and cleared only when all are told; terminate() still takes `_cv` first (law 8) and puts it back, silent (`on = false`), only when it threw before the adoption's end() ran.
+**Review.** One REJECT of this design: worker.postMessage() calls destroy() while adoptCanvas() runs, the adoption was wired on the dead handle, and a second destroy(), now a real one, called from window.addEventListener(), ended it in the middle of its wiring: one document listener stayed (`review-e2b/w/scen2.mjs`; 64dc30e0 left none after dispose()). adoptCanvas() now wires only while a worker is there; W9-E2-7 g, mutant 15.
+**Refused.** The first design kept `_cv` until end() had run (10db9b0e, ae9d83de): a terminate() called from inside worker.terminate() then ran the canvas teardown early, and a spawn() in that teardown lost its worker, or its call(), lanes and channels, to the outer call. Law 7: the plan had not run it against re-entry; the reviewer's fuzz of old against new did.
+**Law 8.** terminate() and what it calls read neither `_dead` nor `_ending`.
+**Evidence.** 2026-12-22, Node v26.8.2, one run each, correctness only. `probe/det.mjs`, `probe/stackx.mjs` (logs `probe/e2b/fix/`; before: 64dc30e0; after: 3e485e4f): after a second destroy() that returns, nothing is open but the producer of E19. stack2.mjs, destroy rows with push() 0 after the second call: 405 before, 0 after (`stack2-old.log`, `stack2-new.log`). Gates: Worker.test.js W9-E2-1 to -8, all red on 64dc30e0; 15 mutants, all dead (`probe/mkmut3.mjs`, `probe/e2b/fix/mut-*.log`); mutant 12, no put-back when end() throws at its entry, dies only in W9-E2-8, at the stack limit (red in 10 of 10 runs, `review-e2b/NOTES.md`). Programs that behaved on 64dc30e0 and end with less open now: 5 of 69,888 (fuzz3.mjs, three new seeds x 40,000), none with more; all one kind: a post() that calls terminate(), with a spawn() later; 64dc30e0 then sent the next worker the size and visibility of a canvas it never got (`probe/wire3.mjs`).
+**Limits.** E19. An onRaw() of the user's own that always throws keeps later consumers untold on every call. The first call that throws still leaves the rest open until the second. While the Worker's terminate() throws, each destroy() throws and the lanes stay open. A listener whose removal throws or runs out of stack inside the adoption's end() stays. An addEventListener() that calls destroy() during the wiring leaves one listener, as before. An adoptCanvas() made inside a worker.terminate() that then throws: the new adoption is the live one, and the one before it is never ended (its three listeners stay and post nothing), as before (`probe/clause_e.mjs`); the same when the new one is ended by its own dispose() inside that call. A clean destroy() writes the ENDED bit of each shared frameChannel a second time; a clean terminate() makes the same calls and writes in the same order as 64dc30e0 (`probe/calls2.mjs`).
+**Source.** `.handoff/lanes-w9/E2/BRIEF-destroy.md`, `PLAN-destroy.md`, `NOTES-destroy.md`, `probe/out/`, `probe/c2/`, `probe/e2b/`, `NOTES-e2b.md`, `review-destroy/`, `review-e2b/`; `.handoff/research-review/RV1/UNIT-9a-destroy.md`.
+**Reopen only if:** a W9-E2 test fails, or a second destroy() that returns leaves a worker, a call or a lane open (E19's producer aside).
 
 ---
 
@@ -1186,12 +1204,12 @@ old text and a no-re-check build that must fail. Built in W3C-1 as tier FT (B7).
 **Found.** 2026-12-13. Two threads run the module text with only `Atomics` rebound; a controller walks
 every order of their shared operations up to a bound on forced switches.
 **Evidence.** On 81ce2778, all exhausted, 0 bad: steady CAP 2 141,474 orders, steady CAP 1 71,390,
-fallback to SAB 3,368,526, producer replaced 21,482, consumer disposes 21,415. terminate() during the
+fallback to SAB 3,368,526, producer replaced 21,482 (22,207 since B5b, below), consumer disposes 21,415. terminate() during the
 handover: 0 bad in 12,000,000, NOT exhausted. Must-fail builds, all caught: publishFirst 860 of
 4,832, headFirst 197 of 1,567, noFbn 264,775 and sealFbnFirst 275 of 300,000.
 **Update, W3C-3.** It is torture tier MO now, 19 rows and 20 controls; `npm run orders` walks the
-handover (3,368,526 orders, 0 bad). terminate() during it, cut to fit: 18,850, 98,903, 238,406 and
-335,690 orders, exhausted, 0 bad. Throwing posts are covered: 23 arms at 12 post sites. A second,
+handover (3,368,526 orders, 0 bad). terminate() during it, cut to fit: 18,850, 98,903, 238,406 (239,667
+on 1.6.0) and 335,690 orders, exhausted, 0 bad. Throwing posts are covered: 23 arms at 12 post sites. A second,
 independent enumerator found the same orders and verdicts on 24 rows.
 **Update, B5a (2026-12-15).** The slab is walked now: five rows, 0 bad, all exhausted: sSteady2 4,832, sSteady1 1,567, sHandT 36,467,
 stHand 18,232, sSealT 18,850 orders (`.handoff/lanes-w4/I/H2/logs/mo-slab.txt`; torture.log of R2gate, one run, PRELIMINARY). Four slab controls
@@ -1435,7 +1453,13 @@ its 120 s limit ended bash, not a child that held the pipes.
 ### C28. A control list that nobody counts
 
 `npm run browser` pinned the number of its rows by hand, not of its controls: with an empty control list, or one control lost to a typo in its page name, it printed "every control failed as it should" and
-ended 0 (review of wave 8 lane G). Then 25 and 18 controls were due on the isolated and the plain page (34 and 27 since the nine canvas rows of 1.6.0), and both faults end 1 (`G/br/r2/`). **Verdict.** "0 of 0" is a failure: pin the count of the controls too.
+ended 0 (review of wave 8 lane G). Then 25 and 18 controls were due on the isolated and the plain page (36 and 29 since wave 9 lane T; 34 and 27 with the nine canvas rows of 1.6.0), and both faults end 1 (`G/br/r2/`). **Verdict.** "0 of 0" is a failure: pin the count of the controls too.
+
+### C29. A check inside a row with no control
+
+**Trap.** The browser row "canvas: no frame() delta is below 0" also checks that the first delta is not above 0; with that check made vacuous (`d > 1e12`) and an engine whose resume() keeps the old loop start, the row passed (fix-v13 review, R8). The row had a control, for its other check.
+**Verdict.** A control belongs to a check, not to a row. Added (2026-12-22): "resume() sets no new loop start"; and "a throw of the old adoption leaves the new one unwired" for the second half of R12, whose only witness was the old build a33c42e0. With each check made vacuous in turn, only its own control passes, in all 4 browser and page pairs (`.handoff/lanes-w9/T/B1/mustfail-*.log`).
+**Reopen only if:** a check of rows.mjs is made vacuous and every control still fails. (Not every check has one: controls.mjs:2 says so.)
 
 ---
 
@@ -1471,8 +1495,10 @@ repeated runs.
 carried numbers the gate never printed (556K and 758K frames/s); the CHANGELOG calls them
 "overstated by roughly 8x", but they are about 8x BELOW the later runs. Across hosts the queue's
 lead over postMessage moved from 7.5-9x to about 3.2x.
-**Verdict.** Retention is the claim. Throughput is worded "several million frames/s", "typically
-~1.3-2.1x", "re-run it yourself".
+**Update 2026-12-22 (wave 9, lane D2).** The kept gate logs of 2026-12-12 to 2026-12-22 (some 40 readings, one Apple M4 Pro, load not controlled, several builds) read 1.17x to 1.69x, a few of them
+below 1.3x: "typically ~1.3-2.1x", the wording until then, was itself breached. The logs of August were not kept.
+**Verdict.** Retention is the claim, as "under 8 B/frame", with a reading only beside its build and date. Throughput is worded "several million frames/s", "usually faster than the ring",
+reported, with the runs it comes from; "re-run it yourself".
 **Source.** 816d7e2, `CHANGELOG.md` [1.3.4] W-01; auto-memory note
 `gate-throughput-is-not-a-tight-range` (private); `RESEARCH.md` 7.2; `ROADMAP.md` "Gates".
 **Reopen only if:** a STATISTICAL gate exists (interleaved A/B, K rounds, control, host verdict).
@@ -1844,8 +1870,8 @@ a share whose stamp bounds lie on both sides of 95% reads "may or may not have k
 ### D28. A rate that ends at the last stamp hides a lane that stopped
 
 **Trap.** records/s was taken from the first to the last stamp. A lane that took 20,000 records and then nothing read as valid with a high rate.
-**Evidence.** 2026-12-16, Worker.js ca947a41, Node v26.8.2: the control "stick" (takes nothing after the 20,000th record) read valid in 4 of 4 runs on the old harness, "stuck" in 4 of 4 on the new one (T 60 and 300 ms, both directions). Healthy lanes, probes on the unchanged harness: 1,016 runs
-(760 Node, 256 browser, as C19 states them), 0 invalid; the longest tail 1.3 ms in Node, 0.8 in Chromium, 4.3 in Firefox 153, the longest pause anywhere in a run 3.9, 6.3 and 20.1 ms. (The 256 browser runs are not re-counted: the logs show a plan of 156 runs per browser.)
+**Evidence.** 2026-12-16, Worker.js ca947a41, Node v26.8.2: the control "stick" (takes nothing after the 20,000th record) read valid in 4 of 4 runs on the old harness, "stuck" in 4 of 4 on the new one (T 60 and 300 ms, both directions). Healthy lanes, probes on the unchanged harness: 760 Node runs
+and the browser runs (C19 says 256), 0 invalid; the longest tail 1.3 ms in Node, 0.8 in Chromium, 4.3 in Firefox 153, the longest pause anywhere in a run 3.9, 6.3 and 20.1 ms. (The browser count is unproven: the plan was 156 runs per browser, and their logs were not kept.)
 **Verdict.** A bounded arm whose last stamp lies more than 50 ms before the end (more than T / 2 where T is under 100 ms) is no result. A stall that recovers inside the warm-up is shown (pauseMs, worst round), not judged: a pause of the host looks the same (C21).
 **Source.** `w7/X/PREREG.md` C19 to C21; `w7/Y/evidence/tail/`, `w7/Y/evidence/u1/old-new-stick.txt`.
 **Reopen only if:** a rule tells a pause of the lane from a pause of the host.
@@ -1882,7 +1908,7 @@ in each browser the check's loop covers. The check passed in Chromium 151.0.7922
 **Trap.** The lane's brief (`w7/X/NEXT-X.md` line 41) lists, among "what the lane has and batching does not", "no garbage per record on shared memory", and says the README should lead with it. Published as an advantage over batching it would have been false: on Node the lane allocates more JS heap per record than `pm-batch`, in every flat-out cell. The cost is in the consumer, which allocates each time `watch()` waits; `push()` and `drain()` allocate nothing themselves.
 **Evidence.** 2026-12-17, logs 2026-12-17 (Node v26.8.2, 3 runs of 7 rounds, Apple M4 Pro, HEAD 8eae805, Worker.js 6e2f80b2; the Node and Chromium logs say "quiet", Firefox's was not checked); the verbatim report `bench/results/mailbox-ab.md`, Node section, row "bytes allocated per record" (producer, consumer), each a range of the three run medians. Producer + consumer, lowest + lowest .. highest + highest, mb-shared against pm-batch, B per record:
 F1 main -> worker: 18.8 .. 19.5 against 5.4 .. 5.5. F1 worker -> main: 19.8 .. 20.2 against 5.4 .. 5.5. F2 main -> worker: 18.6 .. 19.1 against 5.4 .. 5.6. F2 worker -> main: 19.9 .. 20.3 against 5.3 .. 5.6.
-In F1 the producer sides are level (mb-shared 2.3 .. 3.0, pm-batch 2.6 .. 2.9); the gap is the consumer (15.8 .. 17.9 against 2.6 .. 2.9). The other 24 flat-out Node cells (S64 and S1024, 4K and 16K, "-8", "-full", "-full-light", both directions): in every one the lane's range lies wholly above pm-batch's (28 of 28 cells; SC and FR are not flat-out and were left out, P4 is another table). The smallest gap is S1024-4K-full, worker -> main: 190.5 .. 196.8 against 127.8 .. 133.0 (about 1.4 times). With "-8" records the lane reads 16.8 .. 42.9 against 5.7 .. 6.0. The README line "5 to 6 bytes ... the lane 19 to 20" (`README.md` line 421) agrees with F1 and F2 above (19 to 20 rounds the lowest, 18.6, up). Browsers were not read for this entry; their tables are in the same report.
+In F1 and F2 the producer sides are level (mb-shared 2.3 .. 3.0, pm-batch 2.5 .. 2.9); the gap is the consumer (15.8 .. 17.9 against 2.6 .. 2.9). The other 24 flat-out Node cells (S64 and S1024, 4K and 16K, "-8", "-full", "-full-light", both directions): in every one the lane's range lies wholly above pm-batch's (28 of 28 cells; SC and FR are not flat-out and were left out, P4 is another table). The smallest gap is S1024-4K-full, worker -> main: 190.5 .. 196.8 against 127.8 .. 133.0 (about 1.4 times). With "-8" records the lane reads 16.8 .. 42.9 against 5.7 .. 6.0. The README line "5 to 6 bytes ... the lane 19 to 20" (`README.md` line 421) agrees with F1 and F2 above (19 to 20 rounds the lowest, 18.6, up). Browsers were not read for this entry; their tables are in the same report.
 The derivation is `w7/Z/ledger/alloc.py` (parses the report; prints every cell). Bytes allocated per record contain the harness's own loop and V8's warm-up in every arm, so only large differences are read (`bench/RESULTS.md` line 410).
 **Verdict.** The lane is not claimed to make less garbage than batching; the docs say the opposite where they say anything (`README.md` line 421, `bench/RESULTS.md` "Node: garbage and memory"). What the lane has that batching does not is a bound and a producer that is told; "no garbage per record" is true only of `push()` and `drain()`, not of a consumer that waits. A claim that a lane is "garbage-free" needs the consumer's `watch()` allocations in the same sentence.
 **Source.** `w7/X/NEXT-X.md` line 41; `w7/T/NEXT-T2.md` (the "Garbage" note); `bench/RESULTS.md` lines 408 to 423; `bench/results/mailbox-ab.md` (Node, from line 1041); `README.md` line 421; `w7/Z/ledger/alloc.py`.
@@ -1930,7 +1956,7 @@ tier said "decorative" with no fault. Hosted arm64: 20 of 20 tore, the latest at
 
 ### D39. Every REJECT of the canvas unit came from a program with more than one control
 
-**Trap.** Engine REJECTs of one unit (wave 8, E2 r1 and r2, E3 r1, E4 r1), each found by a program that nobody had run: a listener that registers again (E2 r1), two controls on one canvas (E2 r2), one control per canvas over time (E3 r1), a waiting control that is disposed and kept (E4 r1, `w8/E4/review-r1/shapes.mjs` shapes 1, 10 and 14). The spec, its tests and the audit cases were written from
+**Trap.** Engine REJECTs of one unit (wave 8, E2 r1 and r2, E3 r1, E4 r1), each found by a program that nobody had run: a listener that registers again (E2 r1), two controls on one canvas (E2 r2), two canvases, a control each, made in turn (E3 r1), a waiting control that is disposed and kept (E4 r1, `w8/E4/review-r1/shapes.mjs` shapes 1, 10 and 14). The spec, its tests and the audit cases were written from
 one-control programs (the V rows). The later ones came from the same new path, the replay of a late onCanvas() (F6, V08): every widening of who may take a canvas broke a program shape that works today.
 **Verdict.** For a change to who owns a shared resource, the planner writes the lifecycle matrix first (controls x canvases x time: early, late, disposed, re-made) and every candidate runs it, old engine beside it, before the coder starts. Main's matrix did this for the write rule
 (A33) and caught three wrong candidates in one run; the reviewer's own program set (`w8/E3/review-r1/sim.mjs`, `meta.mjs`, `rnd.mjs`, `b1.mjs`) found A32. Both belong in the next canvas brief as gates.
@@ -1943,7 +1969,9 @@ in one window, new 15.655; every steady window read 16.016 on both builds (`w8/E
 **Control.** Reviewer's A/A (c176ce31 against a copy of itself), two runs: timer-lane minimum 14.804 vs 15.651, a spread of 0.85 B/step, above the 0.5 margin (`w8/E4/review-r1/aa/`). The run of a33c42e0 held (`w8/E4/b2/gates-run/step-alloc.txt`: 14.611 against 15.651), and the windows there ran from 14.611 to 32.108: the number is a fact of the window, not of the build.
 Cause (reviewer, by reading the probe): the minimum is taken over the sum of all heap spaces; a window that overlaps sweeping in another space reads below steady state.
 **Verdict.** The probe, not the build (the unit did not touch step / schedule / resumeLoop). Fix for the next canvas or loop unit: count new_space only, or gate on the median of windows 1..n-1,
-and add an A/A lane that must pass with the same margin. Law 6. A FILLERS item.
+and add an A/A lane that must pass with the same margin. Law 6.
+**Fixed** 2026-12-22, `.handoff/lanes-w9/T/tools/step-alloc.mjs` (a .handoff tool): new_space + new_large_object_space only, the median of windows 1 to 9, an A/A pair that must hold twice in every run, and a planted allocation the gate must reject.
+c176ce31 against a33c42e0, and 1.5.0 against 1.6.0: 3 of 3 runs HELD on each pair, every A/A median 16.021 (raf) and 16.020 (timer) B/step, planted +32. The old probe, run 6 times in the same session on each pair, failed 2 of 6 on both, its minima from 13.664 to 16.017. Cannot see: pretenured or old-space allocation (printed as "all", not gated).
 **Reopen only if:** an A/A lane of the fixed probe fails its own margin.
 
 ### D41. A mutant called "equivalent" by reading survived for a reason the reader did not trace
@@ -1952,6 +1980,16 @@ and add an A/A lane that must pass with the same margin. Law 6. A FILLERS item.
 tell(kept), which gives a waiting control's onVisibility listener `true` and resumes its loop. The mutant survived all 230 tests; review r1 caught it (`w8/E4/review-r1/shapes.mjs` shapes 1 and 10, cell R1-A).
 **Verdict.** An "equivalent" mutant needs a run that shows no observable difference over every step the mutated line guards, not a trace of the first one. Law 4, law 7. Gate: W8-E4-15.
 **Reopen only if:** W8-E4-15 passes with the replay guard mutated.
+
+### D42. The retained-bytes figure of the gate belongs to the profiler as much as to the engine
+
+**Trap.** README said shared mode retains ~0.2-0.3 B/frame; the 1.6.0 gate read 0.65. That looks like an engine regression.
+**Evidence.** 2026-12-13, one `Worker.js` (86.0 KiB), 10 kept runs per version: lite-gc-profiler 1.15.0 read 0.00 B/frame on the ring in 9 of 10 (0.30 once) and 0.26 to 0.28 in shared
+mode; 1.16.0 read 0.13 and 0.62 in 10 of 10 (`.handoff/lanes-w3d/E/prof/logs/gate/115-*.out`, `116-*.out`). On 1.16.0 every kept run of 2026-12-15 to -18 read 0.62 in shared mode and
+every one of 2026-12-20 to -22 read 0.65 (a build padded to the size limit read 0.42); why 0.62 became 0.65 was not looked into.
+**Verdict.** Compare two readings only on one profiler version. Quote a reading with its build and date; the claim is the 8 B limit.
+**Source.** `.handoff/lanes-w3d/E/prof/BRIEF.md`; `.handoff/lanes-w8/Z/gate1/gate.log`; `.handoff/lanes-w9/E/gate/gate.log`; README "What it actually buys you".
+**Reopen only if:** the figure moves by more than 1 B/frame on one profiler version.
 
 ---
 
@@ -2166,6 +2204,9 @@ produce() no longer throws there (11 errors on ca947a41, 0 on 6e2f80b2; on a tra
 **Update 2026-12-20 (B31, Worker.js c176ce31; accepted by the maintainer, 2026-12-20: "Keep it, documented").** An "auto" and a "transfer" channel of one size in the same direction: the "auto" consumer reads the other channel's frames, 20 of 20, produce() true, no error; 20 of 20 right on a91fa9d2 and 1.5.0 (`w8/E1/qa/costs.mjs`, one run).
 And "wm fifo shared prods respawn" #440 (two live producers of one size, the younger one ends before its offer arrives): the ring producer is one buffer short until the next hello.
 
+**Update 2026-12-22 (re-run on ff9a4777, the engine of 1.6.0; Node v26.8.2, one run each, `.handoff/research-review/RV1/check/runs/logs/p6-*.log`).** It replaces the counts of the updates above. Opposite directions, a bus that throws for a detached buffer: 124 of 16,384 grids endless (64 on a91fa9d2);
+random schedules on the FIFO bus 1,411 of 4,000 (1,257; 1,093 on 9ee37b9a); with synchronous delivery 8 of 4,000 (0 on 9ee37b9a). Over a real MessageChannel the 64 grids of B28: 64 endless. Same direction, two consumers of one size (3 runs): both now read the second channel's frames, 201 to 212 (the first should read its own, 101 to 112), with no produce() error and no uncaught error.
+
 ### E16. frameChannel ring: a producer replaced under a kept consumer adds its buffers
 
 **Limit.** The consumer sends the old producer's buffers back to the new one. At rest `count` + 1; while a fast producer runs, up to `count` more with every replacement.
@@ -2196,6 +2237,7 @@ consumer: 3 runs (L3).
 **Limit.** Called within a few frames of the stack limit, terminate() or destroy() can throw while it ends a producer built on the handle. The second call does not finish that producer: its id stays taken, its STATE 0, and after
 terminate() its 4 listeners stay; a producer with that id cannot be built on the handle again. Consumers are ended by the second call. Old: 1.5.0 does it too.
 **Evidence.** 2026-12-19, Node v26.8.2, one run, 672 calls a row: 104 terminate() and 29 destroy() on 2f506166 (a91fa9d2 without the F23 unit), 85 and 23 on 9ee37b9a (`w8/A/review-f20/r1/stack2.mjs`, `w8/A/review-f20/r1/o7/stackb-*.txt`). The numbers depend on how V8 has compiled the code.
+2026-12-22, one run on 3e485e4f (B41): 84 terminate() and 24 destroy() (`.handoff/lanes-w9/E2/probe/e2b/fix/stack2-new.log`). From aa3d5bc to B41 a second destroy() did nothing at all: 460 of 672 on ff9a4777 left lanes open.
 By reading: retire() sets `gate = 4` before drop(), so a drop() that overflows is never repeated.
 **Reopen only if:** a fix is tried with stack2.mjs as its gate (a design change of retire()).
 
@@ -2241,11 +2283,12 @@ Moved to B10 (41ea17a, 2026-12-14).
 | F-06 drain() check can be one compare | OPEN, optional | below | - |
 | F-07 gate blind to transient allocation | CLOSED by tier M9 (a24d22d) | run | D1 |
 | F-08 M4 flake | FIXED by count, cause unknown | run | D6 |
-| F-09 frameChannel: two small holes | OPEN, low priority | below | - |
+| F-09 frameChannel: `hasNew` past 2^31 frames | FIXED in 5f02fe9 | run | B31, F19 (V41) |
+| F-09 frameChannel: a forged prototype upgrades | OPEN, low priority | below | - |
 
 - F-06: the shorter check is equivalent (7,140 cases, 0 mismatches; 123 / 123) and saves 7 bytes,
   273 -> 266. drain() was not inlined at ba40d8d, so it bought nothing measured (for 4ff6aa47 see A5). "CONFIRMED, little value."
-- F-09: past 2^31 published frames `hasNew` stays false while `read()` works. And a plain
+- F-09: past 2^31 published frames `hasNew` stayed false while `read()` worked (fixed, B31). And a plain
   ArrayBuffer with a forged prototype still upgrades a frameChannel to shared mode, past the check
   added in ab45a4c; the mailbox refuses the same buffer (nak why 6). Both shown by a run,
   2026-12-12. The rest of F-09 was read only.
@@ -2483,7 +2526,7 @@ The advice in the docs, tried on random schedules, Node only, 6e2f80b2: both dis
 **Found.** 2026-12-19, by reading (F20 planner), then run by QA. Not from wave 8: 9ee37b9a (1.5.0) gives the same output. When the slab view cannot be made at the attach, the error reaches the transport, but `pv` is
 already set and `sv` is null. The consumer says `attached` true, the first record comes over the fallback, its ack says attached, and the producer goes over to shared memory. From then on `onRecord` gets `view === null`.
 **What the user sees.** A callback that reads the view: every drain() throws, the record is not consumed, push() returns FULL after 4 (capacity 4). A callback that reads only the fixed words: 11 of 12 payloads lost, no error.
-It also comes without a patched constructor, when the offer is handled near the stack limit: 11 of 496 tries.
+It also comes without a patched constructor, when the offer is handled near the stack limit: 11 of 496 tries on a91fa9d2, 9 on ff9a4777 (1.6.0, 2026-12-22); the count moves with V8's compile state.
 **Evidence.** Node v26.8.2, one run each: `w8/A/qa/slabview.mjs`, `w8/A/qa/slabview-a91fa9d2.log`, `w8/A/qa/slabview-9ee37b9a.log`. No browser was run.
 **State.** FIXED, B40 (wave 9 lane E, Worker.js 64dc30e0). Gate: W9-F24-1 to -10 and slabview.mjs. It was OPEN, fix in the next wave (RULED by the maintainer, 2026-12-20).
 **Gate of a fix.** slabview.mjs: no null view in either row, and no ack that says attached.

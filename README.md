@@ -121,8 +121,8 @@ Serializes `moduleFn` into a Blob URL. The worker is created lazily on `spawn()`
 - `post(type, data?, transfer?)` -- fire-and-forget typed message.
 - `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response. Rejects on handler throw, missing handler, timeout, terminate, a payload or a reply that cannot be cloned, a worker error, or a worker that failed to start. Allocates -- don't use per frame.
 - `on(type, fn) -> off` / `off(type, fn)` -- typed pushes from the worker. Handlers of `on`, `onRaw` and `on("error")` run by the [dispatch rule](#ctx-worker-side) below.
-- `terminate(): this` -- stop the worker, reject pending calls, retire the [mailbox](#mailbox----lossless-bounded-records-v150) lanes built on the handle; handle stays re-spawnable. A `frameChannel` consumer you keep on the handle then reads the next worker's producer.
-- `destroy()` -- idempotent full teardown. After it `spawn()`, `mailbox()` and `frameChannel()` throw, and `call()` rejects. The handle is marked destroyed first: if the canvas adoption's teardown throws, the handle stays destroyed, its handlers and channels are still cleared, and the error comes out of `destroy()`.
+- `terminate(): this` -- stop the worker, reject pending calls, retire the [mailbox](#mailbox----lossless-bounded-records-v150) lanes built on the handle; handle stays re-spawnable. A `frameChannel` consumer you keep on the handle then reads the next worker's producer. If it throws, call it again.
+- `destroy()` -- idempotent full teardown. After it `spawn()`, `mailbox()` and `frameChannel()` throw, and `call()` rejects. The handle is marked destroyed first: if the canvas adoption's teardown throws, the handle stays destroyed, its handlers and channels are still cleared, and the error comes out of `destroy()`. If `destroy()` throws, call it again: it ends what the first call did not reach.
 - `spawned` / `destroyed` -- booleans.
 
 ### `ctx` (worker side)

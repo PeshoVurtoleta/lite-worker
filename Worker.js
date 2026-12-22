@@ -1968,7 +1968,7 @@ class WorkerHandle {
     this._worker = null;
     this._dead = false;
     this._noStart = false;      // this worker's script never ran, see _onErr()
-    this._cv = null;            // the live canvas adoption
+    this._cv = null;            // the live canvas adoption, or one a terminate() that threw put back, silent, for the next call
     this.__lwMb = undefined;    // mailbox lane-id registry slot (declared: one hidden class)
     this.__lwFc = new Set();    // one function per frameChannel consumer: marks its producer ended
 
@@ -1984,6 +1984,7 @@ class WorkerHandle {
 
     this._onMessage = this._onMessage.bind(this);
     this._onErr = this._onErr.bind(this);
+    this._ending = false;   // a destroy() is running
   }
 
   get spawned() { return this._worker !== null; }
@@ -2001,8 +2002,8 @@ class WorkerHandle {
     if (this._name) opts.name = this._name;
     let w;
     // The script is NOT promised to be fetched when the constructor returns. Revoking here still
-    // starts the worker in Chromium 156 (run); other engines not tested. A constructor that throws
-    // must not leak the URL either.
+    // started the worker in Chromium 151, Chrome 159, Safari 27.2 and Playwright's Firefox 153 build
+    // (run). A constructor that throws must not leak the URL either.
     try { w = new Worker(url, opts); } finally { URL.revokeObjectURL(url); }
     w.onmessage = this._onMessage;
     w.onerror = this._onErr;
@@ -2136,8 +2137,9 @@ class WorkerHandle {
     off.width = d0.w; off.height = d0.h;
     this.post("lw:canvas", { canvas: off, w: d0.w, h: d0.h, dpr: d0.dpr, hold: false, p: 0, visible: !(doc && doc.hidden) }, [off]);
 
-    const me = { end: null }, old = this._cv;
-    const push = (type, d) => { if (this._cv === me) this.post(type, d); };
+    const me = { end: null, on: true }, old = this._cv;
+    const live = () => this._cv === me && me.on;   // `on` is false on one that terminate() put back
+    const push = (type, d) => { if (live()) this.post(type, d); };
     const pushSize = () => push("lw:canvas:size", dims());
     const pushVis = () => push("lw:canvas:vis", { visible: !(doc && doc.hidden) });
 
@@ -2149,7 +2151,7 @@ class WorkerHandle {
         try { if (doc) doc.removeEventListener("visibilitychange", pushVis); } finally { if (ro) ro.disconnect(); } }
     };
     try { if (old && old.end) old.end(); } finally {   // old one first; its throw still leaves the new one wired
-      if (this._cv === me) {   // not if old.end() ended this one (terminate / destroy / a newer adoption)
+      if (live() && this._worker) {   // not if old.end() ended this one (terminate / destroy / a newer adoption), nor if the post() ended the worker
         if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(pushSize); ro.observe(canvasEl); }
         if (win) win.addEventListener("resize", pushSize);
         if (doc) doc.addEventListener("visibilitychange", pushVis);
@@ -2176,37 +2178,52 @@ class WorkerHandle {
    * worker. The handle can spawn() again. A frameChannel consumer built on this
    * handle keeps its last frame, and goes over to the next worker's producer (same
    * byte length). The canvas adoption ends.
+   *
+   * If it throws (the Worker's own terminate(), say), call it again: the next call does what
+   * this one did not reach. Of the canvas two things stay: a listener whose own removal threw,
+   * and the listeners of an adoption that an adoptCanvas() inside the call that threw had replaced.
    */
   terminate() {
     const w = this._worker, cv = this._cv;
     this._cv = null;
-    if (w) {
-      w.onmessage = null;
-      w.onerror = null;
-      w.onmessageerror = null;
-      w.terminate();
-      this._worker = null;
+    try {
+      if (w) {
+        w.onmessage = null;
+        w.onerror = null;
+        w.onmessageerror = null;
+        w.terminate();
+        this._worker = null;
+      }
+      if (this._pending.size) {
+        const err = new Error("lite-worker: worker terminated");
+        this._pending.forEach((p) => { if (p.timer) clearTimeout(p.timer); p.reject(err); });
+        this._pending.clear();
+      }
+      this.__lwFc.forEach((end) => end());   // first: nothing behind it can skip it
+      if (this.__lwMb !== undefined) retireLanes(this.__lwMb);
+      if (cv && cv.end) cv.end();   // last: it can throw
+    } finally {
+      // It threw before end() ran: keep the adoption, silent, for the next call. Not over one made meanwhile.
+      if (cv && cv.end && this._cv === null) { cv.on = false; this._cv = cv; }
     }
-    if (this._pending.size) {
-      const err = new Error("lite-worker: worker terminated");
-      this._pending.forEach((p) => { if (p.timer) clearTimeout(p.timer); p.reject(err); });
-      this._pending.clear();
-    }
-    this.__lwFc.forEach((end) => end());   // first: nothing behind it can skip it
-    if (this.__lwMb !== undefined) retireLanes(this.__lwMb);
-    if (cv && cv.end) cv.end();   // last: it can throw
     return this;
   }
 
   /**
    * terminate() for good: the mailbox lanes and the frameChannel producers end the
    * same way, every on() and onRaw() handler is removed, and the handle cannot
-   * spawn() again.
+   * spawn() again. If it throws, the handle is destroyed all the same; call it again, as with
+   * terminate(), to end the rest.
    */
   destroy() {
-    if (this._dead) return;
+    if (this._ending) return;   // called from inside a running destroy()
+    this._ending = true;
     this._dead = true;   // first: a throw out of terminate() still leaves the handle dead
-    try { this.terminate(); } finally { this._h.clear(); this._raw.clear(); this.__lwFc.clear(); }
+    try { this.terminate(); } finally {
+      // Again: terminate() may have thrown before it told them all. Cleared only once all are told.
+      try { this.__lwFc.forEach((end) => end()); this.__lwFc.clear(); }
+      finally { this._ending = false; this._h.clear(); this._raw.clear(); }
+    }
   }
 
   // --- internal ------------------------------------------------------------

@@ -477,6 +477,7 @@ Object.assign(MUT, {
   f24OldSay: [["      if (nx !== null && nx.gen === (cg || 1)) say = !dead && !sealed;\n", ""]],
   f24ModeFirst: [["      var v = tcode === 1 ? new Float64Array(buf, 384, n)", "      mode = \"shared\";\n      var v = tcode === 1 ? new Float64Array(buf, 384, n)"], ["i32 = hv; pv = v; sv = sl;\n      mode = \"shared\";", "i32 = hv; pv = v; sv = sl;"]],
   f24Keeps: [["    nx = null; cg = g;\n", "    (transport.kept = transport.kept || []).push(buf); nx = null; cg = g;\n"]],
+  f24SgAtHv: [["        hv = new Int32Array(buf, 0, 96);", "        try { hv = new Int32Array(buf, 0, 96); } catch (e) { sg = g; throw e; }"]],
 });
 const F24_OFF = { hv: 0, pv: 384, sv: 640 }, NOMEM = "f24: no memory", NOSTACK = "f24: no stack";
 function viewFault(name, fn) {
@@ -692,6 +693,9 @@ test("W9-F24-10: the header view of the first of two copies of the offer cannot 
   for (const slab of [true, false]) for (const mode of ["auto", "shared"]) {
     assert.deepEqual(f24Twice(REF, slab, mode), { copies: 2, codes: Z12, drains: ONE12, exact: true, attached: [true, true], errs: [NOMEM] }, (slab ? "slab " : "fixed ") + mode);
   }
+});
+test("W9-F24-10 control sgAtHv (the generation is taken as answered although the header view failed): the second copy is ignored, nothing attaches", T, async () => {
+  assert.deepEqual(f24Twice(await mutant("f24SgAtHv"), true, "auto").attached, [false, false]);
 });
 
 function f24Retired(mb, slab) {

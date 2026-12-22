@@ -26,12 +26,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `view === null`), or `push()` returned `FULL` for ever, on fixed lanes too.
 - `mailbox`: a consumer that threw at the stack limit as the offer came in no longer takes the
   same producer twice. Accepted records were lost, or `dispose()` told the producer nothing.
+- `destroy()` that threw can be called again, and that call ends the rest. This broke in 1.6.0,
+  where the second call did nothing. The worker could keep running, with a `call()` pending for
+  ever, mailbox lanes open (`push()` returned 0 for records nobody reads) and `frameChannel`
+  consumers never told. It takes a throw at the stack limit, or a Worker whose own `terminate()`
+  throws, once is enough: a fake or a polyfill, a browser's own does not. While it throws, each
+  `destroy()` now throws too.
+- `terminate()` that threw: the next `terminate()` or `destroy()` also ends the canvas adoption.
+  Its listeners stayed.
+- `adoptCanvas()` puts no listeners on the page when posting the canvas ended the worker (a
+  `postMessage()` that calls `destroy()` or `terminate()`).
+
+### Documentation
+
+- README and llms.txt: `npm run gate` reads 0.13 B retained per frame on the ring and 0.65 in
+  shared mode (1.6.0); the text said about 0 and 0.2 to 0.3. Both are far under the gate's 8 B.
+  The speed of shared mode against the ring is worded as reported, not gated.
+- README and llms.txt: a worker whose Blob URL is already revoked also starts in Chrome 159,
+  Safari 27.2 and Playwright's Firefox 153 build; the text said only Chromium was tested.
+- README and `bench/RESULTS.md`: the size is measured on 1.6.0: 12.6 KB minified and gzipped,
+  9.7 KB with `mailbox` alone (it was 11.4 and 9.1 on the engine of 1.5.0).
+- README, llms.txt and `bench/RESULTS.md`: the figures of the message fallback and of `call()`
+  name their engine, that of 1.5.0. They were not measured again after 1.6.0 changed the
+  message dispatch.
+- README, llms.txt and the typings: `mode` of a mailbox producer whose consumer could not map
+  the shared memory stays as configured.
 
 ### Tests
 
 - 8 new tests in `test/frame-switch.test.js` (W9-E-1 to W9-E-8). The 2^31 and 2^32 cases set
   the frame counter by hand.
-- 19 new tests in `test/mailbox-slab.test.js` (W9-F24-1 to W9-F24-10, and 9 controls).
+- 20 new tests in `test/mailbox-slab.test.js` (W9-F24-1 to W9-F24-10, and 10 controls).
+- 11 more tests in `test/Worker.test.js`: `destroy()` ends the shared memory of a `frameChannel`
+  whose producer is in the worker, and clears a handler that a foreign teardown registers
+  meanwhile (W8-E5-3e, 3f); a listener put on another control from inside a listener or after an
+  `await` stays (W8-E6-limit-4, 5: known limits, pinned); tests for `resume()` in a
+  hidden tab, `ctl.pause()` in the callback and before the first canvas, a pause over hide and
+  show, and `dispose()` inside a shared `fill()` (W9-T-1 to 7; each fails on 1.5.0).
+- 8 new tests in `test/Worker.test.js` (W9-E2-1 to W9-E2-8).
+- `npm run browser`: the control of the row "canvas: no `frame()` delta is below 0" now fails on
+  every host. On the hosted Firefox run of 1.6.0 it passed on the old code: a leg now hands the
+  loop a `requestAnimationFrame` time 1000 s back.
+- `npm run browser`: 2 more controls (36 on the isolated page, 29 on the plain one). One removes
+  the new loop start of `resume()`; one lets the throw of an old adoption's teardown leave the
+  new canvas unwired.
 
 ## [1.6.0] - 2026-12-21
 
@@ -330,7 +368,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (medians). Good reads per second there fall to about half and two thirds at 16
     and 64 (same runs, rough).
   - All of these numbers but the hosted x64 ones: Apple M4 Pro, arm64, Node 26.8.2, 2026-12-13, load 2.8
-    to 4.3, a PRELIMINARY host (not quiet).
+    to 4.3, a PRELIMINARY host (not quiet). The costs and the rates of `false` were taken before a
+    later change of `produce()` in this release (72136e0) and not again.
   - If that word cannot be allocated, the error is thrown in the consumer's
     message handler and `mode` stays "transfer".
 - `call()` with a payload that cannot be cloned no longer leaves its pending
@@ -527,7 +566,7 @@ number is now regenerable by a shipped script, and the last two known doc issues
 - **W-01 -- fabricated gate numbers regenerated.** README and this changelog
   published gate output the shipped gate never produced (`1.22 B/frame - 556K
   frames/s` ring, `1.91 B - 758K - 1.36x` shared). Throughput was overstated by
-  roughly 8x. Regenerated from repeated `npm run gate` runs on the reference
+  roughly 8x (erratum, 2026-12-22: understated; the old figures were below the measured ones). Regenerated from repeated `npm run gate` runs on the reference
   machine (2026-08-09). Retention is the claim the gate enforces and it is stable:
   the transferable ring retains ~0 B/frame, shared (SAB) mode ~0.2-0.3 B/frame,
   both well under the 8 B/frame bar every run, with `torn=0` under the synchronous

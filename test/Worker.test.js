@@ -4585,6 +4585,234 @@ test("W8-E5-3f. a handler that the foreign teardown registers (on() and onRaw() 
 }));
 
 // ===========================================================================
+// W9-E2 (wave 9, lane E2, unit 1): a destroy() or terminate() that threw can be called again and ends the rest.
+// Expected values come from the unit's PLAN (ASSERTIONS), not from a run. w9rig() makes a handle with everything
+// destroy() has to end: 3 attached mailbox consumers, 1 attached producer, 2 shared frameChannel consumers, 1 pending
+// call(), 1 canvas adoption, on() and onRaw(). H.t runs inside the fake Worker's terminate() and may throw.
+// Red on the frozen build 64dc30e0 unless a test or a part of it says "(guard)".
+// ===========================================================================
+const { mailbox: w9mb } = await import("../Worker.js");
+const W9L = { capacity: 4, words: 1 };
+const w9run = (f) => e2run(async (E) => {
+  const G = globalThis, coi = Object.getOwnPropertyDescriptor(G, "crossOriginIsolated"), H = { t: null };
+  G.crossOriginIsolated = true;
+  G.Worker = class { constructor() { this.stopped = 0; this.got = []; } postMessage(d) { this.got.push(d.t); } terminate() { if (H.t) H.t(this); this.stopped++; } };
+  try { return await f(E, H); }
+  finally { H.t = null; if (coi) Object.defineProperty(G, "crossOriginIsolated", coi); else delete G.crossOriginIsolated; }
+});
+function w9rig(E, bare) {   // bare: the canvas adoption only
+  const h = defineWorker(() => {}).spawn(), w = h._worker, sabs = [], fcs = [], r = { h, w, sabs, fcs, q: null, call: "pending" };
+  E.hs.push(h);
+  if (!bare) {
+    const subs = new Map(), post = h.post;
+    h.post = function (t, d, x) { if (d && d.sab && t === "lw:mb:sab") sabs[3] = d.sab; const s = subs.get(t); if (s) for (const f of [...s]) f({ ...d }); return post.call(this, t, d, x); };
+    const peer = {   // the worker's end of the lanes
+      post(t, d) { if (d.sab) sabs[d.id] = d.sab; h._onMessage({ data: { t, i: 0, d: { ...d } } }); },
+      on(t, f) { let s = subs.get(t); if (!s) subs.set(t, (s = new Set())); s.add(f); return () => s.delete(f); }
+    };
+    for (let id = 0; id < 3; id++) { h.mailbox(W9L, { role: "consumer", id, onRecord() {} }); w9mb(peer, W9L, { role: "producer", id }).push([1], 0); }
+    r.q = h.mailbox(W9L, { role: "producer", id: 3 }); w9mb(peer, W9L, { role: "consumer", id: 3, onRecord() {} });
+    for (const n of [16, 32]) {
+      h.frameChannel({ bytes: n }, { role: "consumer" });
+      const sab = new SharedArrayBuffer(16 + 2 * n + 64); fcs.push(sab);
+      h._onMessage({ data: { t: "lw:fc:sab", d: { sab, count: 2, byteLength: n } } });
+    }
+    h.call("x", 1, { timeout: 1000 }).then(() => { r.call = "ok"; }, () => { r.call = "rejected"; });   // the timer gives terminate() a clearTimeout()
+    h.on("u", () => {}); h.onRaw(() => {});
+  }
+  r.ctl = h.adoptCanvas(e2fake());
+  return r;
+}
+const w9fc = (r) => r.fcs.map((b) => new Int32Array(b)[3] & 1).join("");   // ENDED, per frameChannel producer
+const w9open = (r) => r.h.__lwMb.producer.size + "+" + r.h.__lwMb.consumer.size + " STATE " + r.sabs.map((b) => new Int32Array(b)[65]).join("") + " fcENDED " + w9fc(r);
+const W9ENDED = "stopped true spawned false ids 0+0 STATE 1111 fcENDED 11 call rejected canvas 0/0/0 sets 0,0,0 push 4";
+const w9state = async (E, r) => {
+  await e2flush();
+  return "stopped " + (r.w.stopped > 0) + " spawned " + r.h.spawned + " ids " + w9open(r) + " call " + r.call + " canvas " + E.live() + " sets " + w8f21sizes(r.h).join() + " push " + r.q.push([1], 0);
+};
+const w9once = (msg, f) => { let n = 0; return (w) => { if (!n++) { if (f) f(w); throw new Error(msg); } }; };
+const w9canvas = (w) => w.got.filter((t) => String(t).indexOf("lw:canvas") === 0).length;
+const w9skip = { skip: !SAB_OK };
+
+test("W9-E2-1. destroy() that threw once (worker.terminate() throws; it stops, then throws; clearTimeout throws): the error comes out, a second destroy() ends everything", w9skip, async () => {
+  const cells = {
+    "worker.terminate() throws": (E, H, msg) => { H.t = w9once(msg); },
+    "worker.terminate() stops, then throws": (E, H, msg) => { H.t = w9once(msg, (w) => { w.stopped++; }); },
+    "clearTimeout throws": (E, H, msg) => { const ct = globalThis.clearTimeout; let n = 0; globalThis.clearTimeout = (id) => { if (!n++) throw new Error(msg); ct(id); }; }
+  };
+  for (const [name, set] of Object.entries(cells)) await w9run(async (E, H) => {
+    const r = w9rig(E);
+    assert.equal(w9open(r) + " canvas " + E.live() + " sets " + w8f21sizes(r.h).join(), "1+3 STATE 0000 fcENDED 00 canvas 1/1/1 sets 8,1,2", name + ": control, all is open");
+    set(E, H, "w9 " + name);
+    assert.throws(() => r.h.destroy(), { message: "w9 " + name }, name + ": the foreign error comes out");
+    assert.equal(r.h.destroyed, true, name + ": destroyed after the first call");
+    r.h.destroy();
+    assert.equal(await w9state(E, r), W9ENDED, name + ": after the second destroy()");
+  });
+});
+
+test("W9-E2-2. worker.terminate() that always throws: each destroy() throws it again; the first one that gets through ends everything", w9skip, () => w9run(async (E, H) => {
+  const r = w9rig(E); let n = 0;
+  H.t = () => { throw new Error("w9 always " + ++n); };
+  for (let k = 1; k <= 3; k++) assert.throws(() => r.h.destroy(), { message: "w9 always " + k }, "destroy() " + k + " tries the worker again");
+  assert.equal(r.h.destroyed, true); assert.throws(() => r.h.spawn(), /destroy/i, "spawn() stays refused");
+  H.t = null; r.h.destroy();
+  assert.equal(await w9state(E, r), W9ENDED, "after the destroy() that got through");
+}));
+
+test("W9-E2-3. the frameChannel producers: told by the first destroy() though worker.terminate() threw; kept for the next one when telling them throws", w9skip, async () => {
+  await w9run(async (E, H) => {
+    const r = w9rig(E);
+    H.t = w9once("w9 stop");
+    assert.throws(() => r.h.destroy(), /w9 stop/);
+    assert.equal(w9fc(r), "11", "a: both are ENDED after the first destroy()");
+    assert.deepEqual(w8f21sizes(r.h), [0, 0, 0], "a: on(), onRaw() and the channels are cleared");
+  });
+  await w9run(async (E) => {
+    const r = w9rig(E), raw = r.h.onRaw; let n = 0;
+    r.h.onRaw = function (f) { if (++n < 3) throw new Error("w9 raw " + n); return raw.call(this, f); };
+    assert.throws(() => r.h.destroy(), { message: "w9 raw 2" }, "b: the newest error comes out");
+    assert.deepEqual(w8f21sizes(r.h), [0, 0, 2], "b: the handlers are gone, both channels are kept");
+    r.h.destroy();
+    assert.equal(await w9state(E, r), W9ENDED, "b: after the second destroy()");
+  });
+});
+
+test("W9-E2-4. terminate() that threw once: the second terminate() ends the canvas adoption too, 0/0/0", w9skip, () => w9run(async (E, H) => {
+  const r = w9rig(E);
+  H.t = w9once("w9 term");
+  assert.throws(() => r.h.terminate(), /w9 term/);
+  assert.equal(r.h.destroyed, false); assert.equal(E.live(), "1/1/1", "the first call did not reach the canvas");
+  assert.equal(r.h.terminate(), r.h);
+  assert.equal(E.live(), "0/0/0"); assert.equal(r.h.spawned, false); assert.equal(w9open(r), "0+0 STATE 1111 fcENDED 11");
+}));
+
+test("W9-E2-5. an adoption that terminate() has begun to end posts nothing (guard); after a terminate() that threw, a new adoptCanvas() ends it: 1/1/1", w9skip, async () => {
+  const poke = (E, r) => { E.win.fire("resize"); E.setHidden(!E.hidden); r.ctl.pause(); r.ctl.resume(); r.ctl.resize(); };
+  await w9run(async (E, H) => {
+    const r = w9rig(E), k0 = w9canvas(r.w); let ran = 0;
+    poke(E, r); assert.equal(w9canvas(r.w) - k0, 5, "control: a live adoption posts all five");
+    H.t = () => { ran++; poke(E, r); };
+    const k1 = w9canvas(r.w); r.h.terminate();
+    assert.equal(ran, 1); assert.equal(w9canvas(r.w) - k1, 0, "(guard) nothing from inside worker.terminate()");
+  });
+  await w9run(async (E) => {
+    const r = w9rig(E), ct = globalThis.clearTimeout; let n = 0;
+    globalThis.clearTimeout = (id) => { if (!n++) throw new Error("w9 ct"); ct(id); };
+    assert.throws(() => r.h.terminate(), /w9 ct/);
+    r.h.spawn(); const w2 = r.h._worker; assert.notEqual(w2, r.w);
+    poke(E, r); assert.equal(w9canvas(w2), 0, "(guard) nothing to the next worker");
+    r.h.adoptCanvas(e2fake());
+    assert.equal(E.live(), "1/1/1", "the new adoption only");
+  });
+});
+
+test("W9-E2-6. destroy() from inside a running destroy() returns at once", w9skip, async () => {
+  for (const [how, want] of [["destroy", 1], ["terminate", 2]]) await w9run(async (E, H) => {
+    const r = w9rig(E);
+    H.t = () => { r.h.destroy(); };
+    r.h[how](); H.t = null;
+    assert.equal(r.w.stopped, want, "a (guard): worker.terminate() always calls destroy(), from " + how + "()");
+    assert.equal(await w9state(E, r), W9ENDED, "a (guard): " + how + "() ended everything");
+  });
+  await w9run(async (E, H) => {
+    const r = w9rig(E), raw = r.h.onRaw, stop = w9once("w9 stop"); let calls = 0, ran = 0;
+    H.t = (w) => { calls++; stop(w); };
+    r.h.onRaw = function (f) { ran++; r.h.destroy(); return raw.call(this, f); };
+    assert.throws(() => r.h.destroy(), /w9 stop/);
+    assert.equal(ran, 2, "b: both channels were told, and each called destroy()");
+    assert.equal(calls, 1, "b: none of those calls started over");
+    r.h.destroy();
+    assert.equal(await w9state(E, r), W9ENDED, "b: after the second destroy()");
+  });
+});
+
+test("W9-E2-7. adoptCanvas() and terminate() from foreign code inside a teardown", w9skip, async () => {
+  await w9run(async (E, H) => {
+    const r = w9rig(E); let n = 0;
+    H.t = () => { if (!n++) r.h.adoptCanvas(e2fake()); };
+    r.h.destroy(); r.h.destroy();
+    assert.equal(E.live(), "0/0/0", "a: adopted inside worker.terminate(), ended by the second destroy()");
+  });
+  await w9run(async (E) => {
+    const r = w9rig(E), ct = globalThis.clearTimeout; let n = 0;
+    globalThis.clearTimeout = (id) => { ct(id); if (!n++) { r.h.spawn(); r.h.adoptCanvas(e2fake()); } };
+    r.h.terminate();
+    const w2 = r.h._worker; assert.ok(w2 && w2 !== r.w, "b: setup, a second worker");
+    assert.equal(E.live(), "1/1/1", "b (guard): the new adoption lives");
+    const k = w9canvas(w2); E.win.fire("resize");
+    assert.equal(w9canvas(w2) - k, 1, "b (guard): its resize reaches the second worker");
+  });
+  await w9run(async (E, H) => {
+    const r = w9rig(E), w = globalThis.window, rm = w.removeEventListener; let n = 0, err = null;
+    w.removeEventListener = (t, f) => { rm(t, f); if (!n++) { H.t = w9once("w9 inner"); try { r.h.terminate(); } catch (e) { err = e; } } };
+    r.h.adoptCanvas(e2fake());
+    assert.match(String(err), /w9 inner/, "c: setup, the inner terminate() threw");
+    assert.equal(E.live(), "0/0/0", "c (guard): the adoption that terminate() began to end is not wired");
+  });
+  await w9run(async (E, H) => {
+    const r = w9rig(E), w = globalThis.window, rm = w.removeEventListener; let n = 0, m = 0;
+    H.t = () => { if (!n++) r.h.terminate(); };
+    w.removeEventListener = (t, f) => { rm(t, f); if (!m++) r.h.spawn(); };
+    r.h.terminate();
+    const w2 = r.h._worker; assert.ok(w2 && w2 !== r.w, "d (guard): a worker spawned inside a nested terminate() stays the handle's");
+    r.h.destroy(); assert.equal(w2.stopped, 1, "d (guard): destroy() stops it");
+  });
+  // e: the adoption the new one displaced is not asked about here: nothing ends it, its listeners stay (as on 64dc30e0).
+  for (const how of ["terminate", "destroy"]) await w9run(async (E, H) => {
+    const r = w9rig(E), tag = "e" + (how === "terminate" ? " (guard)" : "") + ", " + how + "(): ", old = [...E.ros];
+    H.t = w9once("w9 e", () => { r.h.adoptCanvas(e2fake()); });
+    assert.throws(() => r.h[how](), /w9 e/);
+    const mine = [...E.ros].filter((o) => !old.includes(o)); assert.equal(mine.length, 1, tag + "setup, one new adoption");
+    const k = w9canvas(r.w); E.win.fire("resize");
+    assert.equal(w9canvas(r.w) - k, 1, tag + "adopted inside the worker.terminate() that threw, its resize reaches the worker");
+    r.h.destroy();
+    assert.equal(E.ros.has(mine[0]), false, tag + "the next destroy() ends that adoption");
+  });
+  await w9run(async (E, H) => {
+    const r = w9rig(E); let n = 0;
+    H.t = () => { if (!n++) { r.h.adoptCanvas(e2fake()); r.h.terminate(); throw new Error("w9 f"); } };
+    assert.throws(() => r.h.terminate(), /w9 f/);
+    r.h.destroy();
+    assert.equal(E.live(), "0/0/0", "f: an adoption made and ended by terminate() inside it does not hide the first one from the next destroy()");
+  });
+  for (const how of ["destroy", "terminate"]) await w9run(async (E) => {
+    const r = w9rig(E, true), pm = r.w.postMessage; let n = 0;
+    r.w.postMessage = function (d) { pm.call(this, d); if (!n++) r.h[how](); };
+    r.h.adoptCanvas(e2fake());
+    assert.equal(E.live(), "0/0/0", "g: the post() of the canvas called " + how + "(): nothing is wired");
+  });
+});
+
+test("W9-E2-8. destroy() at the end of the stack, then again: nothing is left open but what the first call was in the middle of", w9skip, () => w9run(async (E) => {
+  // Where the stack ends moves with V8's compile state, so this asks for "no such row", never for a count. Let through: the
+  // producer whose own end the first call was in (LEDGER E19; push() is 4 there) and a canvas end() the first call was in.
+  const bad = new Set(), rows = []; let threw = 0;
+  for (const bare of [false, true]) for (let pad = 0; pad < 48; pad++) for (let k = 0; k < 14; k++) {
+    E.win = e2listeners(); E.doc = e2listeners(); E.ros.clear(); E.hs.length = 0; E.tm.length = 0;
+    const r = w9rig(E, bare), h = r.h, a = h._cv; let left = k, res = null;
+    const f = () => { try { f(); } catch (e) { if (res !== null) return; if (left-- > 0) throw e; let err = "ok"; try { h.destroy(); } catch (e2) { err = e2.name; } res = err; } };
+    (function () { f(); }).apply(null, new Array(pad).fill(0));
+    if (res !== "ok") threw++;
+    const inEnd = a.end === null;   // the adoption's end() clears it first
+    if (!inEnd && h._cv !== a) bad.add("the adoption is forgotten, canvas " + E.live());
+    h.destroy();
+    if (r.w.stopped === 0 || h.spawned) bad.add("the worker runs");
+    if (!inEnd && E.live() !== "0/0/0") bad.add("canvas " + E.live());
+    if (w8f21sizes(h).join() !== "0,0,0") bad.add("sets " + w8f21sizes(h).join());
+    if (bare) continue;
+    if (w9fc(r) !== "11") bad.add("fcENDED " + w9fc(r));
+    if (h.__lwMb.consumer.size !== 0) bad.add(h.__lwMb.consumer.size + " consumers open");
+    if (r.q.push([1], 0) !== 4) bad.add("push() is not RETIRED");
+    rows.push(r);
+  }
+  await e2flush();
+  if (rows.some((r) => r.call !== "rejected")) bad.add("a call() is pending");
+  assert.ok(threw > 0, "control: some first calls ran out of stack");
+  assert.deepEqual([...bad], []);
+}));
+
+// ===========================================================================
 // W8-E4-qa-<n> (wave 8, lane E4 qa; lane Z unit e1): ported from .handoff/lanes-w8/E4/qa/boundary.test.mjs (QA-1 .. QA-6).
 // Expected values come from E2/PLAN.md, E3/PLAN-DELTA.md, E4/PLAN-DELTA.md (O12a-e) and the rulings Q-E3-1 ("Only an
 // untaken one"), Q-E4-1 ("Wait"), not from a run. The source's observation lines (obs) are dropped; the e2run rig is this file's.

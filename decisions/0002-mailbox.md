@@ -24,8 +24,9 @@ lossless path in the package today is `postMessage`. The pool measured that
 transport at ~1.1 KB/job on Node 26 and ~1.4 KB/job on Node 22
 (LiteWorkerPool `research/worker-set.md` E10, disclosed at
 `WorkerPool.js:397-398`). `Worker.js` contains no `Atomics.wait`,
-`Atomics.notify` or `Atomics.waitAsync` anywhere. (True on 2026-10-18. The lane's
-notify came with B1, waitAsync with B5b; there is still no `Atomics.wait`.)
+`Atomics.notify` or `Atomics.waitAsync` anywhere. (True on 2026-10-18. Since M3 the lane
+is a lossless path in shared memory; its notify came with B1, waitAsync with
+B5b; there is still no `Atomics.wait`.)
 
 Track M adds a lossless, bounded, allocation-free mailbox. The research is
 `RESEARCH.md`; the maintainer settled the design on 2026-10-18:
@@ -947,7 +948,8 @@ The window is opened by the first message of the consumer, as before (Amendment 
   (a microtask after `dispose()`): generation 1 pushes 111 with nobody there, then 0 x 12,
   nothing lost (test "B3b-2 BY2"); delivered n = 2, 4, 6 to the first consumer: then 4 x 12 once
   it is retired (test "B3b-2 BY1"). Tier MO rows `e1T1` and `fbT` are green (0 bad of
-  86,735 and of 386 orders; lanes-w3d/D/mo/fix/tier.log). On the build before they
+  86,735 and of 386 orders; lanes-w3d/D/mo/fix/tier.log; `e1T1` walks 89,292
+  orders since B5b, still 0 bad). On the build before they
   were red: 41,568 orders with 32 bad and 90 orders, all FULL for good (BT0,
   b3/bye/w3d/RESULT.md section 5). DETERMINISTIC.
 - A real worker (REPORTED; Chromium 156 on macOS, cross-origin isolated, one host,
@@ -1200,6 +1202,9 @@ or `destroy()` called within a few frames of it can still throw half way. Callin
 every consumer and every lane it had not reached. A producer it was ending can stay half ended: its
 id taken and its STATE 0, and after `terminate()` its listeners left (2026-12-19, Node v26.8.2, one run on 2f506166:
 104 of 672 such `terminate()` calls and 29 of 672 `destroy()` calls; 9ee37b9a: 85 and 23).
+In 1.6.0 (aa3d5bc) a second `destroy()` did nothing, so this was false for it: 460 of 672 left lanes
+open (ff9a4777). Fixed in wave 9 (LEDGER B41): the half-ended producer is what remains, 84 and 24 of
+672 (2026-12-22, Node v26.8.2, one run on 3e485e4f).
 
 ## Amendment W9-F24 (2026-12-22): a throw while the consumer handles an offer
 
