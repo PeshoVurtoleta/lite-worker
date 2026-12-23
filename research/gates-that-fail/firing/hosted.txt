@@ -1,0 +1,11 @@
+# made here: the verdict lines of two hosted nightly runs, one heading per run; no line changed
+== 49230761520 on 723a789
+firing C2-r (ubuntu-latest)	2026-12-14T06:55:21.9739445Z mb-firing C2-r: mutant fired 100/100, retired 0, correct fired 0/100, INVALID 0 -- DETERMINISTIC
+firing C1-r (macos-latest)	2026-12-14T07:03:13.7728470Z mb-firing C1-r: mutant fired 87/100, retired 13, correct fired 0/100, INVALID 0 -- REPORTED, the -s twin gates
+firing C1-r (ubuntu-latest)	2026-12-14T06:55:19.9897795Z mb-firing C1-r: mutant fired 100/100, retired 0, correct fired 0/100, INVALID 0 -- DETERMINISTIC
+firing C2-r (macos-latest)	2026-12-14T07:04:17.4167970Z mb-firing C2-r: mutant fired 100/100, retired 0, correct fired 0/100, INVALID 0 -- DETERMINISTIC
+== 49449006844 on ac52340
+firing C2-r (macos-latest)	UNKNOWN STEP	2026-12-15T02:46:05.0124040Z mb-firing C2-r: mutant fired 100/100, retired 0, correct fired 0/100, INVALID 0 -- DETERMINISTIC
+firing C1-r (macos-latest)	UNKNOWN STEP	2026-12-15T02:46:10.7524970Z mb-firing C1-r: mutant fired 88/100, retired 12, correct fired 0/100, INVALID 0 -- REPORTED, the -s twin gates
+firing C1-r (ubuntu-latest)	UNKNOWN STEP	2026-12-15T02:43:45.7781440Z mb-firing C1-r: mutant fired 99/100, retired 1, correct fired 0/100, INVALID 0 -- REPORTED, the -s twin gates
+firing C2-r (ubuntu-latest)	UNKNOWN STEP	2026-12-15T02:43:45.2241783Z mb-firing C2-r: mutant fired 100/100, retired 0, correct fired 0/100, INVALID 0 -- DETERMINISTIC

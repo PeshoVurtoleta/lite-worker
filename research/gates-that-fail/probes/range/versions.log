@@ -1,0 +1,15 @@
+quiet-lock: host PRELIMINARY (load1 39.94, baseline 1.34, 12 cores; load1 39.94 >= baseline 1.34 + 1)
+  T3 FAIL: T3: readInto leaked 1 torn frame(s) across a real thread -- the seqlock is BROKEN
+pinned: torture ok 4 of 5
+leak-only: torture ok 5 of 5
+  T3 FAIL: T3 T6-real shared: retention gate inconclusive over a real thread
+  T3 FAIL: T3 T6-real shared: retention gate inconclusive over a real thread
+  T3 FAIL: T3 T6-real shared: retention gate inconclusive over a real thread
+  T3 FAIL: T3 T6-real shared: retention gate inconclusive over a real thread
+  T3 FAIL: T3 T6-real shared: retention gate inconclusive over a real thread
+prof-only: torture ok 0 of 5
+  M9 FAIL: M9 L9 push/drain: isolate 0: bytesPerOp null
+  M9 FAIL: M9 L9 push/drain: isolate 0: bytesPerOp null
+  M9 FAIL: M9 L9 push/drain: isolate 0: bytesPerOp null
+  M9 FAIL: M9 L9 push/drain: isolate 0: bytesPerOp null
+both-long: torture ok 1 of 5

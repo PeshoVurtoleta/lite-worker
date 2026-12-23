@@ -1,0 +1,13 @@
+# made here: the count and the verdict of the first seven controls on the six wrong builds; build | the line, otherwise not changed
+r03-judge-fresh-600k | FT controls: 7 run, 0 wrong, ms=464
+r03-judge-fresh-600k | r03-judge-fresh-600k: SURVIVED
+r06-clock-only-on-good-reads | FT controls: 7 run, 0 wrong, ms=443
+r06-clock-only-on-good-reads | r06-clock-only-on-good-reads: SURVIVED
+r07-refused-counted-good | FT controls: 7 run, 0 wrong, ms=440
+r07-refused-counted-good | r07-refused-counted-good: SURVIVED
+r08-return-value-ignored | FT controls: 7 run, 0 wrong, ms=449
+r08-return-value-ignored | r08-return-value-ignored: SURVIVED
+r15-tear-ignored-past-1.4M | FT controls: 7 run, 0 wrong, ms=442
+r15-tear-ignored-past-1.4M | r15-tear-ignored-past-1.4M: SURVIVED
+r19-tear-only-if-fresh | FT controls: 7 run, 0 wrong, ms=337
+r19-tear-only-if-fresh | r19-tear-only-if-fresh: SURVIVED

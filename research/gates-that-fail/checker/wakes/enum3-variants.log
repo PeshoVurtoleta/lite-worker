@@ -1,0 +1,16 @@
+quiet-lock: host QUIET (load1 2.06, baseline 1.34, 12 cores)
+PP/D bound 0 | enumerator 100 | model 100 same set | constant 100 equal | walk() 100 same set
+PP/D bound 1 | enumerator 736 | model 736 same set | constant 736 equal | walk() 736 same set
+PP/D bound 2 | enumerator 3034 | model 3034 same set | constant 3034 equal | walk() 3034 same set
+PP/DD bound 1 | enumerator 12244 | model 12244 same set | constant 12244 equal | walk() 12244 same set
+PP/X bound 2 | enumerator 2731 | model 2731 same set | constant 2731 equal | walk() 2731 same set
+P/DX bound 2 | enumerator 2498 | model 2498 same set | constant 2498 equal | walk() 2498 same set
+msg+wake P/ bound 2 | enumerator 19 | model 19 same set | constant 0 DIFFERS | walk() 19 same set
+msg+wake PP/ bound 2 | enumerator 490 | model 490 same set | constant 0 DIFFERS | walk() 490 same set
+inPush PP/ bound 1 | enumerator 104 | model 104 same set | constant 0 DIFFERS | walk() 104 same set
+inPush PP/W bound 1 | enumerator 1220 | model 1220 same set | constant 0 DIFFERS | walk() 1220 same set
+task P/D bound 1 at once | enumerator 75 | model 75 same set | constant 0 DIFFERS | walk() 75 same set
+task P/D bound 2 at once | enumerator 380 | model 380 same set | constant 0 DIFFERS | walk() 380 same set
+task P/D bound 1 | enumerator 150 | model 150 same set | constant 0 DIFFERS | walk() 150 same set
+task P/D bound 1 at once | enumerator 198 | model 198 same set | constant 0 DIFFERS | walk() 198 same set
+8 rows WRONG

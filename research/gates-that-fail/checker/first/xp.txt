@@ -1,0 +1,19 @@
+quiet-lock: host PRELIMINARY (load1 16.19, baseline 1.34, 12 cores; load1 16.19 >= baseline 1.34 + 1)
+2026-12-13T05:31:33.503Z v26.8.2 w3bA-81ce2778.mjs mutant none preemptions <= 2
+steady2   schedules 4832 exhausted steps 142241 bad 0 0.1s 
+steady1   schedules 1567 exhausted steps 35612 bad 0 0.0s 
+handover  schedules 300000 CAPPED steps 8104304 bad 0 7.2s 
+replace   schedules 21482 exhausted steps 1194253 bad 0 0.7s 
+consEnds  schedules 625 exhausted steps 13044 bad 0 0.0s 
+seal      schedules 300000 CAPPED steps 9395208 bad 0 6.4s 
+2026-12-13T05:31:48.091Z v26.8.2 w3bA-81ce2778.mjs mutant publishFirst preemptions <= 2
+steady2   schedules 4832 exhausted steps 142241 bad 860 0.1s not a prefix: codes 0,0,1,0,0 got 1,2,1,5 | P2 P. P. P. P2 P. P. P. P2 P. P. P2 C2 C. C. C. C. C. C. C2 C. P. P. C2 C. C. C. P. P. 
+2026-12-13T05:31:48.280Z v26.8.2 w3bA-81ce2778.mjs mutant headFirst preemptions <= 2
+steady1   schedules 1567 exhausted steps 35612 bad 197 0.1s not a prefix: codes 0,1,0,0 got 3,3,4 | P2 P. P. P. P2 P. P. P2 C2 C. C. C. P. P. P. P. C. C2 C. C. C. C2 C. 
+2026-12-13T05:31:48.390Z v26.8.2 w3bA-81ce2778.mjs mutant noFbn preemptions <= 2
+handover  schedules 300000 CAPPED steps 7676249 bad 264775 9.2s lost: codes 1,1,0,0 got 3 | P2 P2 Pm P. P2 P. C2 C2 Cm C. C. C. C. C. C. C. C. Cm Cm Pm 
+2026-12-13T05:31:57.616Z v26.8.2 w3bA-81ce2778.mjs mutant sealFbnFirst preemptions <= 2
+seal      schedules 300000 CAPPED steps 9402164 bad 275 7.7s not a prefix: codes 1,0,0 got 3 | P2 Pm P. P2 P. C2 Cm C. C. C. C. C. C. C. C. C4 C. Pm P. P. P2 P. P. P. C. C. C. C. C2 C. C. C. C. Cm Cm 
+2026-12-13T05:32:05.391Z v26.8.2 head-626e4413.mjs mutant none preemptions <= 2
+replace   schedules 10052 exhausted steps 401232 bad 10052 0.4s stuck: codes 0,0,1,1 got 1,2 | P2 P. P. P. P2 P. P. P. P3 P. P. P1 P. P. P. P. P. P. P. P. P. P. P. P. P. P. P. P. P. P2 C2 C. C. C. C. C. C. C2 C. Cm 
+ql-wait-run: rc=0 (lite-worker main P3 schedules)

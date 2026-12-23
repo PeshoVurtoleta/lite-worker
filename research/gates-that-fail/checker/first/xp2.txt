@@ -1,0 +1,12 @@
+quiet-lock: host PRELIMINARY (load1 4.36, baseline 1.34, 12 cores; load1 4.36 >= baseline 1.34 + 1)
+2026-12-13T05:34:22.223Z v26.8.2 w3bA-81ce2778.mjs mutant none preemptions <= 2
+handover  schedules 3368526 exhausted steps 100988778 bad 0 101.7s 
+2026-12-13T05:36:03.994Z v26.8.2 w3bA-81ce2778.mjs mutant none preemptions <= 2
+seal      schedules 12000000 CAPPED steps 411000250 bad 0 305.4s 
+2026-12-13T05:41:09.432Z v26.8.2 w3bA-81ce2778.mjs mutant none preemptions <= 4
+steady2   schedules 141474 exhausted steps 4267895 bad 0 3.8s 
+2026-12-13T05:41:13.258Z v26.8.2 w3bA-81ce2778.mjs mutant none preemptions <= 5
+steady1   schedules 71390 exhausted steps 1701441 bad 0 1.9s 
+2026-12-13T05:41:15.215Z v26.8.2 w3bA-81ce2778.mjs mutant none preemptions <= 5
+consEnds  schedules 21415 exhausted steps 461393 bad 0 0.5s 
+ql-wait-run: rc=0 (lite-worker main P3 deeper)

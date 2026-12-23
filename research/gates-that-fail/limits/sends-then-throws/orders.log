@@ -1,0 +1,14 @@
+# cut copy: the host and build lines, the self-check and the rows of a post() that sends and then throws; scrubbed copy: checkout path x1, temporary path x1, private folder name x1 replaced by a <placeholder>; nothing else changed
+quiet-lock: host PRELIMINARY (load1 3.26, baseline 1.34, 12 cores; load1 3.26 >= baseline 1.34 + 1)
+81ce27788d25fd7b62c5cc91a4345c5976bb7be7911aad25a2318fdaf30e3d76  <tmp>/tmp.WlGYW0SCXg/clean/Worker.js
+Sun Dec 13 16:03:26 EET 2026
+v26.8.2
+16:03  up 16:09, 8 users, load averages: 3.26 2.87 2.33
+ea637a26f5d2a90b90463896c556a5e54f26f5ebc7edddabcf7bbb4978b4cfdc  test/torture.mjs
+fd05f14d01e7249e1b6b5160958500a9f62cf8865056aa80fc3063877bb668e4  test/torture/mb-orders.mjs
+51f9f3a332b7ca47ac9397056b8261327edf7bd0cedb32a4468816368e9b0c9c  test/torture/mb-orders-thread.mjs
+9f99d99db37e7e6acbd4803aa529f92a65631a50f01f90c69b99e74fb921983f  <suite>/LiteWorker/<private>/lanes-w3c/A/snap-final/Worker.js
+    MO self-check: judging ok, replay ok, fixed text PP/D bound 0 100 orders, PP/D bound 1 736 orders, PP/D bound 2 3034 orders, PP/DD bound 1 12244 orders, 0.3 s
+    MO recAfter    8372 orders exhausted, bound 2, 169703 steps, red: 3727 bad (3727 order), 0.2 s
+    MO recAfterRef 495 orders exhausted, bound 2, 5019 steps, red: 29 bad (29 order), 0.0 s
+recAfter rc 0

@@ -1,0 +1,43 @@
+quiet-lock: host QUIET (load1 2.33, baseline 1.34, 12 cores)
+base cache armed cacheArmed batchAll batch32 all32
+node v26.8.2 Apple M4 Pro load 2.33 2.24 2.42 2026-12-12T04:53:26.246Z K 9 N 2000000
+W 4 CAP 1024 consumer work 0
+  base        ns/rec med 53.8 min 49.5 max 57.1 | vs base med ratio 1.00 | FULL/rec 0.00 | rec/drain 1.2
+  cache       ns/rec med 65.0 min 55.9 max 79.6 | vs base med ratio 1.19 | FULL/rec 0.00 | rec/drain 1.1
+  armed       ns/rec med 54.4 min 51.1 max 65.3 | vs base med ratio 1.03 | FULL/rec 0.00 | rec/drain 1.1
+  cacheArmed  ns/rec med 29.0 min 26.9 max 38.2 | vs base med ratio 0.56 | FULL/rec 0.00 | rec/drain 1.6
+  batchAll    ns/rec med 74.8 min 55.0 max 96.7 | vs base med ratio 1.41 | FULL/rec 0.00 | rec/drain 1.1
+  batch32     ns/rec med 66.4 min 59.8 max 74.3 | vs base med ratio 1.28 | FULL/rec 0.00 | rec/drain 1.1
+  all32       ns/rec med 27.7 min 25.3 max 31.8 | vs base med ratio 0.53 | FULL/rec 0.00 | rec/drain 1.8
+W 4 CAP 1024 consumer work 20
+  base        ns/rec med 146.4 min 145.2 max 147.2 | vs base med ratio 1.00 | FULL/rec 7.84 | rec/drain 1022.0
+  cache       ns/rec med 146.5 min 145.7 max 147.1 | vs base med ratio 1.00 | FULL/rec 7.40 | rec/drain 1022.0
+  armed       ns/rec med 146.7 min 145.7 max 149.7 | vs base med ratio 1.00 | FULL/rec 8.02 | rec/drain 1022.0
+  cacheArmed  ns/rec med 146.6 min 145.5 max 149.0 | vs base med ratio 1.00 | FULL/rec 7.63 | rec/drain 1022.0
+  batchAll    ns/rec med 143.7 min 141.8 max 144.8 | vs base med ratio 0.98 | FULL/rec 11.58 | rec/drain 511.9
+  batch32     ns/rec med 144.2 min 143.3 max 144.6 | vs base med ratio 0.98 | FULL/rec 11.37 | rec/drain 991.6
+  all32       ns/rec med 144.2 min 143.4 max 145.5 | vs base med ratio 0.99 | FULL/rec 11.44 | rec/drain 991.6
+W 16 CAP 1024 consumer work 0
+  base        ns/rec med 51.3 min 49.4 max 54.6 | vs base med ratio 1.00 | FULL/rec 0.00 | rec/drain 1.0
+  cache       ns/rec med 48.2 min 46.4 max 64.8 | vs base med ratio 0.96 | FULL/rec 0.00 | rec/drain 1.0
+  armed       ns/rec med 49.9 min 48.6 max 58.4 | vs base med ratio 0.98 | FULL/rec 0.00 | rec/drain 1.0
+  cacheArmed  ns/rec med 39.2 min 37.9 max 44.6 | vs base med ratio 0.75 | FULL/rec 0.00 | rec/drain 1.0
+  batchAll    ns/rec med 57.0 min 54.4 max 67.4 | vs base med ratio 1.13 | FULL/rec 0.00 | rec/drain 1.0
+  batch32     ns/rec med 56.5 min 54.3 max 71.2 | vs base med ratio 1.12 | FULL/rec 0.00 | rec/drain 1.0
+  all32       ns/rec med 40.1 min 39.7 max 41.9 | vs base med ratio 0.77 | FULL/rec 0.00 | rec/drain 1.0
+W 4 CAP 64 consumer work 0
+  base        ns/rec med 53.7 min 46.6 max 55.5 | vs base med ratio 1.00 | FULL/rec 0.02 | rec/drain 1.1
+  cache       ns/rec med 64.6 min 58.5 max 95.3 | vs base med ratio 1.22 | FULL/rec 0.03 | rec/drain 1.0
+  armed       ns/rec med 53.0 min 50.7 max 60.2 | vs base med ratio 1.01 | FULL/rec 0.02 | rec/drain 1.0
+  cacheArmed  ns/rec med 34.3 min 31.0 max 51.2 | vs base med ratio 0.71 | FULL/rec 0.02 | rec/drain 1.3
+  batchAll    ns/rec med 68.0 min 61.6 max 84.4 | vs base med ratio 1.32 | FULL/rec 0.03 | rec/drain 1.1
+  batch32     ns/rec med 66.5 min 59.8 max 99.9 | vs base med ratio 1.24 | FULL/rec 0.02 | rec/drain 1.1
+  all32       ns/rec med 32.2 min 25.1 max 44.7 | vs base med ratio 0.60 | FULL/rec 0.02 | rec/drain 1.6
+load end 2.67 2.35 2.45
+mono i32 lane ns/rec med 28.54 min 28.10 max 28.76
+poly i32 lane ns/rec med 31.49 min 31.37 max 31.69
+mono i32 lane ns/rec med 29.79 min 29.09 max 30.01
+poly i32 lane ns/rec med 31.41 min 31.31 max 31.79
+mono i32 lane ns/rec med 27.59 min 27.45 max 27.96
+poly i32 lane ns/rec med 31.53 min 31.38 max 31.92
+ql-wait-run: rc=0 (lite-worker claim probe)

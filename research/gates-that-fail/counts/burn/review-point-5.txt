@@ -1,0 +1,3 @@
+# cut copy: point 5 of a review of the bench, its two lines. Probes of 3 to 5 rounds, host PRELIMINARY; the probes' own output was not kept; no line changed
+5. DESIGN browser-side.mjs:30 -- consumer burn is blind where the producer's copy sets the rate (Firefox S64-4K-full: burn 390 in the consumer 0.89 to 0.95,
+   in the producer 0.57 to 0.58); F1 / F2 in browsers read 0.31 to 0.54, under the aim. -> C12

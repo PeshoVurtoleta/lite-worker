@@ -1,0 +1,50 @@
+host PRELIMINARY (load1 2.84, baseline 1.34, 12 cores; load1 2.84 >= baseline 1.34 + 1) | load now 2.84 13.04 11.16 | node v26.8.2 | 2026-12-12T22:02:54.376Z
+
+== mailbox TF (default tiers) rounds=20 base=var load1=1.80
+push       var          median 18.494 ns  range 17.812..19.928  paired ratio median 1.000 [1.000..1.000] slower 0/20
+push       varAA        median 18.529 ns  range 17.609..19.643  paired ratio median 1.002 [0.965..1.039] slower 11/20
+push       const        median 18.616 ns  range 18.239..20.884  paired ratio median 1.012 [0.980..1.058] slower 12/20
+push       tdzonly      median 18.804 ns  range 18.331..20.406  paired ratio median 1.020 [0.987..1.052] slower 16/20
+push       blockonly    median 18.911 ns  range 18.026..21.138  paired ratio median 1.030 [0.977..1.090] slower 15/20
+push       flat         median 18.656 ns  range 18.026..22.023  paired ratio median 1.013 [0.976..1.071] slower 14/20
+push       CONTROL      median 27.308 ns  range 26.316..30.233  paired ratio median 1.497 [1.416..1.577] slower 20/20
+drain      var          median 5.936 ns  range 5.758..5.992  paired ratio median 1.000 [1.000..1.000] slower 0/20
+drain      varAA        median 5.941 ns  range 5.727..6.022  paired ratio median 0.997 [0.971..1.028] slower 8/20
+drain      const        median 5.951 ns  range 5.849..5.992  paired ratio median 1.004 [0.997..1.025] slower 16/20
+drain      tdzonly      median 5.885 ns  range 5.819..5.961  paired ratio median 0.998 [0.979..1.016] slower 10/20
+drain      blockonly    median 5.971 ns  range 5.778..6.459  paired ratio median 1.007 [1.000..1.032] slower 16/20
+drain      flat         median 5.859 ns  range 5.798..5.961  paired ratio median 0.998 [0.979..1.009] slower 8/20
+drain      CONTROL      median 15.172 ns  range 14.923..15.422  paired ratio median 2.571 [2.534..2.625] slower 20/20
+
+== mailbox Maglev top (--no-turbofan) rounds=8 base=var load1=1.68
+push       var          median 21.291 ns  range 20.874..21.952  paired ratio median 1.000 [1.000..1.000] slower 0/8
+push       varAA        median 22.380 ns  range 21.495..22.502  paired ratio median 1.050 [1.003..1.075] slower 8/8
+push       const        median 22.786 ns  range 21.566..23.244  paired ratio median 1.067 [0.987..1.102] slower 7/8
+drain      var          median 6.449 ns  range 6.368..6.500  paired ratio median 1.000 [1.000..1.000] slower 0/8
+drain      varAA        median 6.470 ns  range 6.388..6.480  paired ratio median 1.002 [0.992..1.016] slower 5/8
+drain      const        median 6.444 ns  range 6.388..6.531  paired ratio median 1.003 [0.995..1.006] slower 7/8
+
+== mailbox Sparkplug top (--no-turbofan --no-maglev) rounds=8 base=var load1=1.58
+push       var          median 97.509 ns  range 96.059..97.921  paired ratio median 1.000 [1.000..1.000] slower 0/8
+push       varAA        median 96.588 ns  range 95.032..98.490  paired ratio median 0.997 [0.975..1.018] slower 4/8
+push       const        median 102.503 ns  range 98.134..104.716  paired ratio median 1.052 [1.007..1.090] slower 8/8
+drain      var          median 37.964 ns  range 37.659..38.381  paired ratio median 1.000 [1.000..1.000] slower 0/8
+drain      varAA        median 37.893 ns  range 36.967..38.137  paired ratio median 0.996 [0.972..1.008] slower 2/8
+drain      const        median 38.717 ns  range 38.381..38.930  paired ratio median 1.020 [1.000..1.032] slower 8/8
+
+== post() stub worker rounds=20 base=var load1=1.58
+post       var          median 1.147 ns  range 1.128..1.148  paired ratio median 1.000 [1.000..1.000] slower 0/20
+post       varAA        median 1.124 ns  range 1.105..1.138  paired ratio median 0.980 [0.979..0.992] slower 0/20
+post       hvar         median 1.405 ns  range 1.370..1.405  paired ratio median 1.224 [1.214..1.233] slower 20/20
+
+== micro cases rounds=20 base=cases-var load1=1.52
+modConst   cases-var    median 1.554 ns  range 1.554..1.555  paired ratio median 1.000 [1.000..1.000] slower 0/20
+modConst   cases-varAA  median 1.554 ns  range 1.554..1.588  paired ratio median 1.000 [1.000..1.000] slower 11/20
+modConst   cases-let    median 1.109 ns  range 1.109..1.109  paired ratio median 0.713 [0.713..0.714] slower 0/20
+modReads   cases-var    median 2.013 ns  range 2.011..2.014  paired ratio median 1.000 [1.000..1.000] slower 0/20
+modReads   cases-varAA  median 2.013 ns  range 2.011..2.014  paired ratio median 1.000 [0.999..1.001] slower 11/20
+modReads   cases-let    median 1.708 ns  range 1.620..2.111  paired ratio median 0.849 [0.840..0.857] slower 1/20
+closAssign cases-var    median 1.289 ns  range 1.282..1.469  paired ratio median 1.000 [1.000..1.000] slower 0/20
+closAssign cases-varAA  median 1.292 ns  range 1.261..1.304  paired ratio median 0.998 [0.983..1.007] slower 8/20
+closAssign cases-let    median 1.352 ns  range 1.328..1.484  paired ratio median 1.039 [1.024..1.149] slower 19/20
+end load 1.52 9.93 10.15

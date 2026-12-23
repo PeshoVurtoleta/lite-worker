@@ -1,0 +1,11 @@
+# cut copy: the line of the pinned control in each of 10 runs; no line changed
+[   720 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   702 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   705 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   715 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   726 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   722 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   728 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   717 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   732 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0
+[   713 ms]     M7 retention control pinned: cycles=64 tracked=192 delivered=128 size=2 collected=190 findings=0 warnings=0 listeners=0 lane ids=0 live workers=0

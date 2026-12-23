@@ -1,0 +1,39 @@
+node v22.23.5
+new asLanded                 pending 0 alive 1 index 4095 tx.d null
+✔ new asLanded (209.6ms)
+new helper                   pending 0 alive 0 index  tx.d null
+✔ new helper (225.391174ms)
+new helper+noEngine          pending 0 alive 1 index 4095 tx.d null
+✔ new helper+noEngine (195.540729ms)
+base asLanded                pending 4096 alive 4096 index 0,1,2 tx.d kept
+✔ base asLanded (222.154288ms)
+base helper                  pending 4096 alive 4096 index 0,1,2 tx.d kept
+✔ base helper (239.955287ms)
+base helper+noEngine         pending 0 alive 1 index 4095 tx.d null
+✔ base helper+noEngine (198.640953ms)
+c_callFin asLanded           pending 0 alive 1 index 4095 tx.d kept
+✔ c_callFin asLanded (236.85463ms)
+c_callFin helper             pending 0 alive 1 index 4095 tx.d kept
+✔ c_callFin helper (225.632646ms)
+c_callFin helper+noEngine    pending 0 alive 1 index 4095 tx.d null
+✔ c_callFin helper+noEngine (206.671116ms)
+c_callCatch asLanded         pending 4096 alive 4096 index 0,1,2 tx.d null
+✔ c_callCatch asLanded (247.94228ms)
+c_callCatch helper           pending 4096 alive 4096 index 0,1,2 tx.d null
+✔ c_callCatch helper (238.054762ms)
+c_callCatch helper+noEngine  pending 0 alive 1 index 4095 tx.d null
+✔ c_callCatch helper+noEngine (196.761556ms)
+c_callTimer asLanded         pending 0 alive 4096 index 0,1,2 tx.d null
+✔ c_callTimer asLanded (245.597683ms)
+c_callTimer helper           pending 0 alive 4096 index 0,1,2 tx.d null
+✔ c_callTimer helper (241.417241ms)
+c_callTimer helper+noEngine  pending 0 alive 1 index 4095 tx.d null
+✔ c_callTimer helper+noEngine (209.260631ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 62963.572012

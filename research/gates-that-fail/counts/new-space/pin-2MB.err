@@ -1,0 +1,42 @@
+    T3 hostile: ops=1000000 readInto-snaps=998112 torn=1110914 torn-frames-leaked=0
+    T3 T6-real(shared): 0.00 B/op over a real thread, verdict=pass n=1
+    T6 transfer: 0.01 B/op, verdict=pass n=1
+    T6 shared: 0.00 B/op, verdict=pass n=1
+    T9 T6 read control: 290.16 B/op, verdict=fail n=1
+    T9 T6 Set control: 25.80 B/op, 102000 entries kept, verdict=fail n=1
+    T9 T6 12 B/op control: 12.00 B/op, 76500 doubles kept, verdict=fail n=1
+    M9 L9 push/drain: B/op=0.00/0.00/0.00/0.00/0.00 verdict=pass/pass/pass/pass/pass moved=102000/159997/159969/160133/160238 n=1/1/1/1/1 largest n=1
+    M9 L9 drain/push: B/op=0.00/0.01/0.01/0.01/0.01 verdict=pass/pass/pass/pass/pass moved=642734/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 L9 drain/push kept: B/op=19.66/19.66/19.66/19.66/19.66 verdict=fail/fail/fail/fail/fail moved=746982/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 L9 slab push/drain: B/op=0.00/0.01/0.01/0.01/0.01 verdict=pass/pass/pass/pass/pass moved=102000/163865/163657/163631/163866 n=1/1/1/1/1 largest n=1
+    M9 L9 slab drain/push: B/op=0.00/0.00/0.00/0.00/0.00 verdict=pass/pass/pass/pass/pass moved=981226/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 L9 slab drain/push kept: B/op=19.66/19.66/19.66/19.66/19.66 verdict=fail/fail/fail/fail/fail moved=1309878/102000/102000/102000/102000 n=1/1/1/1/1 largest n=1
+    M9 GC box under L9's gate: B/op=0.00/0.00 verdict=pass/pass n=1/1 largest n=1
+    M9 L9: reports judged 30+2, lane ids after dispose() 0,0,0,0
+    T3 retention child: 7 of 7 gates reported in 1.5 s
+    T3 T6-real(transfer): 20000 real transfers, heap delta -14.7 KiB (-0.8 B/transfer, coarse)
+  T3 ok
+    T6: read in the retention child, its lines are under T3
+  T6 ok
+    T9 read-again rule: 6 of 6 rows ran on lite-gc-profiler 1.16.0, bad=0
+    T9 child checks: 33 of 33 rows ran, bad=0
+    T9 T6 controls: read in the retention child, their lines are under T3
+    T9 seqlock-control: ops=300000 readInto-snaps=300000 torn-frames-caught=4681
+  T9 ok
+    M9 L9: read in the retention child, its lines are under T3
+    M9 models: clean=4 controls=30 bad=0
+    M9 GC ok-i32: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC ok-f64: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC reread: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC full: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC empty: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC armed: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC retired: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC slab-i32: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC slab-f64: hits=4000000/4000000 minor=0/0 major=0/0 other=0/0 marks=2/2 warm=1/1 turns=2/2
+    M9 GC box: hits=4000000/4000000 minor=30/30 major=0/0 other=0/0 marks=2/2 warm=8/8 turns=2/2
+    M9 GC object: hits=4000000/4000000 minor=61/61 major=0/0 other=0/0 marks=2/2 warm=8/8 turns=2/2
+    M9 gc child: 1 of 1 gates reported in 2.0 s
+  M9 FAIL: M9 GC box: isolate 0: minor 30 < 41 (new space is not 1 MB); isolate 1: minor 30 < 41 (new space is not 1 MB)
+    replay: TORTURE_SEED=439041101
+GATE leak=size 0/0 findings=0 warnings=0 | gc major=0 minor=0 maxMs=0.00 | alloc=0.01 B/op

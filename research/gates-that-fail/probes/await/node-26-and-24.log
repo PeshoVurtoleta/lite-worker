@@ -1,0 +1,94 @@
+# scrubbed copy: checkout path x2, private folder name x2, name of a virtual machine x2 replaced by a <placeholder>; nothing else changed
+quiet-lock: host QUIET (load1 1.67, baseline 1.34, 12 cores)
+5ace0b4e  Worker.js
+0e1836b3  test/Worker.test.js
+27fc07c9  test/handle-child.mjs
+== probe, host
+node v26.8.2
+new asLanded                 pending 0 alive 0 index  tx.d null
+new helper                   pending 0 alive 0 index  tx.d null
+new helper+noEngine          pending 0 alive 0 index  tx.d null
+base asLanded                pending 4096 alive 4096 index 0,1,2 tx.d kept
+base helper                  pending 4096 alive 4096 index 0,1,2 tx.d kept
+base helper+noEngine         pending 0 alive 0 index  tx.d null
+c_callFin asLanded           pending 0 alive 1 index 4095 tx.d kept
+c_callFin helper             pending 0 alive 1 index 4095 tx.d kept
+c_callFin helper+noEngine    pending 0 alive 0 index  tx.d null
+c_callCatch asLanded         pending 4096 alive 4096 index 0,1,2 tx.d null
+c_callCatch helper           pending 4096 alive 4096 index 0,1,2 tx.d null
+c_callCatch helper+noEngine  pending 0 alive 0 index  tx.d null
+c_callTimer asLanded         pending 0 alive 4096 index 0,1,2 tx.d null
+c_callTimer helper           pending 0 alive 4096 index 0,1,2 tx.d null
+c_callTimer helper+noEngine  pending 0 alive 0 index  tx.d null
+== A11 on new / base / r16 / controls
+-- Worker.js
+# pass 4
+# fail 0
+-- Worker-9ce3052-1aa1f9f3.js
+not ok 1 - A11a. consumer offered a SharedArrayBuffer that is too short: RangeError, stays on the ring, a good offer attaches
+not ok 2 - A11b. consumer dispose() with a throwing off(): its error comes out, the second off() ran once, mode transfer
+not ok 3 - A11d. consumer dispose() in shared mode with a throwing off(): its error comes out, the SharedArrayBuffer is released
+not ok 4 - A11c. a raw off() that throws at the attach: its error comes out, mode shared, dispose() throws nothing, raw off() ran once in all
+# pass 0
+# fail 4
+-- r16_dispOffsFirst.js
+not ok 3 - A11d. consumer dispose() in shared mode with a throwing off(): its error comes out, the SharedArrayBuffer is released
+# pass 3
+# fail 1
+-- c_P7disp.js
+not ok 2 - A11b. consumer dispose() with a throwing off(): its error comes out, the second off() ran once, mode transfer
+not ok 3 - A11d. consumer dispose() in shared mode with a throwing off(): its error comes out, the SharedArrayBuffer is released
+# pass 2
+# fail 2
+-- A13 c_callFin
+not ok 1 - A13. 4,096 failing call()s with timeout 60000: no pending entry, no payload alive after three settles
+# pass 0
+# fail 1
+-- A13 c_callCatch
+not ok 1 - A13. 4,096 failing call()s with timeout 60000: no pending entry, no payload alive after three settles
+# pass 0
+# fail 1
+-- A13 c_callTimer
+not ok 1 - A13. 4,096 failing call()s with timeout 60000: no pending entry, no payload alive after three settles
+# pass 0
+# fail 1
+== whole file, host
+# tests 68
+# pass 68
+# fail 0
+probe22 rc 0
+node v22.23.5
+new asLanded                 pending 0 alive 1 index 4095 tx.d null
+new helper                   pending 0 alive 0 index  tx.d null
+new helper+noEngine          pending 0 alive 1 index 4095 tx.d null
+base asLanded                pending 4096 alive 4096 index 0,1,2 tx.d kept
+base helper                  pending 4096 alive 4096 index 0,1,2 tx.d kept
+base helper+noEngine         pending 0 alive 1 index 4095 tx.d null
+c_callFin asLanded           pending 0 alive 1 index 4095 tx.d kept
+c_callFin helper             pending 0 alive 1 index 4095 tx.d kept
+c_callFin helper+noEngine    pending 0 alive 1 index 4095 tx.d null
+c_callCatch asLanded         pending 4096 alive 4096 index 0,1,2 tx.d null
+c_callCatch helper           pending 4096 alive 4096 index 0,1,2 tx.d null
+c_callCatch helper+noEngine  pending 0 alive 1 index 4095 tx.d null
+c_callTimer asLanded         pending 0 alive 4096 index 0,1,2 tx.d null
+c_callTimer helper           pending 0 alive 4096 index 0,1,2 tx.d null
+c_callTimer helper+noEngine  pending 0 alive 1 index 4095 tx.d null
+again 1 rc 0
+new asLanded                 pending 0 alive 1 index 4095 tx.d null
+new helper                   pending 0 alive 0 index  tx.d null
+new helper+noEngine          pending 0 alive 1 index 4095 tx.d null
+again 2 rc 0
+new asLanded                 pending 0 alive 1 index 4095 tx.d null
+new helper                   pending 0 alive 0 index  tx.d null
+new helper+noEngine          pending 0 alive 1 index 4095 tx.d null
+again 3 rc 0
+new asLanded                 pending 0 alive 1 index 4095 tx.d null
+new helper                   pending 0 alive 0 index  tx.d null
+new helper+noEngine          pending 0 alive 1 index 4095 tx.d null
+ℹ tests 68 ℹ suites 0 ℹ pass 68 ℹ fail 0 ℹ cancelled 0 ℹ skipped 0 ℹ todo 0 ℹ duration_ms 4651.53941 
+linux-repro: rc=0 file=test/Worker.test.js commit=e3c1aaa node=v22.23.5 vm=<vm> evidence=<suite>/LiteWorker/<private>/lanes-w3e/F/rvw1/fix22
+fix22 rc 0
+ℹ tests 68 ℹ suites 0 ℹ pass 68 ℹ fail 0 ℹ cancelled 0 ℹ skipped 0 ℹ todo 0 ℹ duration_ms 4560.398583 
+linux-repro: rc=0 file=test/Worker.test.js commit=e3c1aaa node=v24.23.0 vm=<vm> evidence=<suite>/LiteWorker/<private>/lanes-w3e/F/rvw1/fix24
+fix24 rc 0
+exit 0

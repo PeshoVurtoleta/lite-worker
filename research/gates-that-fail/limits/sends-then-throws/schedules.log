@@ -1,0 +1,33 @@
+head.mjs seeds 200000 bad 62110 {"push":4887104,"full":1318207,"thr":210160,"nestRec":128982,"attIn":0,"copy":442767,"disp":45126,"attached":4445412,"maxDepth":6,"lt":68471} 
+    {"end #":59374,"lost #":2278,"order":458} {"end #":1,"lost #":193,"order":3340}
+    LT cap 2 gate 4 | 1 throws: 5 (seed 2244)
+    LT cap 2 gate -1 | 1 throws: 3 (seed 113)
+    LT cap 4 gate -1 | 1 throws: 5 (seed 282)
+    LT cap 4 gate 4 | 1 throws: 9 (seed 10771)
+    LT cap 1 gate -1 | 1 throws: 2 (seed 518)
+    LT cap 1 gate 4 | 1 throws: 3 (seed 18219)
+    LT cap 2 gate 5 | 1 throws: 3 (seed 44889)
+    LT cap 4 gate 5 | 1 throws: 4 (seed 526)
+    LT cap 1 gate 5 | 1 throws: 2 (seed 116862)
+head.mjs seeds 200000 bad 63091 {"push":4892695,"full":1375053,"thr":211637,"nestRec":132266,"attIn":0,"copy":444554,"disp":45279,"attached":4442328,"maxDepth":6,"lt":94227} 
+    {"end #":60400,"lost #":2257,"order":434} {"end #":1,"lost #":193,"order":2267}
+    LT cap 2 gate -1 | 2 throws: 4 (seed 599); 1 throws: 3 (seed 19)
+    LT cap 4 gate -1 | 2 throws: 6 (seed 310); 1 throws: 5 (seed 529)
+    LT cap 2 gate 4 | 1 throws: 5 (seed 3371); 2 throws: 5 (seed 101152)
+    LT cap 1 gate -1 | 1 throws: 2 (seed 12); 2 throws: 3 (seed 6247)
+    LT cap 4 gate 4 | 2 throws: 9 (seed 33036); 1 throws: 9 (seed 10058)
+    LT cap 1 gate 4 | 1 throws: 3 (seed 18219); 2 throws: 4 (seed 125686)
+    LT cap 2 gate 5 | 1 throws: 3 (seed 191866); 2 throws: 3 (seed 79264)
+    LT cap 4 gate 5 | 2 throws: 6 (seed 89291); 1 throws: 5 (seed 90253)
+    LT cap 1 gate 5 | 1 throws: 2 (seed 93364); 2 throws: 1 (seed 10472)
+head.mjs seeds 200000 bad 63233 {"push":4898540,"full":1393621,"thr":212893,"nestRec":134854,"attIn":0,"copy":446519,"disp":45317,"attached":4442050,"maxDepth":6,"lt":110693} 
+    {"end #":60574,"lost #":2227,"order":432} {"end #":1,"lost #":193,"order":458}
+    LT cap 2 gate -1 | 2 throws: 4 (seed 434); 1 throws: 3 (seed 19); 3 throws: 5 (seed 3734); 4 throws: 5 (seed 34784); 5 throws: 5 (seed 79609); 6 throws: 4 (seed 31908)
+    LT cap 2 gate 4 | 1 throws: 5 (seed 3371); 2 throws: 5 (seed 12736); 3 throws: 5 (seed 56859); 4 throws: 4 (seed 21822); 5 throws: 4 (seed 76204)
+    LT cap 1 gate -1 | 1 throws: 2 (seed 12); 3 throws: 3 (seed 21599); 2 throws: 3 (seed 17794); 4 throws: 2 (seed 26411); 5 throws: 2 (seed 127281); 6 throws: 2 (seed 66863)
+    LT cap 4 gate -1 | 4 throws: 8 (seed 159061); 1 throws: 5 (seed 529); 2 throws: 6 (seed 2174); 6 throws: 9 (seed 75572); 3 throws: 7 (seed 1343); 5 throws: 8 (seed 18527)
+    LT cap 4 gate 4 | 2 throws: 9 (seed 57489); 1 throws: 9 (seed 10058); 5 throws: 8 (seed 182); 3 throws: 9 (seed 36606); 4 throws: 8 (seed 9653); 6 throws: 8 (seed 102719)
+    LT cap 1 gate 4 | 1 throws: 3 (seed 18219); 2 throws: 3 (seed 102298); 3 throws: 2 (seed 1327); 4 throws: 2 (seed 99631)
+    LT cap 2 gate 5 | 1 throws: 3 (seed 191866); 3 throws: 2 (seed 144317); 2 throws: 3 (seed 69208)
+    LT cap 4 gate 5 | 2 throws: 5 (seed 117665); 1 throws: 5 (seed 90253); 3 throws: 4 (seed 19525); 6 throws: 4 (seed 39571)
+    LT cap 1 gate 5 | 1 throws: 2 (seed 93364); 2 throws: 1 (seed 10472); 3 throws: 1 (seed 75501)

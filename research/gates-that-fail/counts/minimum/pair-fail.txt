@@ -1,0 +1,16 @@
+node v26.8.2 --expose-gc --min-semi-space-size=128 --max-semi-space-size=128, 200000 steps per window, 6 windows, base c176ce31 new cf007d30
+raf plain c176ce31 B/step min 14.736 max 19.926 windows [16.612,19.926,16.094,16.017,14.736,16.017] major 0 minor 0 frames 1600000 new space MB 11
+raf plain cf007d30 B/step min 14.758 max 19.888 windows [16.5,19.888,16.095,16.017,14.758,16.017] major 0 minor 0 frames 1600000 new space MB 11
+raf alloc c176ce31 B/step min 62.759 max 67.787 windows [64.596,67.787,64.105,64.021,62.759,64.02] major 0 minor 0 frames 1600000 new space MB 38.75
+raf alloc cf007d30 B/step min 62.76 max 67.822 windows [64.485,67.822,64.103,64.021,62.76,64.02] major 0 minor 0 frames 1600000 new space MB 38.5
+timer plain c176ce31 B/step min 13.895 max 32.106 windows [20.513,26.884,32.106,16.016,13.895,16.016] major 0 minor 0 frames 1600000 new space MB 16.5
+timer plain cf007d30 B/step min 15.655 max 32.108 windows [20.197,26.984,32.108,16.016,15.655,16.016] major 0 minor 0 frames 1600000 new space MB 16
+timer alloc c176ce31 B/step min 62.82 max 80.116 windows [68.289,75.006,80.116,64.019,62.82,64.019] major 0 minor 0 frames 1600000 new space MB 43.75
+timer alloc cf007d30 B/step min 62.809 max 80.117 windows [68.394,74.985,80.117,64.019,62.809,64.019] major 0 minor 0 frames 1600000 new space MB 43.75
+GATE raf: new 14.758 <= base 14.736 + 0.5: true
+CONTROL raf c176ce31: callback that allocates adds 48.023 B/step (>= 16): true
+CONTROL raf cf007d30: callback that allocates adds 48.002 B/step (>= 16): true
+GATE timer: new 15.655 <= base 13.895 + 0.5: false
+CONTROL timer c176ce31: callback that allocates adds 48.925 B/step (>= 16): true
+CONTROL timer cf007d30: callback that allocates adds 47.154 B/step (>= 16): true
+VERDICT FAIL 1

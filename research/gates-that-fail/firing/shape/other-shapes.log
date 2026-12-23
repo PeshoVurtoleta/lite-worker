@@ -1,0 +1,67 @@
+# scrubbed copy: process id x1 replaced by a <placeholder>; nothing else changed
+quiet-lock: host PRELIMINARY (load1 35.77, baseline 1.34, 12 cores; load1 35.77 >= baseline 1.34 + 1; other busy node: node pid <n> 27.3%)
+=== c sh1x3 runs 5
+   1 mb-firing C10-r: mutant fired 4/5, retired 0, correct fired 0/5, INVALID 0 -- TRIAL, no classification
+   1 {"run":0,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":402.68,
+   1 {"run":0,"build":"mutant","state":"fired","fired":true,"signal":"delivered 314 of 315, rescue 1, then 315","ops":315,"ms":2232.33,
+   1 {"run":1,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":402.89,
+   1 {"run":1,"build":"mutant","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":652.69,
+   1 {"run":2,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":401.41,
+   1 {"run":2,"build":"mutant","state":"fired","fired":true,"signal":"delivered 30 of 31, rescue 1, then 31","ops":31,"ms":2233.04,
+   1 {"run":3,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":402.14,
+   1 {"run":3,"build":"mutant","state":"fired","fired":true,"signal":"delivered 57 of 58, rescue 1, then 58","ops":58,"ms":2229.86,
+   1 {"run":4,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":451.68,
+   1 {"run":4,"build":"mutant","state":"fired","fired":true,"signal":"delivered 8677 of 8678, rescue 1, then 8678","ops":8678,"ms":2238.51,
+=== c sh1x64 runs 5
+   1 mb-firing C10-r: mutant fired 5/5, retired 0, correct fired 0/5, INVALID 0 -- TRIAL, no classification
+   1 {"run":0,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":600.43,
+   1 {"run":0,"build":"mutant","state":"fired","fired":true,"signal":"delivered 2 of 3, rescue 1, then 3","ops":3,"ms":2231.37,
+   1 {"run":1,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":551.93,
+   1 {"run":1,"build":"mutant","state":"fired","fired":true,"signal":"delivered 1 of 2, rescue 1, then 2","ops":2,"ms":2235.61,
+   1 {"run":2,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":601.63,
+   1 {"run":2,"build":"mutant","state":"fired","fired":true,"signal":"delivered 3 of 4, rescue 1, then 4","ops":4,"ms":2235.64,
+   1 {"run":3,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":601.51,
+   1 {"run":3,"build":"mutant","state":"fired","fired":true,"signal":"delivered 2 of 3, rescue 1, then 3","ops":3,"ms":2223.11,
+   1 {"run":4,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":550.63,
+   1 {"run":4,"build":"mutant","state":"fired","fired":true,"signal":"delivered 2 of 3, rescue 1, then 3","ops":3,"ms":2234.35,
+=== c sh16x1024 runs 5
+   1 mb-firing C10-r: mutant fired 0/5, retired 0, correct fired 0/5, INVALID 0 -- TRIAL, no classification
+   1 {"run":0,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":252.39,
+   1 {"run":0,"build":"mutant","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":251.49,
+   1 {"run":1,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":251.54,
+   1 {"run":1,"build":"mutant","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":251,
+   1 {"run":2,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":252.84,
+   1 {"run":2,"build":"mutant","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":252.45,
+   1 {"run":3,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":251.6,
+   1 {"run":3,"build":"mutant","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":252.09,
+   1 {"run":4,"build":"correct","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":252.46,
+   1 {"run":4,"build":"mutant","state":"clean","fired":false,"signal":"no rescue","ops":300000,"ms":252.63,
+=== c warm runs 4
+   1 mb-firing C10-r: mutant fired 4/4, retired 0, correct fired 0/4, INVALID 0 -- TRIAL, no classification
+   1 {"run":0,"build":"mutant","state":"fired","fired":true,"signal":"delivered 100302 of 100303, rescue 1, then 100303","ops":100303,"ms":2579.05,
+   1 {"run":1,"build":"mutant","state":"fired","fired":true,"signal":"delivered 100044 of 100045, rescue 1, then 100045","ops":100045,"ms":2587.76,
+   1 {"run":2,"build":"mutant","state":"fired","fired":true,"signal":"delivered 100084 of 100085, rescue 1, then 100085","ops":100085,"ms":2534.01,
+   1 {"run":3,"build":"mutant","state":"fired","fired":true,"signal":"delivered 100296 of 100297, rescue 1, then 100297","ops":100297,"ms":2580.22,
+=== late corr runs 5
+   1 mb-firing C10-r: mutant fired 0/5, retired 0, correct fired 5/5, INVALID 0 -- TRIAL, no classification
+   1 {"run":0,"build":"correct","state":"fired","fired":true,"signal":"delivered 3 of 4, rescue 1, then 4","ops":4,"ms":2231.36,
+   1 {"run":1,"build":"correct","state":"fired","fired":true,"signal":"delivered 8 of 9, rescue 1, then 9","ops":9,"ms":2236.91,
+   1 {"run":2,"build":"correct","state":"fired","fired":true,"signal":"delivered 0 of 1, rescue 1, then 1","ops":1,"ms":2181.27,
+   1 {"run":3,"build":"correct","state":"fired","fired":true,"signal":"delivered 10 of 11, rescue 1, then 11","ops":11,"ms":2238.23,
+   1 {"run":4,"build":"correct","state":"fired","fired":true,"signal":"delivered 10 of 11, rescue 1, then 11","ops":11,"ms":2233.57,
+=== look corr runs 3
+   1 mb-firing C10-r: mutant fired 0/3, retired 0, correct fired 3/3, INVALID 0 -- TRIAL, no classification
+   1 {"run":0,"build":"correct","state":"fired","fired":true,"signal":"delivered 0 of 1, rescue 1, then 1","ops":1,"ms":2179.83,
+   1 {"run":1,"build":"correct","state":"fired","fired":true,"signal":"delivered 113 of 114, rescue 1, then 114","ops":114,"ms":2237.17,
+   1 {"run":2,"build":"correct","state":"fired","fired":true,"signal":"delivered 423 of 424, rescue 1, then 424","ops":424,"ms":2230.69,
+=== SIGSTOP 2600 ms corr
+stops 8
+mb-firing C10-r: mutant fired 0/8, retired 0, correct fired 0/8, INVALID 0 -- TRIAL, no classification
+exit 0
+
+=== SIGSTOP 2600 ms corrms
+stops 8
+mb-firing C10-r: mutant fired 0/8, retired 0, correct fired 0/8, INVALID 0 -- TRIAL, no classification
+exit 0
+
+exit 0

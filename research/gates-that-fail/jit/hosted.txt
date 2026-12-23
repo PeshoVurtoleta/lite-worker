@@ -1,0 +1,57 @@
+macos  22 14 186
+macos  24 0 175
+macos  26 1 176
+macos  26.8.2 0 175
+ubuntu  22 8 183
+ubuntu  24 5 180
+ubuntu  26 3 178
+ubuntu  26.8.2 8 183
+
+("M9 GC box under L9's gate", 0) 6 45
+("M9 GC box under L9's gate", 1) 3 42
+('M9 L9 drain/push', 0) 1 41
+('M9 L9 push/drain', 0) 9 49
+('M9 L9 slab drain/push', 1) 1 33
+('M9 L9 slab drain/push', 2) 3 35
+('M9 L9 slab drain/push', 4) 2 34
+('M9 L9 slab push/drain', 0) 2 34
+('M9 L9 slab push/drain', 1) 3 35
+('M9 L9 slab push/drain', 2) 4 35
+('T6 shared', 0) 5 45
+
+49436640039 macos  26 M9 L9 push/drain 0 2 pass
+49436640039 macos  22 T6 shared 0 2 pass
+49436640039 ubuntu  26.8.2 M9 L9 push/drain 0 2 pass
+49436640039 ubuntu  26.8.2 M9 L9 drain/push 0 2 pass
+49436640039 ubuntu  26.8.2 M9 GC box under L9's gate 0 2 pass
+49448946576 ubuntu  22 T6 shared 0 2 pass
+49448946576 ubuntu  22 M9 L9 slab drain/push 1 2 pass
+49448946576 macos  22 M9 L9 slab push/drain 1 2 pass
+49448946576 macos  22 M9 L9 slab push/drain 2 3 inconclusive
+49448946576 macos  22 M9 L9 slab drain/push 2 2 pass
+49448946576 ubuntu  26.8.2 M9 L9 slab push/drain 0 2 pass
+49448990998 macos  22 M9 L9 slab push/drain 1 3 pass
+49448990998 macos  22 M9 L9 slab push/drain 2 2 pass
+49448990998 macos  22 M9 GC box under L9's gate 0 2 pass
+49448990998 ubuntu  22 M9 L9 push/drain 0 2 pass
+49448990998 ubuntu  22 M9 GC box under L9's gate 0 2 pass
+49448990998 ubuntu  22 M9 GC box under L9's gate 1 2 pass
+49448990998 ubuntu  24 M9 L9 push/drain 0 2 pass
+49448990998 ubuntu  24 M9 L9 slab drain/push 4 2 pass
+49448990998 ubuntu  26 M9 L9 push/drain 0 2 pass
+49463539720 macos  22 T6 shared 0 2 pass
+49463539720 macos  22 M9 GC box under L9's gate 1 2 pass
+49463539720 ubuntu  26 M9 L9 slab push/drain 0 2 pass
+49463539720 ubuntu  26.8.2 M9 L9 push/drain 0 2 pass
+49463539720 ubuntu  26.8.2 M9 GC box under L9's gate 0 2 pass
+49463539720 ubuntu  22 T6 shared 0 2 pass
+49463539720 ubuntu  24 M9 L9 push/drain 0 2 pass
+49463539720 ubuntu  24 M9 L9 slab drain/push 2 2 pass
+49463539720 ubuntu  24 M9 L9 slab drain/push 4 2 pass
+49467888107 ubuntu  26.8.2 M9 L9 push/drain 0 2 pass
+49467888107 ubuntu  26.8.2 M9 L9 slab drain/push 2 2 pass
+49467888107 ubuntu  22 M9 GC box under L9's gate 0 2 pass
+49467888107 ubuntu  22 M9 GC box under L9's gate 1 2 pass
+49467888107 macos  22 T6 shared 0 2 pass
+49467888107 macos  22 M9 GC box under L9's gate 0 2 pass
+49467888107 ubuntu  26 M9 L9 push/drain 0 2 pass

@@ -1,0 +1,24 @@
+# scrubbed copy: checkout path x2, process id x2, private folder name x2 replaced by a <placeholder>; nothing else changed
+quiet-lock: host PRELIMINARY (load1 2.49, baseline 1.34, 12 cores; load1 2.49 >= baseline 1.34 + 1; other busy node: node pid <n> 10.9%)
+quiet-lock: BUSY HOST -- held by "lite-worker w3cA p2f" (pid <n>, since 2026-12-13T12:02:24.598Z, bash <suite>/LiteWorker/<private>/lanes-w3c/A/batch3.sh <suite>/LiteWorker/<private>/lanes-w3c/A/ov2/head)
+quiet-lock: host QUIET (load1 1.72, baseline 1.34, 12 cores)
+K23_dfsDropsLastOf3           caught   rc 1 2s dirs 0 MO FAIL: MO sealT: setup error: no order made the deliveries the row is for (fb sab seal)
+K24_forceOnlyEvenDepth        caught   rc 1 4s dirs 0 MO FAIL: MO publishFirst on steady2: no order is bad as 'payload' (any), 125 orders, all good (decorative)
+K19_nak7ExemptWide            caught   rc 1 22s dirs 0 MO FAIL: MO tGap: 870 of 960 orders are bad (870 closed)
+K17_tripNotSticky             caught   rc 1 29s dirs 0 MO FAIL: MO unknownMethod on steady1: no order is bad as 'threw' (any), 1567 orders, all good (decorative)
+K22_anyPushOk                 SURVIVED rc 0 30s dirs 0 
+K18_threwDropped              caught   rc 1 30s dirs 0 MO FAIL: MO: Pundefined parked outside the walk
+K25_lostDropped               caught   rc 1 30s dirs 0 MO FAIL: MO noFbn on handT: no order is bad as 'lost' (any), 23941 orders, 22303 closed, 1638 order (decorative)
+K26_orderDropped              caught   rc 1 28s dirs 0 MO FAIL: MO headFirst on steady1: no order is bad as 'order' (any), 1567 orders, all good (decorative)
+K36_walkStopsAt6000           caught   rc 1 1s dirs 0 MO FAIL: MO sealT: setup error: no order made the deliveries the row is for (fb sab seal)
+K27_payloadDropped            caught   rc 1 29s dirs 0 MO FAIL: MO publishFirst on steady2: no order is bad as 'payload' (any), 4832 orders, 860 order (decorative)
+K33_rushSkipsPost             caught   rc 1 23s dirs 0 MO FAIL: MO: post site not reached by any row: sab offer@P before; sab offer@P after
+K30_sawDropped                SURVIVED rc 0 30s dirs 0 
+K40_noFinalePushes            caught   rc 1 0s dirs 0 MO FAIL: MO steady2: 950 of 4832 orders are bad (950 full)
+K29_replayIgnored             SURVIVED rc 0 31s dirs 0 
+K38_redOrderDropped           SURVIVED rc 0 30s dirs 0 
+K39_redCleanPasses            SURVIVED rc 0 31s dirs 0 
+K41_sitesUnknownIgnored       SURVIVED rc 0 30s dirs 0 
+K42_injectedSwallowsAll       SURVIVED rc 0 31s dirs 0 
+K43_budgetTwoToOne            caught   rc 1 13s dirs 0 MO FAIL: MO: post site not reached by any row: sab offer@P before; sab offer@P after
+K37_everyOtherSubtreeAfter6000TIMEOUT  rc null 100s dirs 1 

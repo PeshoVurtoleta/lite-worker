@@ -1,0 +1,31 @@
+quiet-lock: host QUIET (load1 1.59, baseline 1.34, 12 cores)
+ok   new      retire before waitAsync: false,0 (want false,0)
+ok   new      push + retire before waitAsync: false,0,1 (want false,0,1)
+ok   new      push around waitAsync: 1 (want 1)
+ok   new      unwatch + watch in one tick: 1 (want 1)
+ok   new      dispose while armed: 0 (want 0)
+ok   new      unwatch, push, drain by hand: 0,1,0 (want 0,1,0)
+ok   new      drain by hand while armed: 1,2,true (want 1,2,true)
+ok   new      onRecord throws: false,1,0,1 (want false,1,0,1)
+ok   new      watch() inside onRecord: 2,true (want 2,true)
+ok   new      terminate() while armed, 3 published: 0,3,false,0 (want 0,3,false,0)
+ok   new      transfer mode, watched: true,200 (want true,200)
+ok   new      no waitAsync: watch() false, drain() works: false,false,0,1,0 (want false,false,0,1,0)
+differs docOrder retire before waitAsync: true,1 (want false,0)
+differs armLate  push around waitAsync: 0 (want 1)
+differs noCount  unwatch + watch in one tick: 2 (want 1)
+differs syncRec  transfer mode, watched: true,136064 (want true,200)
+ok   new      threads, attached, end dispose: got 200000/200000 bad 0 watching false waits 4952
+ok   new      threads, attached, end none: got 200000/200000 bad 0 watching true waits 4902
+ok   new      threads, from the first push (fallback -> SAB), end dispose: got 20000/20000 bad 0 watching false waits 4255
+ok   new      threads, from the first push (fallback -> SAB), end none: got 20000/20000 bad 0 watching true waits 4246
+ok   new      terminate() under load x40: not a prefix 0, still watching or stranded 0, records delivered by the last wake 2560
+ok   new      retire in the arming window x4000: still asleep 0, lanes with undelivered records 0
+ok   docOrder retire in the arming window x4000 (control, must fail): still asleep 19, lanes with undelivered records 0
+ok   noNotify retire in the arming window x4000 (control, must fail): still asleep 356, lanes with undelivered records 0
+W1 fails 0
+new      flat-out producer, ~1 s: records 24918607 bad 0, 1 ms timer ran 999 times, longest gap 1.4 ms, setImmediate turns 389470
+timer    flat-out producer, ~1 s: records 76921 bad 0, 1 ms timer ran 999 times, longest gap 1.0 ms, setImmediate turns 80655
+syncLoop flat-out producer, ~1 s: records 16400398 bad 0, 1 ms timer ran 178 times, longest gap 77.3 ms, setImmediate turns 7363
+watching true
+process left on its own after 0 ms with the consumer still watching: true

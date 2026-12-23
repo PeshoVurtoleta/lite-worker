@@ -1,0 +1,11 @@
+quiet-lock: host PRELIMINARY (load1 10.52, baseline 1.34, 12 cores; load1 10.52 >= baseline 1.34 + 1)
+ 6:42  up 1 day,  6:48, 8 users, load averages: 10.52 8.47 6.68
+ 284 [[256,{"a-transfer":64,"b-transfer":64,"a-shared":64,"b-shared":64}],[0,{}],[0,{}],[0,{}],[0,{}],[0,{}]]
+   7 [[268,{"meta-transfer":3,"a-transfer":64,"b-transfer":64,"a-auto":3,"b-auto":3,"meta-shared":3,"a-shared":64,"b-shared":64}],[0,{}],[0,{}],[0,{}],[0,{}],[0,{}]]
+   3 [[261,{"a-transfer":64,"b-transfer":64,"a-auto":1,"b-auto":1,"meta-shared":3,"a-shared":64,"b-shared":64}],[0,{}],[0,{}],[0,{}],[0,{}],[0,{}]]
+   2 [[268,{"meta-transfer":3,"a-transfer":64,"b-transfer":64,"a-auto":3,"b-auto":3,"meta-shared":3,"a-shared":64,"b-shared":64}],[20,{"meta-transfer":3,"a-transfer":2,"b-transfer":2,"a-auto":3,"b-auto":3,"meta-shared":3,"a-shared":2,"b-shared":2}],[0,{}],[0,{}],[0,{}],[0,{}]]
+   2 [[259,{"a-transfer":64,"b-transfer":64,"meta-shared":3,"a-shared":64,"b-shared":64}],[0,{}],[0,{}],[0,{}],[0,{}],[0,{}]]
+   1 [[268,{"meta-transfer":3,"a-transfer":64,"b-transfer":64,"a-auto":3,"b-auto":3,"meta-shared":3,"a-shared":64,"b-shared":64}],[18,{"meta-transfer":3,"a-transfer":1,"b-transfer":1,"a-auto":3,"b-auto":3,"meta-shared":3,"a-shared":2,"b-shared":2}],[0,{}],[0,{}],[0,{}],[0,{}]]
+   1 [[268,{"meta-transfer":3,"a-transfer":64,"b-transfer":64,"a-auto":3,"b-auto":3,"meta-shared":3,"a-shared":64,"b-shared":64}],[11,{"a-auto":2,"b-auto":2,"meta-shared":3,"a-shared":2,"b-shared":2}],[0,{}],[0,{}],[0,{}],[0,{}]]
+ 6:44  up 1 day,  6:50, 8 users, load averages: 20.18 13.15 8.83
+exit 0

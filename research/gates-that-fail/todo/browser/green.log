@@ -1,0 +1,10 @@
+# cut copy: the page headings, every FAIL line, the counts and the end; no line changed
+== chromium 151.0.7922.34, plain page
+controls: 18 of 18 failed as they should
+== firefox 153.0, plain page
+controls: 18 of 18 failed as they should
+== chromium 151.0.7922.34, isolated page
+controls: 25 of 25 failed as they should
+== firefox 153.0, isolated page
+controls: 25 of 25 failed as they should
+PASSED: every row held, every control failed as it should

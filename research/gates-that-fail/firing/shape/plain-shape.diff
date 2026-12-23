@@ -1,0 +1,18 @@
+66c66
+< const C10_MUTANT = "var seen = Atomics.load(i32, 72);\n        " + C2_ANCHOR + "\n        if (seen !== 0) Atomics.notify(i32, 32, 1);";
+---
+> const C10_MUTANT = COPY + "\n        var seen = Atomics.load(i32, 72);\n        " + STORE + "\n        if (seen !== 0) Atomics.notify(i32, 32, 1);";
+121c121
+<     layout: Object.freeze({ capacity: 1, words: 1024, type: "i32" }),
+---
+>     layout: Object.freeze({ capacity: 16, words: 3, type: "i32" }),
+400c400
+<   return { anchors: 1, name: c10 ? "ARMED load before the copy, reused" : "TAIL store before the copy", correct: { ...engine, lanes: [0] }, mutant };
+---
+>   return { anchors: 1, name: c10 ? "ARMED load between the copy and the TAIL store, reused (plain shape)" : "TAIL store before the copy", correct: { ...engine, lanes: [0] }, mutant };
+443c443,445
+<   push(Object.defineProperty(Array.from(buf), 0, { get() { armNow(); return buf[0]; } }));
+---
+>   const real = Atomics.load;      // plain shape: arm right after push() has loaded ARMED
+>   Atomics.load = (a, i) => { const x = real(a, i); if (i === L.ARMED) { Atomics.load = real; armNow(); } return x; };
+>   try { push(buf); } finally { Atomics.load = real; }

@@ -1,0 +1,12 @@
+PP/D bound 1 | enumerator 736 | model 736 same set | constant 736 equal | walk() 736 same set
+PP/D bound 2 | enumerator 3034 | model 3034 same set | constant 3034 equal | walk() 3034 same set
+PP/DD bound 1 | enumerator 12244 | model 12244 same set | constant 12244 equal | walk() 12244 same set
+PP/X bound 2 | enumerator 2731 | model 2731 same set | constant 2731 equal | walk() 2731 same set
+P/DX bound 2 | enumerator 2498 | model 2498 same set | constant 2498 equal | walk() 2498 same set
+msg+wake P/ bound 2 | enumerator 19 | model 19 same set | constant 0 DIFFERS | walk() 16 DIFFERS
+   enumerator only: PP P. Cm C. P. P. P. Cw C. P.
+   enumerator only: PP P. P. Cm C. P. P. Cw C. P.
+   enumerator only: PP P. P. P. Cm C. P. Cw C. P.
+inPush PP/ bound 1 | enumerator 104 | model 104 same set | constant 0 DIFFERS | walk() 104 same set
+task P/D bound 1 at once | enumerator 75 | model 75 same set | constant 0 DIFFERS | walk() 75 same set
+3 rows WRONG

@@ -1,0 +1,35 @@
+ok   new      retire before waitAsync: false,0 (want false,0)
+ok   new      push + retire before waitAsync: false,0,1 (want false,0,1)
+ok   new      push around waitAsync: 1 (want 1)
+ok   new      unwatch + watch in one tick: 1 (want 1)
+ok   new      dispose while armed: 0 (want 0)
+ok   new      unwatch, push, drain by hand: 0,1,0 (want 0,1,0)
+ok   new      drain by hand while armed: 1,2,true (want 1,2,true)
+ok   new      onRecord throws: false,1,0,1 (want false,1,0,1)
+ok   new      watch() inside onRecord: 2,true (want 2,true)
+ok   new      terminate() while armed, 3 published: 0,3,false,0 (want 0,3,false,0)
+ok   new      transfer mode, watched: true,200 (want true,200)
+ok   new      no waitAsync: watch() false, drain() works: false,false,0,1,0 (want false,false,0,1,0)
+ok   new      terminate() on a watched transfer lane: 0,true,1,false (want 0,true,1,false)
+ok   new      dispose with 3 fallback records in flight: 0,true,3,false (want 0,true,3,false)
+differs docOrder retire before waitAsync: true,1 (want false,0)
+differs noNotify dispose with 3 fallback records in flight: 0,true,1,false (want 0,true,3,false)
+differs armLate  push around waitAsync: 0 (want 1)
+differs noCount  unwatch + watch in one tick: 2 (want 1)
+differs syncRec  transfer mode, watched: true,136064 (want true,200)
+differs syncRec  terminate() on a watched transfer lane: 1,true,1,false (want 0,true,1,false)
+differs stopEarly dispose with 3 fallback records in flight: 0,false,0,false (want 0,true,3,false)
+ok   new      threads, attached, end dispose: got 200000/200000 bad 0 watching false waits 4921
+ok   new      threads, attached, end none: got 200000/200000 bad 0 watching true waits 4923
+ok   new      threads, from the first push (fallback -> SAB), end dispose: got 20000/20000 bad 0 watching false waits 4254
+ok   new      threads, from the first push (fallback -> SAB), end none: got 20000/20000 bad 0 watching true waits 4223
+ok   new      terminate() under load x40: not a prefix 0, still watching or stranded 0, records delivered by the last wake 2341
+ok   new      retire in the arming window x4000: still asleep 0, lanes with undelivered records 0
+ok   docOrder retire in the arming window x4000 (control, must fail): still asleep 11, lanes with undelivered records 0
+ok   noNotify retire in the arming window x4000 (control, must fail): still asleep 387, lanes with undelivered records 0
+W1 fails 0
+new      flat-out producer, ~1 s: records 23174451 bad 0, 1 ms timer ran 999 times, longest gap 1.1 ms, setImmediate turns 362352
+timer    flat-out producer, ~1 s: records 68366 bad 0, 1 ms timer ran 999 times, longest gap 1.0 ms, setImmediate turns 79986
+syncLoop flat-out producer, ~1 s: records 15769419 bad 0, 1 ms timer ran 221 times, longest gap 43.2 ms, setImmediate turns 7448
+watching true
+process left on its own after 0 ms with the consumer still watching: true

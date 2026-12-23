@@ -1,0 +1,9 @@
+# probes on frozen Worker-082daed.js (sha 0b83e1e9), 2026-10-21T03:51:36Z, node v26.8.2
+## ad7b.mjs
+B(in-range re-post): drain1 threw pushed4=4 acceptedAfter=8 drainAfter=0 laterPushOK=0 got=4 cAttached=false
+A(over-range re-post): drain1 threw windowAfter=6 windowNext=6 got=12 cAttached=false
+exit=0
+## ad7b2.mjs
+B2: pushed5=5 drainAfterKill=0 afterKill OK=3 FULL=7 got=4 cAttached=false
+A(over-range re-post): drain1 threw windowAfter=6 windowNext=6 got=12 cAttached=false
+exit=0
