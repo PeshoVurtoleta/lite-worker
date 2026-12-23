@@ -76,7 +76,7 @@ The line of a `.gz` file is that of the unpacked text.
 | G2 | 1 | the bound one too low: survived | `checker/faults/before-1.log:3` | checker of 2026-12-13 | REPORTED |
 | G3 | 1 | every switch counted as forced: survived | `checker/faults/before-1.log:4` | checker of 2026-12-13 | REPORTED |
 | G4 | 1 | messages delivered late: survived | `checker/faults/before-1.log:8` | checker of 2026-12-13 | REPORTED |
-| G5 | 1 | throws armed late: survived | `checker/faults/before-1.log:15` | checker of 2026-12-13 | REPORTED |
+| G5 | 1 | throws armed only before the first forced switch: survived | `checker/faults/before-1.log:15` | checker of 2026-12-13 | REPORTED |
 | G6 | 1 | no stop before a store: survived | `checker/faults/before-1.log:18` | checker of 2026-12-13 | REPORTED |
 | G7 | 1 | after the fix the same five are caught, by the counts of a small fixed text | `tally/tally.txt:3` | 81ce2778 | REPORTED, PRELIMINARY |
 | G8 | 1 | with the bound one too low the text gives 736 orders where 3,034 are due | `checker/faults/after.log:12` | 81ce2778 | REPORTED, PRELIMINARY |
