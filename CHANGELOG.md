@@ -5,6 +5,22 @@ All notable changes to `@zakkster/lite-worker` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Documentation
+
+- README and llms.txt: in Firefox a `"classic"` worker that does not parse sends a plain
+  `error` event, so later `call()`s reject at once there; the text said that it had been run in
+  Chromium 156 only. Safari was not run.
+- llms.txt: use one version of lite-worker at both ends of a `frameChannel`. With 1.4.0 at one
+  end the channel can stop, or `produce()` returns `true` and no frame arrives (seen in runs,
+  not pinned by a test; LEDGER B28).
+
+### Tests
+
+- 11 new tests: five clauses of 1.6.1 that were shown red on 1.6.0 only by a probe, the
+  producer's `mode` after a failed attach, and two documented limits.
+
 ## [1.6.1] - 2026-12-22
 
 ### Fixed

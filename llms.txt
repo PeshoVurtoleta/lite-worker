@@ -220,6 +220,10 @@ of queueing, so a slow consumer cannot make memory grow.
   frames while produce() returns true, with no error. Shared mode, one
   size: a new consumer can attach to the other channel's producer, a kept one whose producer
   ended takes the next producer of its size, two rebuilt in the other order are swapped.
+- Use one version of lite-worker at both ends (`ctx.frameChannel()` has the page's). With 1.4.0
+  at one end and 1.5.0 or 1.6.1 at the other, a channel whose ends are replaced can stop; beside
+  1.6.1 a "transfer" consumer of an "auto" or "shared" producer gets no frame while produce()
+  returns true, with no error (seen in runs, not pinned by a test; other pairs not run).
 - Both expose `role`, `kind` ("f32"|"bytes"), `stride`, `capacity`, `byteLength`, `count`.
 - Wire protocol: direction carries meaning (no tag/envelope) -- a raw buffer at the
   consumer is a fresh frame; at the producer it is a recycle. So a frameChannel OWNS
@@ -452,7 +456,9 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   a "module" worker does not parse): later call()s then reject at once, until terminate() +
   spawn(). A "classic" worker that does not parse sends an ErrorEvent in Chromium, so later
   call()s wait for their timeout; the same after `ctx.close()`. Give the first call() a
-  timeout. Run in Chromium 156 only; Safari and Firefox not run.
+  timeout. In Firefox a "classic" worker that does not parse sends the plain event too, so
+  there later call()s reject at once. Run in Chromium 151 and 156 and in Playwright's Firefox
+  153 build, `ctx.close()` in Chromium 156 only; Safari not run.
 
 ## Do / don't
 

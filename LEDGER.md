@@ -52,6 +52,7 @@ B40, F30 to F35 and the closing of F24 come from the same commit (Worker.js 64dc
 B41 comes from wave 9 lane E2 (Worker.js 8c37fbbe, 2026-12-22); C29, the updates of B34, B35, C28 and D40 from lane T's drafts; D42 and the update of D2 from lane D2's drafts; the corrected counts and wordings of that date from lane RV1's review (`.handoff/research-review/RV1/GAPS.md`); folded in by lane E2.
 E23, F36 and the last limits of B41 come from the prerelease audit of 1.6.1 (`.handoff/audit-w9/final/verify/VERDICTS.md`); folded in by lane Z9.
 F37 and F38 come from two rows that audit only read (U3, U5) and wave 10 lane T10's probes of 2026-12-23; the same lane corrected D39's title and the numbers and places of A8, A19, A22, B7, B28, C8, D32, D38 and E9.
+C30, D43 and D44 come from wave 10 lane U1 (c047a70 and its review), the 1.6.1 runs of B28 and those of D44 from lane D10; the corrections of A33 and B28 and the logs named in C13 and C26 from lanes AR3 and AR4 (`.handoff/research-review/`); folded in by lane D10 (2026-12-23).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -410,7 +411,7 @@ FULL, 34 lose records silently. With gen 0 = "not known": 0 and 0.
 first rule condemned 26 live cells. The "up" message condemned none (0 reorderings in 17,640 starts),
 but no source guarantees that order, and it moves the MP golden.
 **Verdict.** REFUSED, both. Use the kind of the event: a plain Event named "error" with no `message`;
-0 of 210 live cells condemned. It misses a classic worker that does not parse: that one hangs as before.
+0 of 210 live cells condemned. It misses a classic worker that does not parse: that one hangs as before in Chromium (Firefox: E9).
 **Source.** `.handoff/lanes-w3d/E/r2/RESULT.md`.
 **Reopen only if:** an engine fires a plain Event at a live worker (Firefox 153: not for an uncaught error, E9; Safari not run).
 
@@ -525,8 +526,8 @@ It landed as rule O12b (`w8/E4/PLAN-DELTA.md`; cf007d30, then a33c42e0 after rev
 **Tried.** 2026-12-20, both browsers, one or two controls on one canvas, width, red pixel and transform read back, the old engine beside each (`w8/E3/probe/MATRIX.txt`, builds in `w8/E3/probe/builds/`).
 - M, one write per message whoever is first: two controls made before the canvas that both call scale(2,2) read 4 where c176ce31 reads 2, and a control that drew once and disposed itself loses its picture.
 - E, compare with `canvas.width` (the reviewer's fix of review r2): a control that sets its own width loses its picture.
-- N, a mark per message and a fresh-canvas flag: right on every row run, but a hole found by reading (planner): own width, the control disposed, then a late one.
-- And all three, with the parked 7fd47700: a late control alone on its canvas got no reset between its callback and its first onResize, so a relative scale() read 4. That is the plain V08 program. Two reviews had not seen it.
+- N, a mark per message and a fresh-canvas flag: right on the plain V08 row, but a hole found by reading (planner): own width, the control disposed, then a late one.
+- And E, M and the parked 7fd47700: a late control alone on its canvas got no reset between its callback and its first onResize, so a relative scale() read 4 (N reads 2 there). That is the plain V08 program. Two reviews had not seen it. With a control that only looks before the late one that draws, N reads 4 too.
 **Verdict.** REFUSED; P (the last size the engine wrote, `kept.p` / `kept.q`, and a mark on the message) holds every row (`w8/E3/probe/out2/CELLS.txt`) and is what a33c42e0 has. P's replay of a taken canvas went with A32.
 **Reopen only if:** a row of `w8/E3/probe/MATRIX.txt` reads wrong on the engine.
 
@@ -939,9 +940,13 @@ fuzz2c.mjs, 4 rows of 2,000 random schedules, up to three consumers, dead: 9ee37
 (`w8/A/probe/out/vars1.txt`). The reviewer's own fz.mjs (a real handle, handlers that build, dispose and throw, respawn): 48,000 ring schedules, 0 dead, 267 to 750 per 2,000 before (`w8/A/review-f23/r1/out/fz-2000.txt`, on 82727701, the same `frameChannel` code; on a91fa9d2 600 a row, the same counts: `w8/A/review-f23/r1/r2/out/fz-*.txt`).
 Tests W8-F23-1 to -11 (10 fail on 9ee37b9a, -7 is a guard); torture T7 "F23 chain", 4,096 cycles.
 **Limits.** E15 (update), E18; a bare transport (E17). Producers of different modes and one byte length on one transport: the extra hello can bring a live shared producer's offer again, and an "auto" consumer can take it after
-that producer ended: 10 of 12,000 schedules stop only on the new build, 463 only on the old (`w8/A/review-f23/r1/out/fz-N.txt`, run on 82727701, the six fifo rows "shared prods", "... respawn", "... counts"; smallest case: `w8/A/review-f23/r1/min-stale.mjs`); the README asks for one `mode` and different byte lengths. Ends of 1.4.0 and of this build on one transport (same log): 1.4.0 consumers the same on both builds; 1.4.0 producers: 24 of 16,000 stop only
+that producer ended: 10 of 12,000 schedules stop only on the new build, 463 only on the old (`w8/A/review-f23/r1/out/fz-N.txt`, run on 82727701, the six fifo rows "shared prods", "... respawn", "... counts"; smallest case: `w8/A/review-f23/r1/min-stale.mjs`); the README asks for different byte lengths per channel. (That of 1.5.0 also asked for the same `mode` at both ends; since 1.6.0 the ends may differ, B31.) Ends of 1.4.0 and of this build on one transport (same log): 1.4.0 consumers the same on both builds; 1.4.0 producers: 24 of 16,000 stop only
 on the new build, 4,807 only on 9ee37b9a (a 1.4.0 producer cannot answer a hello); one end mixed: 273 of 24,000 and 2,972.
 The whole of that log, 48 rows, 96,000 schedules: 329 stop only on the new build, 9,984 only on the old, 33,907 on both. The 24 mixed rows of `fz-2000.txt`, 48,000 schedules: 255, 4,069 and 16,485. On a bare transport all three rules leave 170 / 214 / 17 / 24 of 2,000 dead (E17).
+Of the 96,000, 64,000 are in the rows that use 1.4.0 (in the "mix" rows each end draws its version, so about 1,200 have no 1.4.0 end, derived: `.handoff/lanes-w10/D10/probe/emu.py`): 319 of them stop only on the new build and 21,719 on both; the other 32,000 mix modes of one version: 10 and 12,188.
+**Run again on 1.6.1, 2026-12-23** (94848612, Node v26.8.2, one run, correctness only; `.handoff/lanes-w10/D10/probe/fz-N-161.txt`, the same 48 rows): in the rows that use 1.4.0 21,406 of 64,000 stop, in the others 3,745 of 32,000 (12,198 on 82727701); 3,488 of those 32,000 end with a "transfer" consumer and a "shared" producer, which gets no frame by the README. With one producer and one consumer, never replaced (`plain.txt`, 1,000 frames a cell):
+a "transfer" consumer of an "auto" or "shared" producer reads none while produce() returns true, whichever end is 1.4.0, in 8 of 8 cells; the other 28 mixed cells read every frame.
+RULED 2026-12-23 (maintainer, "One line"): llms.txt says to use one version at both ends; README has no such line (2026-12-23).
 **Source.** See F23; the sums: `research/canvas-audits/tally/tally.txt`.
 **Reopen only if:** oc.js's overlap row above 0 of 24, or a random schedule of one ring producer and several consumers on a transport with post() and on() leaves the survivor dead.
 
@@ -968,7 +973,7 @@ fault.mjs, 20,000 schedules with refused allocations: 0 violations (`w8/A/review
 **Verdict.** FIXED in 5f02fe9 (wave 8 lane E1, Worker.js c176ce31), seven rules (decisions/0001 W8E-F1 to -F5): the producer's count; refusal bit + hello; the switch to the ring with the newest frame sent again; the follow; the mark answered by a consumer whose producer has ended; listen before post; a second check of the memory after fill().
 **Evidence.** 2026-12-20, Node v26.8.2, Chromium 151 and Firefox 153, one run each, correctness only. V05 HELD in Node, V06 HELD, 28 of 28, in Chromium 151 and Firefox 153, V41 HELD. Golden, 3,000 random schedules with equal options against a91fa9d2: 0 differ (`w8/E1/golden.mjs`). fov.mjs, one kept consumer, producers of mixed modes replaced with an overlap, 6 rows of 3,000: 1,739 to 1,993 dead on a91fa9d2, 0 now.
 fmix2.mjs: 16 worse in 40,000, all dead on a91fa9d2 too with equal options (E14 (c)). oc.js 0 of 24 in every row and host. Shared produce(), read(), readInto(): 0.00 to 0.08 bytes a call, also past 2^31, control 40. The reviewer's own runs (`w8/E1/review-r1/`): 868 cells with a throw or a re-entry at each foreign call of the switch, 54,000 random schedules with FRAMES seeded at 0, 2^31 - 3 and -3, 37,908 join cells of 2 to 4 consumers: 0 endless, 0 lost, 0 dead outside E14 (c) (0 to 73 of 1,500 random schedules a row, by a heuristic); 48 of the 868 cells throw the TypeError of E20 (a).
-HEAD beside a 1.4.0 end in one channel throws in 72 of 3,000 random schedules where a91fa9d2 did not; by the reviewer's reading, those that kept a stack go through the 1.4.0 end (its stale buffer sent twice, or a view on a detached buffer). Whether two versions in one channel are supported was never ruled (`w8/E1/review-r1/gates.txt`, row fz-shared; `.handoff/NEXT.md`).
+HEAD beside a 1.4.0 end in one channel throws in 72 of 3,000 random schedules where a91fa9d2 did not; by the reviewer's reading, those that kept a stack go through the 1.4.0 end (its stale buffer sent twice, or a view on a detached buffer). llms.txt tells the user to use one version at both ends since 2026-12-23 (B28) (`w8/E1/review-r1/gates.txt`, row fz-shared).
 **Refused.** A27, A28, A31.
 **Limits.** E14 (c), E15, E20, costs 1 to 5 of `w8/R/PROPOSAL.md` section 2. At 2^32 frames the counters start again at 0 and read() gives null for that one frame, while `hasNew` is true: `while (c.hasNew) c.read()` spins until the next frame (`w8/E1/qa/boundary.test.mjs` QA-11; decisions/0001 W8E-F5).
 **Source.** `w8/E1/PLAN.md`, `w8/E1/CLASS.md`; decisions/0001 W8E-F1 to -F5. Tests: `test/frame-switch.test.js` W8-G-1 to -10.
@@ -1285,7 +1290,9 @@ walk 16 (`h3/enum2.log`). Fixed, all three agree on every text, 19 here (`h3/enu
 Pro, Node v26.8.2.
 **Verdict.** FIXED in ac52340, `if (t === 0) rush = false;` in test/torture/mb-orders-thread.mjs. MO's self-check
 now holds four watched texts: 490, 1,220, 380 and 150 orders. The old walk (noRushStop) fails it with 487 of 490;
-noWakeEvent and noTaskEvent fail it too (`h3/enum-final.log`, one run, PRELIMINARY). By reading, no row count of
+noWakeEvent and noTaskEvent fail it too (`h3/enum-final.log`, one run, PRELIMINARY).
+On the files of 1.6.1 (7adb4fa; 2026-12-22, Node v26.8.2, one run, PRELIMINARY) enumerator, model, constant and walk agree on all ten texts;
+with the line cut the walk finds 487 of 490 (`research/gates-that-fail/checker/wakes/enum-161.log`). By reading, no row count of
 the engine moves: notify is the last atomic call of push() and of drop(). Law 4 holds for the checker too: compare
 two walks of one model on texts small enough to enumerate (C10).
 **Source.** `.handoff/b5/plan.md` H-13; `.handoff/b5/b5b/h3/`.
@@ -1447,7 +1454,7 @@ so neither said anything about the copy. Put back one line at a time, each fails
 
 The first seven controls of FT's read budget passed six wrong builds: a judge with a floor of 600,000, a tear ignored past 1.4M reads or on a repeated frame, a refused read counted as good, readInto()'s answer ignored, and
 a clock asked on good reads only, which never ends on a reader that gets nothing. Cause: the tear came early and on a new frame, the dying producer died far below the floor, no read was ever refused. Moved to the edge (1,399,999
-frames; a tear in the last 8,192 reads on a repeated frame) and one control added (every read refused): all six are caught (`G/ft/r2/mutants.txt`). **Verdict.** Put a control's value next to the limit it holds.
+frames; a tear in the last 8,192 reads on a repeated frame) and one control added (every read refused): all six are caught (`G/ft/r2/mutants.txt`; the first round: `G/review2/work/log/ctl-r*.log`, the six verdicts in `research/gates-that-fail/todo/tear/first-round.txt`). **Verdict.** Put a control's value next to the limit it holds.
 
 ### C27. A red test that never ends
 
@@ -1465,6 +1472,15 @@ ended 0 (review of wave 8 lane G). Then 25 and 18 controls were due on the isola
 **Trap.** The browser row "canvas: no frame() delta is below 0" also checks that the first delta is not above 0; with that check made vacuous (`d > 1e12`) and an engine whose resume() keeps the old loop start, the row passed (fix-v13 review, R8). The row had a control, for its other check.
 **Verdict.** A control belongs to a check, not to a row. Added (2026-12-22): "resume() sets no new loop start"; and "a throw of the old adoption leaves the new one unwired" for the second half of R12, whose only witness was the old build a33c42e0. With each check made vacuous in turn, only its own control passes, in all 4 browser and page pairs (`.handoff/lanes-w9/T/B1/mustfail-*.log`).
 **Reopen only if:** a check of rows.mjs is made vacuous and every control still fails. (Not every check has one: controls.mjs:2 says so.)
+
+### C30. A mutant table with every row red, and three orders that no test held
+
+**Trap.** The first test file of `mpmc()` (M5 unit U1, unreleased) had 25 broken variants of the engine, each red for its stated reason. The table shows that the tests hold those 25 rules; it does not say which rules have no row.
+**Evidence.** 2026-12-23, Node v26.8.2, correctness only. The reviewer wrote 22 variants of its own from the code: 20 passed the 43 tests run on each (`.handoff/m5/U1/review-r1/run1.log`). Among them the publish order (payload, length, owner and ticket before the cell's
+sequence word: three variants), the seal order of dispose() (STATE first) and the first-in, first-out list of free slots. The engine was right in all of them. With the tests that the reviewer proposed 6 of the 22 still passed (`run5.log`).
+**Verdict.** Law 4, as in C24: a second table, written from the code by someone who did not write the first. The file has 39 variants since c047a70; the five named here are among them. `npm test` does not run the file yet (U2 adds it).
+**Source.** `.handoff/m5/U1/NEXT-U1.md`; `test/mpmc.test.js`, MUTANTS.
+**Reopen only if:** one of those five variants passes `test/mpmc.test.js`.
 
 ---
 
@@ -1997,6 +2013,26 @@ every one of 2026-12-20 to -22 up to Worker.js 64dc30e0 read 0.65 (a build padde
 **Verdict.** Compare two readings only on one profiler version. Quote a reading with its build and date; the claim is the 8 B limit.
 **Source.** `.handoff/lanes-w3d/E/prof/BRIEF.md`; `.handoff/lanes-w8/Z/gate1/gate.log`; `.handoff/lanes-w9/E/gate/gate.log`; `.handoff/lanes-w9/E2/gate/gate.log`; `.handoff/lanes-w9/Z9/m1/gate-1.log` to `gate-3.log`; README "What it actually buys you".
 **Reopen only if:** the figure moves by more than 1 B/frame on one profiler version.
+
+### D43. An allocation gate in Node cannot see what a position past 2^30 costs in another engine
+
+**Trap.** The first ring of `mpmc()` (c047a70, unreleased) let its positions run through all 32 bits. push() and settle() read 0 GCs in 1,000,000 jobs a row on Node v26.8.2, at positions from 0 (`.handoff/m5/U1/probes/alloc.txt`, run on 40997725, the same code). Where a small integer has 31 bits, a value past 2^30 is a heap number, and each
+atomic that returns one can allocate. Node's small integers have 32 bits, so past 2^30 it would read 0 too (by reading, not run).
+**Evidence.** 2026-12-23, the V8 shell 15.7.37 with 31-bit small integers, capacity 1,024, 2,000,000 jobs a row, 3 runs, all equal (`.handoff/m5/U1/probes/pos30/out.txt`): 0 scavenges at low positions, 91 across 2^30, 184 past it. With positions that wrap at 2^30 in push(): 0, 0 and 0.
+Control, one object per job: 31. The reviewer's own program read 0, 183 past 2^30, 183 past -2^30 and 31 (`review-r1/run3.log`, one run). No browser was run.
+**Verdict.** RULED 2026-12-23: positions wrap at 2^30 (M5 unit U2). A gate that runs in Node asserts the range of the words, not the allocation. Law 5.
+**Not looked at.** The positions of a `mailbox()` lane run through all 32 bits too (by reading, Worker.js "Positions are Int32 and wrap"). What they cost past 2^30 records on such an engine was not measured; tier M9 runs in Node.
+**Source.** `.handoff/m5/SPEC.md` C-7, A8.
+**Reopen only if:** the 31-bit shell shows a scavenge with every position below 2^30 and no object per job.
+
+### D44. On Node 22 a test that awaits a pending waitAsync ends the whole file
+
+**Trap.** Nothing but the wait was pending. The event loop ran empty, and `node --test` cancelled that test and every one after it.
+**Evidence.** 2026-12-23, two tests, the first awaiting `Atomics.waitAsync` with a timeout of 300 ms that nobody wakes, 3 runs each (`.handoff/lanes-w10/D10/probe/out.txt`). Node v22.23.4: 0 passed, both cancelled ("Promise resolution is still pending but the event loop has already resolved"), 3 of 3;
+with a timer beside the wait 2 of 2 passed, 3 of 3. Node v24.22.1 and v26.8.2: 2 of 2 without the timer, 3 of 3 each. A wait without a timeout was not run.
+**Verdict.** Hold a timer until the verdict is in, and clear it (`verdicts()` in `test/mpmc.test.js`). Read "cancelled" in the summary, not only "fail": it says 0 fail here.
+**Source.** Found in M5 unit U1 (`.handoff/m5/U1/NEXT-U1.md`).
+**Reopen only if:** the first test of that probe passes on Node 22 without the timer.
 
 ---
 
