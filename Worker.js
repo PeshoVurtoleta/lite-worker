@@ -1820,9 +1820,10 @@ function defineMailboxCodes(fn) {
 
 // ---------------------------------------------------------------------------
 // mpmc(): the pull-mode queue. Main pushes jobs, any free worker of the set
-// takes the next one, main settles each job once. This build has main's end
-// only; the end in the worker, the recovery after a death and the fallback
-// without shared memory are not in it.
+// takes the next one, main settles each job once. This build has both ends, on
+// shared memory: mpmc() on main, ctx.mpmc() in a worker (makeMpmcWorker). The
+// recovery after a worker's death and the fallback without shared memory are not
+// in it yet.
 //
 // The ring is Dmitry Vyukov's bounded MPMC queue (one sequence number per cell,
 // one CAS per operation, full is an answer and not a wait):
@@ -1838,20 +1839,23 @@ function defineMailboxCodes(fn) {
 // adjacent-line prefetch pair with another.
 //   Cell of position p: seq at 160 + 2 * (p & (CAP - 1)), ticket at + 1.
 //     seq = p: free for the push of p. seq = p + 1: holds the ticket of p.
-//     Positions are Int32 and wrap; every comparison is a wrapping subtraction.
+//     Positions, seq values and EPOCH stay in [0, 2^30), a small integer on every
+//     engine: each step is & 0x3FFFFFFF, each comparison ((a - b) << 2) >> 2.
 //   Job table at byte T = (640 + 8 * CAP + 127) & ~127, one slot per
 //     stride = 8 + ((WORDS * elt + 7) & ~7) bytes: OWNER at + 0, LENGTH at + 4
 //     (both Int32), payload at + 8. elt = 4 (i32) or 8 (f64). The whole is
 //     rounded up to 128 and is at most 2^30 bytes.
 // Claim (a worker, or main in seal()): CAS on DEQ when seq === p + 1, read the
-//   ticket, store seq = p + CAP; a worker then stores OWNER = its id, and
+//   ticket, store seq = p + CAP (wrapped); a worker then stores OWNER = its id, and
 //   OWNER = -id (the finished mark) when it no longer reads the slot.
 // Ticket: slot | use << log2(CAP). use counts the accepted jobs of that slot from
 //   0 and wraps so that a ticket stays below 2^30, a small integer on every
 //   engine. The value comes back after 2^30 / CAP uses of its slot: a duplicate
 //   that arrives later than that settles the wrong job (accepted limit).
-// Wake: publish, then load WAITERS; not 0: EPOCH + 1 and notify one. A worker does
+// Wake: publish, then load WAITERS; not 0: bump EPOCH and notify one. A worker does
 //   it the other way round: WAITERS + 1, read EPOCH, look at the ring again, wait.
+//   A bump is one CAS from the value just loaded, and no second try: when it fails,
+//   somebody else has moved EPOCH since, and that is all a sleeper has to see.
 //
 // Messages ("lw:mq:*" is reserved; id = the queue's id; k = the number of the
 // worker's end on its ctx, from 1; w = the worker id main gives that end, from 1,
@@ -1925,6 +1929,350 @@ function mpmcShape(layout, options, keys) {
     bits: 31 - Math.clz32(cap),                     // log2(CAP): the slot's bits in a ticket
     table: table, stride: stride,                   // bytes
     bytes: (table + cap * stride + 127) & ~127      // the whole SharedArrayBuffer
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The worker's end of mpmc(). Serialized into the runtime via .toString(), so it
+// MUST be self-contained: only its arguments and worker globals. `shape` is
+// mpmcShape. One such end serves one queue of main; the memory comes in a lw:mq:gen
+// message, before that (and for good after an end) `i32` is null.
+//
+// Held jobs. A job that onJob did not finish keeps one of `inflight` places. A place
+// has TWO memories: the payload view of the generation the job was first claimed
+// from, which the handler reads, and the header view of the latest one this end
+// claimed the same ticket from, which gets the finished mark. They differ only after
+// main has moved to a new memory and put the job of an end it took for dead into the
+// ring again. Such a second claim runs nothing: it only moves the mark, or main
+// would wait for a mark in the new memory for ever. A place is found by its ticket,
+// never by its slot: a slot can hold another job by then.
+//
+// Sleeping. WAITERS + 1, read EPOCH, look at the ring again, look at STATE, then
+// wait on the EPOCH that was read. Main publishes first and looks at WAITERS then,
+// so a job is either seen by that second look, or main sees the sleeper and moves
+// EPOCH (the wait then does not start, or it ends).
+//
+// The baton. Main wakes ONE sleeper per job and does not know whether that one can
+// take it: its places may be full by now (a drain() by hand), it may have stopped
+// watching, a job it has to deliver again may throw. A wait cannot be taken back
+// either. So a wake is a debt (`owed`, the memory it came from) until this end
+// claims something or sleeps again; if it does neither it wakes the next sleeper in
+// its place. Without that a job lies in the ring beside a free, sleeping worker.
+//
+// A pass gives the thread back after 128 looks at the ring, or a busy queue would
+// keep this worker from its messages. The count goes on over passes that a done()
+// queued in the same task. It counts jobs, not time. The pass goes on in a task of
+// its own by a wait on a private word that it notifies itself. EPOCH cannot serve
+// for that: the notify could reach another worker, and this one would then sleep
+// beside a job.
+// ---------------------------------------------------------------------------
+function makeMpmcWorker(ctx, layout, options, shape) {
+  var P = "lite-worker: mpmc";
+  // --- cold validation: every throw fires before the first state write -----
+  var opt = options === undefined ? {} : options;
+  var G = shape(layout, opt, ["id", "inflight", "wake", "onJob"]);
+  var id = G.id, cap = G.cap, mask = cap - 1;
+  var onJob = opt.onJob, inflight = opt.inflight, wake = opt.wake;
+  if (typeof onJob !== "function") throw new Error(P + " needs options.onJob(view, offset, length, ticket)");
+  if (inflight === undefined) inflight = 1;
+  if (typeof inflight !== "number" || (inflight | 0) !== inflight || inflight < 1 || inflight > cap) {
+    throw new Error(P + " options.inflight must be an integer in [1, layout.capacity]");
+  }
+  if (wake !== undefined && wake !== "auto" && wake !== "manual") throw new Error(P + " options.wake must be 'auto' or 'manual'");
+  if (!ctx || typeof ctx.post !== "function" || typeof ctx.on !== "function") throw new Error(P + " needs a ctx with post()/on()");
+  // The number of this end on its ctx, over all queue ids. Main gives a worker id per
+  // number, so two ends never share one.
+  var ends = ctx.__lwMqk;
+  if (ends === undefined) {
+    if (!Object.isExtensible(ctx)) throw new Error(P + " needs an extensible ctx (it keeps a hidden count of the ends)");
+    ends = { n: 0 };
+    Object.defineProperty(ctx, "__lwMqk", { value: ends, configurable: true });
+  }
+  var k = ++ends.n;
+
+  // OWNER of slot s is Int32 word TW + s * SW, its payload starts at element
+  // s * PE + P0 of a view over the job table: the arithmetic of main's end.
+  var TW = G.table >> 2, SW = G.stride >> 2, PE = G.stride / G.elt, P0 = 8 / G.elt;
+  var i32 = null, pv = null, gen = 0, wid = 0;   // the memory in use, its generation, the worker id
+  var over = false, gone = false, offs = [];     // over: no more work, for good; gone: disposed
+
+  // --- the places ------------------------------------------------------------
+  var tix = new Int32Array(inflight).fill(-1);   // the ticket, -1: free
+  var lens = new Int32Array(inflight), who = new Int32Array(inflight);   // LENGTH; the worker id in OWNER
+  var views = [], marks = [];                    // the payload view it reads; the header view that takes its mark
+  for (var j = 0; j < inflight; j++) { views.push(null); marks.push(null); }
+  var nheld = 0, thrown = -1, running = false;   // thrown: the place whose job is to be delivered again; running: inside onJob
+
+  // --- the watch -------------------------------------------------------------
+  // due: a microtask pass is queued. full: the last pass stopped because no place was
+  // free. used: looks at the ring since the last task of the watch's own. wv: the
+  // memory a wait is outstanding on. turning: the pass goes on in a task that is on
+  // its way; cell / own: its private word, and whether its notify may wake at once.
+  var watching = false, due = false, full = false, used = 0, wv = null, owed = null;
+  var turning = false, cell = null, own = false, now = Promise.resolve();
+
+  function drop(i) {
+    tix[i] = -1; views[i] = null; marks[i] = null; nheld--;
+    if (thrown === i) thrown = -1;
+  }
+  function finish(i) {
+    Atomics.store(marks[i], TW + (tix[i] & mask) * SW, -who[i]);
+    drop(i);
+  }
+
+  // Take the next job: its ticket, or -1 when the ring is empty. OWNER is stored here,
+  // before anything else happens to the job: with 0 in it main takes it for lost.
+  function claim() {
+    var h = i32, p = Atomics.load(h, 0);
+    for (;;) {
+      var c = 160 + ((p & mask) << 1), d = ((Atomics.load(h, c) - p - 1) << 2) >> 2;
+      if (d < 0) return -1;
+      if (d > 0) { p = Atomics.load(h, 0); continue; }
+      var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);
+      if (q !== p) { p = q; continue; }
+      var t = h[c + 1];
+      Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);
+      Atomics.store(h, TW + (t & mask) * SW, wid);
+      return t;
+    }
+  }
+
+  // Run the job of place i. No job is claimed while onJob runs, so afterwards the
+  // place either still has this ticket, or done(), dispose() or an end took it.
+  function run(i) {
+    var t = tix[i], ok = false, r;
+    running = true;
+    try { r = onJob(views[i], (t & mask) * PE + P0, lens[i], t); ok = true; }
+    finally {
+      running = false;
+      if (!ok) { watching = false; if (tix[i] === t) thrown = i; }
+    }
+    if (tix[i] !== t || r === true) return;
+    if (r === undefined) { finish(i); return; }
+    // Not known to be over: the place and the slot stay taken, or the slot would be
+    // used again under a handler that still reads it.
+    watching = false;
+    throw new Error(P + " onJob must return undefined (finished) or true (still running); an async handler returns true and calls done(ticket) later");
+  }
+
+  // One step of a drain() or a pass. 0: the ring is empty, 1: onJob ran, 2: the ticket
+  // was held already, 3: no free place (nothing is claimed without one).
+  function step() {
+    var i = thrown, n = nheld, f = -1;
+    if (i !== -1) { thrown = -1; run(i); return 1; }
+    if (n === inflight) return 3;
+    var t = claim();
+    if (t < 0) return 0;
+    owed = null;
+    for (i = 0; n > 0; i++) {
+      if (tix[i] === t) { marks[i] = i32; who[i] = wid; return 2; }
+      if (tix[i] !== -1) n--;
+      else if (f < 0) f = i;
+    }
+    if (f < 0) f = i;
+    tix[f] = t; views[f] = pv; marks[f] = i32; who[f] = wid;
+    lens[f] = i32[TW + (t & mask) * SW + 1];
+    nheld++;
+    run(f);
+    return 1;
+  }
+
+  // Hand on a wake that nothing came of.
+  function pay() {
+    var h = owed;
+    if (h === null) return;
+    owed = null;
+    if (Atomics.load(h, 96) === 0) return;
+    var e = Atomics.load(h, 64);
+    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);
+    Atomics.notify(h, 64, 1);
+  }
+
+  // Go to sleep. True: asleep, or the memory is sealed (the next one, or the end, is on
+  // its way). False: look at the ring again.
+  function arm() {
+    var h = i32, stop = false;
+    Atomics.add(h, 96, 1);
+    try {
+      var e = Atomics.load(h, 64), p = Atomics.load(h, 0);
+      if (((Atomics.load(h, 160 + ((p & mask) << 1)) - p - 1) << 2) >> 2 < 0) {
+        if (Atomics.load(h, 128) !== 0) stop = true;
+        else {
+          var q = Atomics.waitAsync(h, 64, e);
+          if (q.async) {
+            q.value.then(function () { woke(h); });
+            wv = h; owed = null;
+            return true;
+          }
+        }
+      }
+    } catch (x) { Atomics.sub(h, 96, 1); watching = false; throw x; }
+    Atomics.sub(h, 96, 1);
+    return stop;
+  }
+  function woke(h) {
+    Atomics.sub(h, 96, 1);
+    if (wv !== h) return;                 // the wait of a memory that was replaced
+    wv = null; owed = h; used = 0;
+    pass();
+  }
+
+  function pass() {
+    var later = false, s;
+    full = false;
+    try {
+      while (watching && i32 !== null) {
+        if (used === 128) { later = true; turn(); break; }
+        used++;
+        s = step();
+        if (s === 3) { used--; full = true; break; }   // that was no look at the ring
+        if (s === 0 && (wv !== null || arm())) break;
+      }
+    } finally { if (!later) pay(); }      // also before a throw leaves
+  }
+  function queue() { if (!due) { due = true; now.then(soon); } }
+  function soon() { due = false; if (!turning) pass(); }
+
+  // The next pass in a task of its own. An engine that wakes at once (Firefox) runs
+  // turned() before notOwn(): then a message or a timer makes the task.
+  function turn() {
+    if (turning) return;
+    turning = true;
+    try {
+      if (cell === null) cell = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.waitAsync(cell, 0, 0).value.then(turned);
+      Atomics.notify(cell, 0, 1);
+      own = true; now.then(notOwn);
+    } catch (x) { defer(); }
+  }
+  function notOwn() { own = false; }
+  function turned() { if (own) defer(); else { turning = false; used = 0; pass(); } }
+  function land() { turning = false; used = 0; queue(); }
+  function defer() {
+    try {
+      var ch = new MessageChannel();
+      ch.port1.onmessage = function () { try { ch.port1.close(); } catch (x) { /* land() must run */ } land(); };
+      ch.port2.postMessage(0);
+      return;
+    } catch (x) { try { ch.port1.close(); } catch (x2) { /* no channel, or close() threw */ } }
+    try { setTimeout(land, 0); return; } catch (x) { /* no timer */ }
+    land();
+  }
+
+  // --- the handshake ---------------------------------------------------------
+  // Over for good. No mark is written: a handler that still runs reads its view, and
+  // main must not use that slot again.
+  function leave() {
+    over = true; watching = false; full = false;
+    i32 = null; pv = null;
+    for (var i = 0; i < inflight; i++) if (tix[i] !== -1) drop(i);
+    pay();
+  }
+  function int1(x) { return typeof x === "number" && (x | 0) === x && x >= 1; }
+  function onJoin(d) { if (d && d.id === id && !over) ctx.post("lw:mq:hello", { id: id, k: k }); }
+  function onEnd(d) { if (d && d.id === id && d.k === k && !over) leave(); }
+  function onGen(d) {
+    if (!d || d.id !== id || d.k !== k) return;
+    var b = d.sab, g = d.g, w = d.w, why = "", len = -1, h = null;
+    if (over) why = "ended";
+    else {
+      // Only a real SharedArrayBuffer has this getter's brand. Not there, or no Atomics: refused.
+      try { if (typeof Atomics !== "undefined") len = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength").get.call(b); } catch (x) { len = -1; }
+      if (len < 0) why = "memory";
+      else if (len !== G.bytes) why = "size";
+      else {
+        h = new Int32Array(b, 0, len >> 2);
+        if (Atomics.load(h, 129) !== cap) why = "capacity";
+        else if (Atomics.load(h, 130) !== G.words) why = "words";
+        else if (Atomics.load(h, 131) !== G.tcode) why = "type";
+        else if (!int1(g) || !int1(w) || Atomics.load(h, 132) !== g) why = "gen";
+        else if (i32 !== null && g <= gen) {
+          if (g === gen && w === wid && Atomics.load(i32, 128) === 0) return;   // the same message again
+          why = "gen";
+        }
+      }
+    }
+    if (why !== "") {
+      if (!over) leave();
+      ctx.post("lw:mq:no", { id: id, k: k, why: why });
+      return;
+    }
+    pv = G.tcode === 1 ? new Float64Array(b, G.table, cap * PE) : new Int32Array(b, G.table, cap * PE);
+    i32 = h; gen = g; wid = w;
+    // A wait on the old memory is left alone. Main has woken it, or will: see woke().
+    wv = null; full = false;
+    if (watching) queue();
+  }
+  // Every listener is taken off, also when one of them throws. The first error, or null.
+  function hush() {
+    var err = null;
+    while (offs.length !== 0) { var f = offs.pop(); try { f(); } catch (x) { if (err === null) err = { x: x }; } }
+    return err;
+  }
+  function hear(type, fn) {
+    var off = ctx.on(type, fn);
+    if (typeof off !== "function") throw new Error(P + " needs a ctx whose on() returns an off() function");
+    offs.push(off);
+  }
+  try {
+    hear("lw:mq:join", onJoin);
+    hear("lw:mq:gen", onGen);
+    hear("lw:mq:end", onEnd);
+    ctx.post("lw:mq:hello", { id: id, k: k });
+  } catch (x) {
+    gone = true; leave(); hush();
+    throw x;
+  }
+
+  return {
+    get attached() { return i32 !== null; },
+    get watching() { return watching; },
+
+    // The job `ticket`, for which onJob returned true, is over: its slot can be used
+    // again. Anything that is not held here has no effect.
+    done: function (ticket) {
+      for (var i = 0, n = nheld; n > 0; i++) {
+        if (tix[i] === -1) continue;
+        n--;
+        if (tix[i] !== ticket) continue;
+        finish(i);
+        if (full && watching) { full = false; queue(); }
+        return;
+      }
+    },
+
+    // Take jobs on the caller's stack: up to max, until the ring is empty or no place
+    // is free. A job whose onJob threw comes first. Returns the calls of onJob.
+    drain: function (max) {
+      var most = max === undefined ? cap : max, c = 0;
+      if (!Number.isInteger(most) || most < 1) throw new Error(P + " drain(max) needs an integer >= 1");
+      if (running) return 0;
+      while (c < most && i32 !== null) {
+        var s = step();
+        if (s === 1) c++;
+        else if (s !== 2) break;
+      }
+      return c;
+    },
+
+    watch: function () {
+      if (over || wake === "manual" || typeof Atomics === "undefined" || typeof Atomics.waitAsync !== "function") return false;
+      watching = true;
+      queue();
+      return true;
+    },
+    // A wait that is outstanding cannot be taken back: watch() goes on with it.
+    unwatch: function () { watching = false; pay(); },
+
+    // Leaving counts as a death for main: what is held here is not marked.
+    dispose: function () {
+      if (gone) return;
+      gone = true;
+      leave();
+      var err = hush();
+      try { ctx.post("lw:mq:left", { id: id, k: k }); } catch (x) { if (err === null) err = { x: x }; }
+      if (err !== null) throw err.x;
+    }
   };
 }
 
@@ -2072,9 +2420,9 @@ function makeCanvasControl(ctx, cb, options, kept, fail) {
 
 function buildSource(moduleFn) {
   const body = moduleFn.toString();
-  // Inject frameChannel, the canvas control and the mailbox into the worker from
-  // the single main-side definitions, so there is exactly one implementation of
-  // each and no drift between the two sides.
+  // Inject frameChannel, the canvas control, the mailbox and the worker's end of
+  // mpmc() into the worker from the single main-side definitions, so there is
+  // exactly one implementation of each and no drift between the two sides.
   const frame =
     "\nvar __makeFrameChannel = (" + makeFrameChannel.toString() + ");\n" +
     "__ctx.frameChannel = function (l, o) { return __makeFrameChannel(__ctx, l, o); };\n" +
@@ -2085,7 +2433,10 @@ function buildSource(moduleFn) {
     "__ctx.onCanvas = function (cb, o) { return __makeCanvasControl(__ctx, cb, o, __cv, __fail); };\n" +
     "\nvar __makeMailbox = (" + makeMailbox.toString() + ");\n" +
     "__ctx.mailbox = function (l, o) { return __makeMailbox(__ctx, l, o); };\n" +
-    "(" + defineMailboxCodes.toString() + ")(__ctx.mailbox);\n";
+    "(" + defineMailboxCodes.toString() + ")(__ctx.mailbox);\n" +
+    "\nvar __mpmcShape = (" + mpmcShape.toString() + ");\n" +
+    "var __makeMpmcWorker = (" + makeMpmcWorker.toString() + ");\n" +
+    "__ctx.mpmc = function (l, o) { return __makeMpmcWorker(__ctx, l, o, __mpmcShape); };\n";
   // ;( ... )(__ctx) invokes the user module fn with the worker channel.
   return WORKER_RUNTIME + frame + "\n;(" + body + ")(__ctx);\n";
 }
@@ -2692,9 +3043,10 @@ defineMailboxCodes(mailbox);
 
 /**
  * Build main's end of a pull-mode queue: main pushes jobs, whichever joined
- * worker is free takes the next one. NOT FINISHED: this build has no
- * worker's end to go with it, no recovery after a worker's death and no
- * fallback without shared memory (mode "transfer" throws).
+ * worker is free takes the next one (its end is `ctx.mpmc(layout, options)`).
+ * NOT FINISHED: this build has no recovery after a worker's death, so the jobs a
+ * dead or disposed end held stay pending, and no fallback without shared memory
+ * (mode "transfer" throws).
  *
  * `layout` is `{ capacity, words, type? }`: capacity = the jobs that may be
  * unsettled at once, a power of two in [2, 65536]; words = the longest payload of
@@ -2715,8 +3067,8 @@ defineMailboxCodes(mailbox);
  * not settled, or one a worker still reads (`pending` + `held`); for a moment also
  * while a worker is between two steps of taking a job. A refusal is a code, not a
  * throw; `src` and `offset` are not checked (as in mailbox()), so a `src` of null
- * throws. A getter in `src` may throw, push, settle or dispose: a push that does
- * not return 0 leaves nothing behind.
+ * throws when there is something to copy. A getter in `src` may throw, push, settle
+ * or dispose: a push that does not return 0 leaves nothing behind.
  *
  * `settle(ticket)` is true once per accepted job. Anything else is false and
  * counted in `dupes`. A ticket value comes back after 2^30 / capacity uses of its
@@ -2809,19 +3161,23 @@ export function mpmc(layout, options) {
     const h = i32;
     let p = Atomics.load(h, 32);
     for (;;) {
-      const c = 160 + ((p & mask) << 1), d = (Atomics.load(h, c) - p) | 0;
+      const c = 160 + ((p & mask) << 1), d = ((Atomics.load(h, c) - p) << 2) >> 2;
       if (d < 0) return false;
       if (d > 0) { p = Atomics.load(h, 32); continue; }
-      const q = Atomics.compareExchange(h, 32, p, (p + 1) | 0);
+      const q = Atomics.compareExchange(h, 32, p, (p + 1) & 0x3FFFFFFF);
       if (q !== p) { p = q; continue; }
       h[c + 1] = cur[s];
-      Atomics.store(h, c, (p + 1) | 0);
+      Atomics.store(h, c, (p + 1) & 0x3FFFFFFF);
       break;
     }
     inRing[s] = 1;
     // Published first, then the look at WAITERS: a worker that goes to sleep does it
     // the other way round, so one of the two sees the other.
-    if (Atomics.load(h, 96) !== 0) { Atomics.add(h, 64, 1); Atomics.notify(h, 64, 1); }
+    if (Atomics.load(h, 96) !== 0) {
+      const e = Atomics.load(h, 64);
+      Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);
+      Atomics.notify(h, 64, 1);
+    }
     return true;
   };
 
@@ -2833,17 +3189,18 @@ export function mpmc(layout, options) {
     Atomics.store(h, 128, 1);
     let p = Atomics.load(h, 0);
     for (;;) {
-      const c = 160 + ((p & mask) << 1), d = (Atomics.load(h, c) - p - 1) | 0;
+      const c = 160 + ((p & mask) << 1), d = ((Atomics.load(h, c) - p - 1) << 2) >> 2;
       if (d < 0) break;
       if (d > 0) { p = Atomics.load(h, 0); continue; }
-      const q = Atomics.compareExchange(h, 0, p, (p + 1) | 0);
+      const q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);
       if (q !== p) { p = q; continue; }
       const t = h[c + 1];
-      Atomics.store(h, c, (p + cap) | 0);
+      Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);
       if (onTaken !== null) onTaken(t);
-      p = (p + 1) | 0;
+      p = (p + 1) & 0x3FFFFFFF;
     }
-    Atomics.add(h, 64, 1);
+    const e = Atomics.load(h, 64);
+    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);
     Atomics.notify(h, 64);
   };
   // `again(s)`, a job that goes out once more (from the private table), belongs here.

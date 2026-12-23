@@ -1,6 +1,8 @@
 // test/tools/mpmc-rig.mjs -- the Atomics rig and a scripted worker for the mpmc() tests (M5 U1).
 // Independent of the engine: the layout arithmetic below is written from the memory section of the
 // contract (D-MP1-1), and nothing here calls an engine helper.
+// Ring positions (DEQ, ENQ) and seq values wrap at 2^30: they stay in [0, 2^30), and two of them are
+// compared by their difference in 30 bits, ((a - b) << 2) >> 2.
 
 // --- Atomics spy -------------------------------------------------------------
 
@@ -110,15 +112,15 @@ export function scriptWorker(t, layout, { id = 0, k = 1, autoHello = true } = {}
       for (let spin = 0; spin < 1000; spin++) {
         const pos = Atomics.load(i32, DEQ);
         const c = CELLS + 2 * (pos & mask);
-        const d = (Atomics.load(i32, c) - ((pos + 1) | 0)) | 0;
+        const d = ((Atomics.load(i32, c) - pos - 1) << 2) >> 2;   // 30-bit difference to pos + 1
         if (d < 0) return null;
-        if (d === 0 && Atomics.compareExchange(i32, DEQ, pos, (pos + 1) | 0) === pos) {
+        if (d === 0 && Atomics.compareExchange(i32, DEQ, pos, (pos + 1) & 0x3FFFFFFF) === pos) {
           return { pos, ticket: Atomics.load(i32, c + 1) };
         }
       }
       throw new Error("rig: the cell at DEQ is ahead of DEQ: the ring is broken");
     },
-    release(c) { Atomics.store(w.i32, CELLS + 2 * (c.pos & mask), (c.pos + cap) | 0); },
+    release(c) { Atomics.store(w.i32, CELLS + 2 * (c.pos & mask), (c.pos + cap) & 0x3FFFFFFF); },
     /** The ticket claimed, or -1 when there is nothing. OWNER is left alone: see own(). */
     claim() {
       const c = w.claimStart();
@@ -129,15 +131,15 @@ export function scriptWorker(t, layout, { id = 0, k = 1, autoHello = true } = {}
     own(ticket, wid = w.wid) { Atomics.store(w.i32, w.at(ticket & mask), wid); },
     mark(ticket, wid = w.wid) { Atomics.store(w.i32, w.at(ticket & mask), -wid); },
 
-    /** Put an empty ring at position `pos` (any int32): every cell free for one lap from there. */
+    /** Put an empty ring at position `pos` (in [0, 2^30)): every cell free for one lap from there. */
     seed(pos) {
       const i32 = w.i32;
       for (let i = 0; i < cap; i++) {
-        const p = (pos + i) | 0;
+        const p = (pos + i) & 0x3FFFFFFF;
         Atomics.store(i32, CELLS + 2 * (p & mask), p);
       }
-      Atomics.store(i32, DEQ, pos | 0);
-      Atomics.store(i32, ENQ, pos | 0);
+      Atomics.store(i32, DEQ, pos);
+      Atomics.store(i32, ENQ, pos);
     },
   };
   const listen = (type_, fn) => offs.push(t.on(type_, (d) => { if (d && d.id === id) fn(d); }));
