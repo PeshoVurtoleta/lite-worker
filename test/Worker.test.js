@@ -4776,12 +4776,6 @@ test("W9-E2-7. adoptCanvas() and terminate() from foreign code inside a teardown
     r.h.destroy();
     assert.equal(E.live(), "0/0/0", "f: an adoption made and ended by terminate() inside it does not hide the first one from the next destroy()");
   });
-  for (const how of ["destroy", "terminate"]) await w9run(async (E) => {
-    const r = w9rig(E, true), pm = r.w.postMessage; let n = 0;
-    r.w.postMessage = function (d) { pm.call(this, d); if (!n++) r.h[how](); };
-    r.h.adoptCanvas(e2fake());
-    assert.equal(E.live(), "0/0/0", "g: the post() of the canvas called " + how + "(): nothing is wired");
-  });
 });
 
 test("W9-E2-8. destroy() at the end of the stack, then again: nothing is left open but what the first call was in the middle of", w9skip, () => w9run(async (E) => {
@@ -4810,6 +4804,46 @@ test("W9-E2-8. destroy() at the end of the stack, then again: nothing is left op
   if (rows.some((r) => r.call !== "rejected")) bad.add("a call() is pending");
   assert.ok(threw > 0, "control: some first calls ran out of stack");
   assert.deepEqual([...bad], []);
+}));
+
+// W10-T-4 (wave 9 gap X8b): PLAN's "or destroy()". What a thrown terminate() did not reach, a destroy() ends.
+for (const [name, set] of [
+  ["worker.terminate() throws", (H) => { H.t = w9once("w9 w"); }],
+  ["clearTimeout throws", () => { const ct = globalThis.clearTimeout; let n = 0; globalThis.clearTimeout = (id) => { if (!n++) throw new Error("w9 w"); ct(id); }; }]
+]) test("W10-T-4. terminate() that threw once (" + name + "), then destroy(): the canvas adoption and everything else is ended", w9skip, () => w9run(async (E, H) => {
+  const r = w9rig(E);
+  set(H);
+  assert.throws(() => r.h.terminate(), /w9 w/);
+  assert.equal(E.live(), "1/1/1", "the first call did not reach the canvas");
+  r.h.destroy();
+  assert.equal(await w9state(E, r), W9ENDED);
+}));
+
+// W10-T-5 (wave 9 gap X9; was part g of W9-E2-7): a post() that ended the worker leaves nothing to listen for.
+for (const how of ["destroy", "terminate"]) test("W10-T-5. the post() of adoptCanvas() calls " + how + "(): no listener and no observer is put, 0/0/0", w9skip, () => w9run(async (E) => {
+  const r = w9rig(E, true), pm = r.w.postMessage; let n = 0;
+  r.w.postMessage = function (d) { pm.call(this, d); if (!n++) r.h[how](); };
+  r.h.adoptCanvas(e2fake());
+  assert.equal(E.live(), "0/0/0", "g: the post() of the canvas called " + how + "(): nothing is wired");
+}));
+
+// W10-T-6 (verify case V201, V-1): PINS WHAT SHIPS. destroy() of a destroyed handle runs terminate() again, which finds
+// nothing left. Ruled 2026-12-22 "Ship and document" (LEDGER B41); 1.6.0 ran it once. If a guard for the dead handle
+// lands, the 3 changes, with the CHANGELOG sentence.
+test("W10-T-6. three destroy() calls on a clean handle: one Worker.terminate(), every call() rejected, nothing " +
+     "ends twice; a terminate() put on the handle runs 3 times", w9skip, () => w9run(async (E) => {
+  const r = w9rig(E), w = globalThis.window, rm = w.removeEventListener, term = r.h.terminate;
+  let own = 0, unwired = 0, rejected = 0;
+  w.removeEventListener = (t, f) => { unwired++; rm(t, f); };
+  r.h.terminate = function () { own++; return term.call(this); };
+  for (let i = 0; i < 2; i++) r.h.call("y", i, { timeout: 1000 }).catch(() => { rejected++; });
+  r.h.destroy();
+  const posted = r.w.got.length;
+  r.h.destroy(); r.h.destroy();
+  assert.equal(await w9state(E, r), W9ENDED);
+  assert.deepEqual([r.w.stopped, rejected, unwired, r.w.got.length - posted], [1, 2, 1, 0],
+                   "Worker.terminate(), rejections, window listener removals, posts by the 2nd and 3rd call");
+  assert.equal(own, 3, "the program's terminate()");
 }));
 
 // ===========================================================================

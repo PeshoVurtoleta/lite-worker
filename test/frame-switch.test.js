@@ -494,8 +494,8 @@ const onTheRing = (mk, mode) => {
   return { ...B, p, c, got };
 };
 
-test("W9-E-1. ring producer, dispose() inside fill(): produce() is false, nothing is sent, no buffer is kept, also " +
-     "when fill() then throws; a throw without dispose() keeps the buffer", () => {
+test("W9-E-1. ring producer, dispose() inside fill(): produce() is false, nothing is sent, no buffer is kept; a throw " +
+     "without dispose() keeps the buffer", () => {
   // dispose() gives up the pool (free 0) and nothing leaves after it. A throw alone is a frame not made: free stays 2.
   for (const [n, mk] of BUS) for (const mode of ["transfer", "auto"]) {
     const tag = n + " " + mode;
@@ -509,18 +509,23 @@ test("W9-E-1. ring producer, dispose() inside fill(): produce() is false, nothin
     }
     {
       const { a, p, got, pump } = onTheRing(mk, mode);
-      assert.throws(() => p.produce(() => { p.dispose(); throw new Error("user"); }), /^Error: user$/, tag);
-      pump();
-      assert.deepEqual([a.sent, got.length, p.free], [0, 0, 0], tag + " throw: sent, arrived, free");
-    }
-    {
-      const { a, p, got, pump } = onTheRing(mk, mode);
       assert.throws(() => p.produce(() => { throw new Error("user"); }), /^Error: user$/, tag);
       assert.deepEqual([a.sent, p.free], [0, 2], tag + " throw alone: the buffer is kept");
       assert.equal(put(p, 8), true, tag);
       pump();
       assert.deepEqual(got, [8], tag);
     }
+  }
+});
+
+test("W9-E-1b. ring producer, dispose() inside fill() and then a throw: the error comes out, nothing is sent, no " +
+     "buffer is kept", () => {
+  // As W9-E-1: dispose() has given up the pool (free 0), and the catch of produce() puts nothing back into it.
+  for (const [n, mk] of BUS) for (const mode of ["transfer", "auto"]) {
+    const tag = n + " " + mode, { a, p, got, pump } = onTheRing(mk, mode);
+    assert.throws(() => p.produce(() => { p.dispose(); throw new Error("user"); }), /^Error: user$/, tag);
+    pump();
+    assert.deepEqual([a.sent, got.length, p.free], [0, 0, 0], tag + " throw: sent, arrived, free");
   }
 });
 
@@ -621,22 +626,29 @@ test("W9-E-5. dropped over a move after a lag of 1 to 2^32 - 1 frames: to other 
   }
 });
 
-test("W9-E-6. RESENT is set only when the newest frame is sent again: not by a producer that never published, nor " +
-     "at exactly 2^32 frames, where nothing is sent (pinned limit)", () => {
-  // [FRAMES at the consumer's attach, frames produced, sent again]. -4 is 2^32 - 4: four frames later FRAMES is 0.
-  for (const [start, frames, again] of [[0, 0, 0], [0, 1, 1], [2 ** 31 - 1, 1, 1], [-4, 3, 1], [-4, 4, 0]]) {
-    const { a, b, p, c, H, pump } = at32(start | 0), tag = [start, frames].join(" + ");
-    for (let i = 1; i <= frames; i++) put(p, i);
-    const t = C(b, L, "transfer", 2);
-    pump();
-    assert.equal(p.mode, "transfer", tag);
-    assert.equal(H[3] & 17, again ? 17 : 1, tag + " ENDED, RESENT");
-    assert.deepEqual([a.sent, t.received], [again, again], tag);
-    // The next frame moves the consumer that stayed, if the resent one has not: what it never got is lost.
-    put(p, 50); pump();
-    assert.equal(val(c), 50, tag);
-    assert.equal(c.dropped, frames, tag + " every frame before 50 is lost unread, sent again or not");
-  }
+// One cell of W9-E-6 / -6b: FRAMES is `start` at the consumer's attach, `frames` are produced, then a transfer consumer
+// joins and `again` frames are sent again. -4 is 2^32 - 4: four frames later FRAMES is 0.
+const resent = (start, frames, again) => {
+  const { a, b, p, c, H, pump } = at32(start | 0), tag = [start, frames].join(" + ");
+  for (let i = 1; i <= frames; i++) put(p, i);
+  const t = C(b, L, "transfer", 2);
+  pump();
+  assert.equal(p.mode, "transfer", tag);
+  assert.equal(H[3] & 17, again ? 17 : 1, tag + " ENDED, RESENT");
+  assert.deepEqual([a.sent, t.received], [again, again], tag);
+  // The next frame moves the consumer that stayed, if the resent one has not: what it never got is lost.
+  put(p, 50); pump();
+  assert.equal(val(c), 50, tag);
+  assert.equal(c.dropped, frames, tag + " every frame before 50 is lost unread, sent again or not");
+};
+
+test("W9-E-6. RESENT is set only when the newest frame is sent again: not by a producer that never published", () => {
+  for (const [start, frames, again] of [[0, 0, 0], [0, 1, 1], [2 ** 31 - 1, 1, 1], [-4, 3, 1]]) resent(start, frames, again);
+});
+
+test("W9-E-6b. at exactly 2^32 frames nothing is sent again and RESENT is not set: dropped counts all 4 frames " +
+     "before the next one (pinned limit)", () => {
+  resent(-4, 4, 0);
 });
 
 test("W9-E-7. a ring frame never read is dropped at the move to shared memory: counted once; one that was read or " +
@@ -719,4 +731,79 @@ test("W9-E-8. the held frame of a consumer was sent back by one whose onFrame th
     assert.deepEqual([...dst], [3, 3, 3, 3], tag);
     assert.equal(c.dropped, readFirst ? 0 : 1, tag + " after frame 3");
   }
+});
+
+// W10-T-1 and -2 (wave 9 gap X2c): the USER sends away the buffer of the held frame. The buffer is gone, so there is
+// nothing new and nothing to copy; read() gives the frame's view, now empty, and that marks it read. A frame lost unread
+// counts in dropped at the next one (take() and read()).
+const sendAway = (buf) => { structuredClone(buf, { transfer: [buf] }); };
+const gone = (c, tag) => {
+  const dst = new Float32Array(4).fill(-1);
+  assert.equal(c.hasNew, false, tag + " hasNew");
+  assert.equal(c.readInto(dst), false, tag + " readInto");
+  assert.deepEqual([...dst], [-1, -1, -1, -1], tag + " dst");
+};
+const nextFrame = (p, c, pump, want, tag) => {
+  const dst = new Float32Array(4);
+  assert.equal(put(p, 2), true, tag);
+  pump();
+  assert.equal(c.hasNew, true, tag + " next frame");
+  assert.equal(c.readInto(dst), true, tag);
+  assert.deepEqual([...dst], [2, 2, 2, 2], tag);
+  assert.equal(c.dropped, want, tag + " dropped");
+};
+
+test("W10-T-1. the user transfers the buffer of a frame never read: hasNew false, readInto() false, dropped 1 at the " +
+     "next frame, 0 if read() took the empty view first", () => {
+  for (const [n, mk] of BUS) for (const asked of [true, false]) {
+    const tag = n + " read() of the empty view " + asked;
+    const { a, b, pump } = mk(), c = C(b, L, "transfer", 2), p = P(a, L, "transfer", 2);
+    // A raw listener of the test's own, after the consumer's: it takes the first frame's buffer.
+    const off = b.onRaw((ab) => { off(); sendAway(ab); });
+    pump(); put(p, 1); pump();
+    gone(c, tag);
+    if (asked) assert.equal(c.read().length, 0, tag + " empty view");
+    assert.equal(c.dropped, 0, tag + " before the next frame");
+    nextFrame(p, c, pump, asked ? 0 : 1, tag);
+  }
+});
+
+test("W10-T-2. the user transfers the buffer of a frame it has read: hasNew false, readInto() false, read() an empty " +
+     "view, the next frame as usual, dropped 0", () => {
+  for (const [n, mk] of BUS) {
+    const { a, b, pump } = mk(), c = C(b, L, "transfer", 2), p = P(a, L, "transfer", 2);
+    pump(); put(p, 1); pump();
+    const v = c.read();
+    assert.equal(v[0], 1, n);
+    sendAway(v.buffer);
+    gone(c, n);
+    assert.equal(c.read().length, 0, n + " empty view");
+    nextFrame(p, c, pump, 0, n);
+  }
+});
+
+// Verify case V120 (audit finding FB-3), README "Do not transfer a frame's buffer yourself". The consumer sends a buffer
+// back only when the next frame arrives, and never one that was sent away. So of `count` buffers count - gone go round:
+// 2 or more go on for ever; 1 is delivered once, stays held, and the producer has none; 0 ends at the last one. Both of
+// the last two give `count` frames.
+test("W10-T-3. buffers sent away by the user, count 2 to 4: up to count - 2 of them change nothing; with count - 1 one " +
+     "more frame arrives, with all of them none, and then produce() is false for good", () => {
+  for (const [n, mk] of BUS) for (const how of ["onFrame", "after read()"]) for (const count of [2, 3, 4])
+    for (let lose = 0; lose <= count; lose++) {
+      const tag = [n, how, count, "sent away " + lose].join(" ");
+      let left = lose;
+      const away = (v) => { if (left > 0 && v.length) { left--; sendAway(v.buffer); } };
+      const { a, b, pump } = mk(), c = C(b, L, "transfer", count, how === "onFrame" ? { onFrame: away } : {});
+      const p = P(a, L, "transfer", count);
+      let results = "";
+      pump();
+      for (let i = 1; i <= 20; i++) {
+        results += put(p, i) ? "1" : "0";
+        pump();
+        if (how !== "onFrame") away(c.read());
+      }
+      const frames = lose <= count - 2 ? 20 : count;
+      assert.equal(results, "1".repeat(frames) + "0".repeat(20 - frames), tag + " produce()");
+      assert.deepEqual([c.received, left], [frames, 0], tag + " arrived, still to send away");
+    }
 });

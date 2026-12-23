@@ -475,6 +475,7 @@ Object.assign(MUT, {
   f24NoGuard: [["    if (nx.gen === (cg || 1)) { poke(); serve(); return; }\n", ""]],
   f24NoPoke: [["{ poke(); serve(); return; }", "{ serve(); return; }"]],
   f24OldSay: [["      if (nx !== null && nx.gen === (cg || 1)) say = !dead && !sealed;\n", ""]],
+  f24ProdMode: [["        if (m.attached === true && !vd", "        if (m.attached === false) mode = \"transfer\";\n        if (m.attached === true && !vd"]],
   f24ModeFirst: [["      var v = tcode === 1 ? new Float64Array(buf, 384, n)", "      mode = \"shared\";\n      var v = tcode === 1 ? new Float64Array(buf, 384, n)"], ["i32 = hv; pv = v; sv = sl;\n      mode = \"shared\";", "i32 = hv; pv = v; sv = sl;"]],
   f24Keeps: [["    nx = null; cg = g;\n", "    (transport.kept = transport.kept || []).push(buf); nx = null; cg = g;\n"]],
   f24SgAtHv: [["        hv = new Int32Array(buf, 0, 96);", "        try { hv = new Int32Array(buf, 0, 96); } catch (e) { sg = g; throw e; }"]],
@@ -520,17 +521,18 @@ function f24First(mb, slab, mode, name, type) {
   const s = f24(mb, slab, mode, type);
   heard(s);
   if (name === null) s.pump(); else viewFault(name, s.pump);
-  const met = s.c.mode;   // read before any record: a record on messages sets "transfer"
-  const o = { met, ...s.rounds(12), nulls: s.nulls, exact: s.exact(), acks: [...new Set(s.posts(0).filter((x) => x[0] === "ack").map((x) => x[1].attached))], attached: s.attached(), errs: s.errs };
+  const met = s.c.mode, pmet = s.p.mode;   // read before any record: a record on messages sets the consumer's "transfer"
+  const o = { met, pmet, ...s.rounds(12), pmode: s.p.mode, nulls: s.nulls, exact: s.exact(), acks: [...new Set(s.posts(0).filter((x) => x[0] === "ack").map((x) => x[1].attached))], attached: s.attached(), errs: s.errs };
   s.end();
   return o;
 }
 const Z12 = "0".repeat(12), ONE12 = "1".repeat(12);
-test("W9-F24-1: a view of the first producer cannot be made: the consumer's mode stays as configured, no null view, 12 of 12 records on messages, both ends attached false, one error", T, () => {
+test("W9-F24-1: a view of the first producer cannot be made: the consumer's mode stays as configured, no null view, 12 of 12 records on messages, both ends attached false, one error, the producer's mode as configured", T, () => {
   for (const type of ["i32", "f64"]) for (const r of ROWS) {
+    // Producer's mode (Worker.d.ts, mode): "shared" once attached; as configured when the consumer could not map.
     const want = { codes: Z12, drains: ONE12, nulls: 0, exact: true };
-    assert.deepEqual(f24First(REF, r[0], r[1], null, type), { ...want, met: "shared", acks: [true], attached: [true, true], errs: [] }, rowName(r) + " " + type + ", no fault");
-    assert.deepEqual(f24First(REF, ...r, type), { ...want, met: r[1], acks: [false], attached: [false, false], errs: [NOMEM] }, rowName(r) + " " + type);
+    assert.deepEqual(f24First(REF, r[0], r[1], null, type), { ...want, met: "shared", pmet: "shared", pmode: "shared", acks: [true], attached: [true, true], errs: [] }, rowName(r) + " " + type + ", no fault");
+    assert.deepEqual(f24First(REF, ...r, type), { ...want, met: r[1], pmet: r[1], pmode: r[1], acks: [false], attached: [false, false], errs: [NOMEM] }, rowName(r) + " " + type);
   }
 });
 test("W9-F24-1 control pvFirst (pv set before the slab view is made): the consumer attaches without the slab view", T, async () => {
@@ -540,6 +542,10 @@ test("W9-F24-1 control pvFirst (pv set before the slab view is made): the consum
 test("W9-F24-1 control modeFirst (mode set before the views are made): the consumer says \"shared\" with nothing attached", T, async () => {
   const o = f24First(await mutant("f24ModeFirst"), true, "auto", "sv", "i32");
   assert.deepEqual([o.met, o.acks, o.exact], ["shared", [false], true], JSON.stringify(o));
+});
+test("W9-F24-1 control prodMode (a refused ack sets the producer's mode): the producer says \"transfer\"", T, async () => {
+  const o = f24First(await mutant("f24ProdMode"), true, "auto", "sv", "i32");
+  assert.deepEqual([o.pmode, o.acks, o.exact], ["transfer", [false], true], JSON.stringify(o));
 });
 
 // Up to a second producer's offer with the fault in it. "left": 2 records of the first one are still in its SAB, so a drain() handles the offer.
