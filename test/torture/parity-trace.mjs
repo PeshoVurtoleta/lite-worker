@@ -63,9 +63,9 @@ const LATEST_N = 64;
 
 // Export keys, handle-prototype names and worker ctx keys a later rung may ADD
 // without breaking parity. Empty at B0; B1 adds "mailbox" (the export, the
-// handle method and the ctx key). Frozen: a test or tier cannot widen it at run
-// time.
-export const ALLOWED_NEW = Object.freeze(["mailbox"]);
+// handle method and the ctx key); M5 adds "mpmc" (U1: the export only). Frozen:
+// a test or tier cannot widen it at run time.
+export const ALLOWED_NEW = Object.freeze(["mailbox", "mpmc"]);
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 const sabOk = () => typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined";

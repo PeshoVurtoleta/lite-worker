@@ -1,0 +1,1209 @@
+// test/mpmc.test.js -- main's end of mpmc() (M5, unit U1). Written from .handoff/m5/SPEC.md (CURRENT) and
+// the U1 contract, not from the implementation: every number is worked out next to the case that uses it.
+// Each check is a function of the module under test, so that a mutant of Worker.js can be run through it
+// (table at the end).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { splice, importText } from "./torture/parity-trace.mjs";
+import { syncPair, pairTyped, xorshift32 } from "./torture/harness.mjs";
+import {
+  scriptWorker, spyAtomics, withAtomics, geometry,
+  DEQ, ENQ, EPOCH, WAITERS, STATE, CAP, WORDS, TYPE, GEN, CELLS,
+} from "./tools/mpmc-rig.mjs";
+
+const NS = await import("../Worker.js");
+const T = { timeout: 30000 };
+const ERR = (e) => e instanceof Error && e.message.startsWith("lite-worker: mpmc");
+
+// --- helpers ----------------------------------------------------------------
+
+// Listeners a queue has on a transport, and its entries in the handle's registry.
+const listeners = (t) => { let n = 0; t._t.forEach((s) => { n += s.size; }); return n; };
+const entries = (t) => (t.__lwMq === undefined ? 0 : t.__lwMq.size);
+
+// Record the posts of a transport; `before(type, data)` runs ahead of each and may throw.
+function tap(t, before) {
+  const log = [], p0 = t.post.bind(t);
+  t.post = (type, data) => {
+    log.push({ type, data: data !== null && typeof data === "object" ? { ...data } : data });
+    if (before) before(type, data);
+    return p0(type, data);
+  };
+  return log;
+}
+
+// A queue on a sync pair with one attached scripted worker.
+function rig(M, layout, options) {
+  const [a, b] = syncPair(true);
+  const q = M.mpmc(layout, options);
+  const w = scriptWorker(b, layout, { id: (options && options.id) || 0 });
+  q.join(a);
+  assert.ok(w.sab, "rig: the worker got a gen");
+  return { a, b, q, w };
+}
+
+// Claim, own, mark: what a worker does with a job it finishes at once.
+function finish(w) {
+  const t = w.claim();
+  assert.ok(t >= 0, "rig: a job to claim");
+  w.own(t); w.mark(t);
+  return t;
+}
+
+const table = (w, layout) => Array.from(new Uint8Array(w.sab, geometry(layout.capacity, layout.words, layout.type).T));
+const turn = () => new Promise((r) => setImmediate(r));
+
+// The verdicts of waitAsync promises. On Node 22 neither their timeout nor a pending wait keeps the event loop
+// alive (the runner then cancels the rest of the file), so a timer holds it until they are in.
+async function verdicts(waits) {
+  const hold = setTimeout(() => {}, 5000);
+  try { return await Promise.all(waits.map((x) => x.value)); } finally { clearTimeout(hold); }
+}
+
+// ===========================================================================
+// Checks
+// ===========================================================================
+const C = {};
+
+// --- A1 geometry and validation ---------------------------------------------
+
+// {2,1,i32}: T = (640+16+127)&~127 = 768, stride 8+8 = 16, 768+32 = 800 -> 896.
+// {8,3,f64}: T = (640+64+127)&~127 = 768, stride 8+24 = 32, 768+256 = 1024; slot 1's payload at
+// Float64 offset (32+8)/8 = 5 from T.
+C.geometry = (M) => {
+  {
+    const { q, w } = rig(M, { capacity: 2, words: 1 });
+    assert.equal(w.sab.byteLength, 896, "geometry: byteLength of {2,1,i32}");
+    q.push([11], 0); q.push([22], 0);
+    const i32 = new Int32Array(w.sab);
+    const seen = new Map();
+    for (let n = 0; n < 2; n++) { const t = w.claim(); seen.set(t & 1, t); }
+    assert.deepEqual([...seen.keys()].sort(), [0, 1], "geometry: two slots");
+    for (let s = 0; s < 2; s++) {
+      const at = (768 + s * 16) / 4, want = (seen.get(s) === q.ticket ? 22 : 11);
+      assert.equal(i32[at], 0, "geometry: OWNER of slot " + s);
+      assert.equal(i32[at + 1], 1, "geometry: LENGTH of slot " + s + " (i32)");
+      assert.equal(i32[at + 2], want, "geometry: payload of slot " + s + " (i32)");
+    }
+  }
+  {
+    const { q, w } = rig(M, { capacity: 8, words: 3, type: "f64" });
+    assert.equal(w.sab.byteLength, 1024, "geometry: byteLength of {8,3,f64}");
+    let got = null;
+    for (let n = 0; n < 8; n++) {
+      assert.equal(q.push([n + 0.5, n + 0.25, n + 0.125], 0), 0);
+      if ((q.ticket & 7) === 1) got = n;
+    }
+    assert.notEqual(got, null, "geometry: one of 8 jobs is in slot 1");
+    const f64 = new Float64Array(w.sab);
+    assert.deepEqual([f64[96 + 5], f64[96 + 6], f64[96 + 7]], [got + 0.5, got + 0.25, got + 0.125],
+      "geometry: slot 1 payload at Float64 offset 5 from T = 768");
+  }
+};
+
+C.header = (M) => {
+  for (const [capacity, words, type] of [[2, 1, "i32"], [8, 3, "f64"], [4, 5, "i32"]]) {
+    const { q, w } = rig(M, { capacity, words, type });
+    const i32 = w.i32;
+    assert.ok(w.sab instanceof SharedArrayBuffer, "header: a SharedArrayBuffer");
+    assert.equal(w.sab.byteLength, geometry(capacity, words, type).bytes, "geometry: byteLength by the formula");
+    assert.deepEqual([i32[DEQ], i32[ENQ], i32[EPOCH], i32[WAITERS], i32[STATE]], [0, 0, 0, 0, 0]);
+    assert.deepEqual([i32[CAP], i32[WORDS], i32[TYPE], i32[GEN]], [capacity, words, type === "f64" ? 1 : 0, 1]);
+    for (let p = 0; p < capacity; p++) assert.equal(i32[CELLS + 2 * p], p, "header: seq seed of cell " + p);
+    assert.equal(w.gen.g, 1, "header: the first generation is 1");
+    q.dispose();
+  }
+};
+
+C.layoutValidation = (M) => {
+  class L { constructor() { this.capacity = 4; this.words = 1; } }
+  const sym = { capacity: 4, words: 1 }; sym[Symbol("s")] = 1;
+  const bad = [undefined, null, 4, "x", [], new L(), sym, Object.create({ capacity: 4, words: 1 }),
+    { capacity: 4, words: 1, extra: 1 }, { words: 1 }, { capacity: 4 },
+    { capacity: 4, words: 1, type: "f32" }, { capacity: 4, words: 1, type: null }, { capacity: 4, words: 1, type: 1 }];
+  for (const capacity of [0, 1, 3, -4, 6, 2.5, 131072, "4", NaN, Infinity, null]) bad.push({ capacity, words: 1 });
+  for (const words of [0, -1, 1.5, "1", NaN, Infinity, null]) bad.push({ capacity: 4, words });
+  // Over 2^30 bytes: stride 8 + 16384 = 16392, x 65536 slots = 1,074,266,112 > 1,073,741,824.
+  bad.push({ capacity: 65536, words: 4096 }, { capacity: 65536, words: 2048, type: "f64" });
+  bad.forEach((layout, i) => assert.throws(() => M.mpmc(layout), ERR, "bad layout #" + i + " " + String(JSON.stringify(layout))));
+  for (const layout of [{ capacity: 2, words: 1 }, { capacity: 65536, words: 1 }, { capacity: 4, words: 2, type: "f64" }]) {
+    M.mpmc(layout).dispose();
+  }
+};
+
+C.optionValidation = (M) => {
+  const L = { capacity: 4, words: 1 };
+  const bad = [null, 1, "auto", [], { extra: 1 }, { maxReissues: 1 }, { wake: "auto" }, { Mode: "auto" },
+    { mode: "bogus" }, { mode: null }, { mode: 1 }, Object.create({ mode: "auto" }),
+    { id: -1 }, { id: 2 ** 30 }, { id: 1.5 }, { id: "0" }, { id: NaN }, { id: null }];
+  bad.forEach((o, i) => assert.throws(() => M.mpmc(L, o), ERR, "bad options #" + i + " " + String(JSON.stringify(o))));
+  assert.throws(() => M.mpmc(L, { mode: "transfer" }), (e) => ERR(e) && /transfer/.test(e.message), "mode transfer throws in U1 and says so");
+  for (const o of [undefined, {}, { mode: "auto" }, { mode: "shared" }, { id: 0 }, { id: 2 ** 30 - 1 }]) {
+    const q = M.mpmc(L, o);
+    assert.equal(q.mode, "shared", "mode");
+    q.dispose();
+  }
+};
+
+C.noSharedMemory = (M) => {
+  const L = { capacity: 4, words: 1 };
+  const check = (what) => {
+    for (const o of [undefined, { mode: "auto" }, { mode: "shared" }]) {
+      assert.throws(() => M.mpmc(L, o), (e) => ERR(e) && /SharedArrayBuffer|isolat/.test(e.message), what + " " + JSON.stringify(o));
+    }
+  };
+  const sabD = Object.getOwnPropertyDescriptor(globalThis, "SharedArrayBuffer");
+  delete globalThis.SharedArrayBuffer;
+  try { check("no SharedArrayBuffer"); } finally { Object.defineProperty(globalThis, "SharedArrayBuffer", sabD); }
+  const coiD = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
+  Object.defineProperty(globalThis, "crossOriginIsolated", { value: false, configurable: true });
+  try { check("not isolated"); } finally {
+    if (coiD) Object.defineProperty(globalThis, "crossOriginIsolated", coiD);
+    else delete globalThis.crossOriginIsolated;
+  }
+};
+
+C.freshGetters = (M) => {
+  const q = M.mpmc({ capacity: 4, words: 1 });
+  assert.equal(q.ticket, -1, "ticket before the first accepted push");
+  assert.equal(q.pending, 0);
+  assert.equal(q.held, 0);
+  assert.equal(q.dupes, 0);
+  assert.equal(q.reissued, 0);
+  assert.equal(q.workers, 0);
+  assert.equal("takeExhausted" in q, false, "no takeExhausted() before U3");
+  q.dispose();
+};
+
+// --- A2 handshake -------------------------------------------------------------
+
+C.mainFirst = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L), log = tap(a);
+  q.join(a);   // nobody listens on b yet
+  const w = scriptWorker(b, L);
+  assert.equal(q.workers, 0);
+  w.hello();
+  assert.equal(w.gens.length, 1, "main first: one gen");
+  assert.equal(w.wid, 1);
+  assert.equal(q.workers, 1);
+  assert.deepEqual(log.map((m) => m.type), ["lw:mq:join", "lw:mq:gen"]);
+  assert.deepEqual(log[0].data, { id: 0 }, "join carries no wid and no sab");
+  assert.deepEqual([log[1].data.id, log[1].data.k, log[1].data.w, log[1].data.g], [0, 1, 1, 1]);
+  q.dispose();
+};
+
+C.workerFirst = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 };
+  const w = scriptWorker(b, L, { id: 7 });
+  w.hello();   // lost: join() has not run
+  const q = M.mpmc(L, { id: 7 });
+  q.join(a);
+  assert.equal(w.joins.length, 1);
+  assert.equal(w.gens.length, 1, "worker first: one gen");
+  assert.equal(w.gens[0].id, 7);
+  assert.equal(q.workers, 1);
+  q.dispose();
+  assert.deepEqual(w.ends, [{ id: 7, k: 1 }]);
+};
+
+C.crossed = async (M) => {
+  const [a, b] = pairTyped(), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  const w = scriptWorker(b, L);
+  q.join(a); w.hello();   // both in flight: the worker answers the join too, so main sees two hellos
+  await turn();
+  assert.equal(w.joins.length, 1);
+  assert.equal(w.gens.length, 1, "crossed: one gen for two hellos of one k");
+  assert.equal(q.workers, 1);
+  q.dispose();
+  await turn();
+  assert.equal(w.ends.length, 1);
+};
+
+C.wids = (M) => {
+  const [a, b] = syncPair(true), [a2, b2] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  const w1 = scriptWorker(b, L, { k: 1, autoHello: false }), w2 = scriptWorker(b, L, { k: 2, autoHello: false });
+  q.join(a);
+  w1.hello(); w2.hello();
+  assert.deepEqual([w1.wid, w2.wid], [1, 2], "the second end on a handle gets wid 2");
+  w1.hello(); w2.hello(); w1.hello();
+  assert.deepEqual([w1.gens.length, w2.gens.length], [1, 1], "a repeated hello gives no second gen");
+  assert.equal(q.workers, 2);
+  assert.ok(w1.sab === w2.sab, "one generation, one buffer");
+  w1.no(); w2.left();
+  const w3 = scriptWorker(b, L, { k: 3, autoHello: false });
+  w3.hello();
+  const x = scriptWorker(b2, L, { k: 1, autoHello: false });
+  q.join(a2); x.hello();
+  assert.deepEqual([w3.wid, x.wid], [3, 4], "wids are never reused over the queue's life");
+  assert.equal(q.workers, 2);
+  q.dispose();
+};
+
+C.ignored = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L, { id: 3 });
+  q.join(a);
+  const log = tap(a);
+  const junk = [undefined, null, 3, "x", true, [], {}, { id: 3 }, { k: 1 }, { id: 4, k: 1 }, { id: "3", k: 1 },
+    { id: 3, k: "1" }, { id: 3, k: 1.5 }, { id: 3, k: -1 }, { id: 3, k: NaN }, { id: 3, k: null }];
+  for (const d of junk) b.post("lw:mq:hello", d);
+  assert.equal(log.length, 0, "foreign ids and malformed hellos send nothing");
+  assert.equal(q.workers, 0);
+  const w = scriptWorker(b, L, { id: 3 });
+  w.hello();
+  assert.equal(w.wid, 1, "junk used up no wid");
+  for (const type of ["lw:mq:no", "lw:mq:left"]) {
+    for (const d of junk) b.post(type, d);
+    b.post(type, { id: 4, k: 1, why: "other queue" });
+    b.post(type, { id: 3, k: 9, why: "unknown end" });
+  }
+  assert.equal(q.workers, 1, "foreign or malformed no / left change nothing");
+  q.dispose();
+};
+
+C.noAndLeft = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  const w1 = scriptWorker(b, L, { k: 1, autoHello: false }), w2 = scriptWorker(b, L, { k: 2, autoHello: false });
+  q.join(a); w1.hello(); w2.hello();
+  assert.equal(q.workers, 2);
+  w1.no();
+  assert.equal(q.workers, 1, "no lowers workers");
+  w1.no();
+  assert.equal(q.workers, 1, "a second no of one end changes nothing");
+  w2.left();
+  assert.equal(q.workers, 0, "left lowers workers");
+  w2.left(); w1.left();
+  assert.equal(q.workers, 0);
+  q.dispose();
+};
+
+// Contract PICK: the k keeps its wid, is not counted, and its next hello sends gen again. Whether the
+// throw comes back out of the hello delivery is not specified, so it is caught here.
+C.genThrows = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  let fail = 1;
+  const log = tap(a, (type) => { if (type === "lw:mq:gen" && fail-- > 0) throw new Error("gen post"); });
+  const w = scriptWorker(b, L, { autoHello: false });
+  q.join(a);
+  try { w.hello(); } catch (e) { assert.equal(e.message, "gen post"); }
+  assert.equal(w.gens.length, 0);
+  assert.equal(q.workers, 0, "a gen that was not sent is not counted");
+  w.hello();
+  assert.equal(w.gens.length, 1, "the next hello sends gen again");
+  assert.equal(q.workers, 1);
+  const sent = log.filter((m) => m.type === "lw:mq:gen");
+  assert.deepEqual(sent.map((m) => m.data.w), [1, 1], "the k keeps its wid");
+  q.dispose();
+};
+
+C.joinThrows = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  let fail = 1, during = -1;
+  tap(a, (type) => { if (type === "lw:mq:join" && fail-- > 0) { during = listeners(a); throw new Error("join post"); } });
+  assert.throws(() => q.join(a), /join post/);
+  assert.ok(during > 0, "the listeners are installed before join is posted");
+  assert.equal(listeners(a), 0, "a join() that throws takes its listeners back");
+  assert.equal(entries(a), 0, "a join() that throws takes its entry back");
+  const w = scriptWorker(b, L);
+  q.join(a);
+  assert.equal(w.gens.length, 1, "the handle can join again");
+  q.dispose();
+
+  // the same when the second on() throws
+  const [c] = syncPair(true), q2 = M.mpmc(L), on0 = c.on.bind(c);
+  let n = 0;
+  c.on = (type, fn) => { if (++n === 2) throw new Error("on threw"); return on0(type, fn); };
+  assert.throws(() => q2.join(c), /on threw/);
+  assert.equal(listeners(c), 0, "a join() that throws half way takes its listeners back");
+  assert.equal(entries(c), 0);
+  q2.dispose();
+};
+
+C.joinErrors = (M) => {
+  const L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  for (const bad of [undefined, null, 3, "h", {}, { post() {} }, { on() { return () => {}; } }]) {
+    assert.throws(() => q.join(bad), ERR, "join(" + String(bad && Object.keys(bad)) + ") without post / on");
+  }
+  const h = M.defineWorker(() => {});
+  h.destroy();
+  assert.throws(() => q.join(h), ERR, "join() on a destroyed handle");
+  const [a] = syncPair(true);
+  q.join(a);
+  const n = listeners(a);
+  assert.throws(() => q.join(a), ERR, "join() twice on one handle");
+  assert.deepEqual([listeners(a), entries(a)], [n, 1]);
+  const same = M.mpmc(L);
+  assert.throws(() => same.join(a), ERR, "another live queue with the same id on the handle");
+  assert.deepEqual([listeners(a), entries(a)], [n, 1]);
+  const other = M.mpmc(L, { id: 1 });
+  other.join(a);
+  assert.deepEqual([listeners(a), entries(a)], [2 * n, 2], "another id shares the handle");
+  q.dispose();
+  same.join(a);   // the id is free again
+  assert.equal(entries(a), 2);
+  same.dispose(); other.dispose();
+  assert.deepEqual([listeners(a), entries(a)], [0, 0]);
+  assert.throws(() => q.join(syncPair(true)[0]), ERR, "join() after dispose()");
+};
+
+C.registry = (M) => {
+  const h = M.defineWorker(() => {});
+  assert.ok(Object.prototype.hasOwnProperty.call(h, "__lwMq"), "__lwMq is declared by the constructor");
+  assert.equal(h.__lwMq, undefined);
+  const q = M.mpmc({ capacity: 4, words: 1 }, { id: 5 });
+  q.join(h);
+  assert.ok(h.__lwMq instanceof Map, "a Map");
+  assert.deepEqual([...h.__lwMq.keys()], [5]);
+  assert.equal(typeof h.__lwMq.get(5), "function");
+  q.dispose();
+  assert.equal(h.__lwMq.size, 0);
+  h.destroy();
+  // a plain transport gets the same registry
+  const [a] = syncPair(true), r = M.mpmc({ capacity: 4, words: 1 });
+  assert.equal(entries(a), 0);
+  r.join(a);
+  assert.equal(entries(a), 1);
+  r.dispose();
+  assert.equal(entries(a), 0);
+};
+
+// --- A3 codes, settle, held, src ---------------------------------------------
+
+C.codesAndSettle = (M) => {
+  const { q } = rig(M, { capacity: 4, words: 1 });
+  const codes = [], tickets = [];
+  for (let i = 0; i < 5; i++) {
+    codes.push(q.push([i], 0));
+    if (codes[i] === 0) tickets.push(q.ticket);
+  }
+  assert.deepEqual(codes, [0, 0, 0, 0, 1]);
+  assert.equal(q.ticket, tickets[3], "a push that did not return 0 leaves ticket alone");
+  // first use of each of 4 slots: use 0, so the tickets are the slot numbers
+  assert.deepEqual([...tickets].sort(), [0, 1, 2, 3], "first tickets: use 0, one per slot");
+  assert.equal(q.pending, 4);
+  assert.equal(q.settle(tickets[0]), true);
+  assert.equal(q.dupes, 0);
+  assert.equal(q.settle(tickets[0]), false, "second settle");
+  assert.equal(q.dupes, 1);
+  assert.equal(q.pending, 3);
+};
+
+C.heldUntilMark = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  for (let i = 0; i < 4; i++) q.push([i], 0);
+  const t = w.claim(); w.own(t);
+  assert.equal(q.settle(t), true);
+  assert.equal(q.held, 1, "held: settled before the mark, the slot is still in use");
+  assert.equal(q.push([9], 0), 1, "settled before the mark: FULL");
+  w.mark(t);
+  assert.equal(q.push([9], 0), 0, "after the mark push() reaps the slot");
+  assert.equal(w.slotOf(q.ticket), w.slotOf(t), "the reaped slot");
+  assert.equal(q.ticket, w.slotOf(t) | (1 << 2), "use 1 of that slot");
+  assert.equal(q.held, 0);
+
+  // the held getter reaps on its own
+  const u = w.claim(); w.own(u);
+  q.settle(u);
+  assert.equal(q.held, 1);
+  w.mark(u);
+  assert.equal(q.held, 0, "held reaps");
+  // marked before settle: free at once
+  const v = finish(w);
+  q.settle(v);
+  assert.equal(q.held, 0);
+  assert.equal(q.push([10], 0), 0);
+};
+
+C.unclaimedReused = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  for (let i = 0; i < 4; i++) q.push([i], 0);
+  const t = finish(w);                      // the slot's OWNER word now holds -1
+  q.settle(t);
+  assert.equal(q.push([9], 0), 0);
+  const u = q.ticket;
+  assert.equal(w.slotOf(u), w.slotOf(t));
+  assert.equal(q.settle(u), true);          // nobody has claimed it
+  assert.equal(q.held, 1, "reused slot: an unclaimed settled job is held, the old mark must not free it");
+  assert.equal(q.push([10], 0), 1);
+  assert.equal(w.ownerOf(u), 0, "reused slot: OWNER 0 as published");
+  for (let n = 0; n < 3; n++) w.claim();
+  assert.equal(finish(w), u);
+  assert.equal(q.held, 0);
+  assert.equal(q.push([10], 0), 0);
+};
+
+C.settleNonTickets = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  const non = [-1, -4, 1.5, NaN, undefined, null, "0", Infinity, 4, 2 ** 30, 2 ** 31, 2 ** 32];
+  let dupes = 0;
+  const all = (when) => {
+    for (const x of non) {
+      assert.equal(q.settle(x), false, when + ": settle(" + String(x) + ")");
+      assert.equal(q.dupes, ++dupes, when + ": dupes after settle(" + String(x) + ")");
+    }
+  };
+  all("fresh");                             // every slot free
+  for (let i = 0; i < 4; i++) assert.equal(q.push([i], 0), 0);
+  assert.equal(q.pending, 4, "settle of a non-ticket freed nothing");
+  assert.equal(q.push([4], 0), 1, "settle of a non-ticket freed no slot");
+  for (let i = 0; i < 4; i++) q.settle(finish(w));
+  all("all settled");
+  assert.equal(q.held, 0);
+  for (let i = 0; i < 4; i++) assert.equal(q.push([i], 0), 0);
+  assert.equal(q.push([4], 0), 1);
+};
+
+const BOOM = () => { throw new Error("src threw"); };
+
+C.srcThrows = (M) => {
+  const { q, w } = rig(M, { capacity: 2, words: 2 });
+  assert.equal(q.push([1, 2], 0), 0);
+  const first = q.ticket;
+  for (let i = 0; i < 3; i++) {
+    const src = { 0: 7, get 1() { return BOOM(); } };
+    assert.throws(() => q.push(src, 0), /src threw/, "src threw: no slot lost, so push " + i + " still reads src");
+  }
+  assert.equal(q.pending, 1);
+  assert.equal(q.push([3, 4], 0), 0, "src threw: no slot lost");
+  const second = q.ticket;
+  assert.equal(second >>> 1, 0, "a push that did not return 0 used up no counter value");
+  assert.notEqual(second, first);
+  assert.equal(q.push([5, 6], 0), 1);
+  assert.equal(w.claim(), first);
+  assert.equal(w.claim(), second);
+  assert.equal(w.claim(), -1, "no ticket was left in the ring");
+  assert.deepEqual(w.payload(first), [1, 2]);
+  assert.deepEqual(w.payload(second), [3, 4]);
+};
+
+C.srcTakesLastSlot = (M) => {
+  const { q } = rig(M, { capacity: 2, words: 1 });
+  assert.equal(q.push([1], 0), 0);
+  let inner = -1;
+  const outer = q.push({ get 0() { inner = q.push([2], 0); return 3; } }, 0);
+  assert.deepEqual([inner, outer], [1, 0], "the slot is taken before src is read: the push inside finds FULL");
+};
+
+C.srcPushes = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 2 });
+  let inner = -1, tInner = -1;
+  const src = { 0: 1, get 1() { inner = q.push([30, 40], 0); tInner = q.ticket; return 2; } };
+  assert.equal(q.push(src, 0), 0);
+  const tOuter = q.ticket;
+  assert.equal(inner, 0);
+  assert.notEqual(tInner, tOuter, "distinct tickets");
+  assert.equal(w.claim(), tInner, "the inner job is published first");
+  assert.equal(w.claim(), tOuter);
+  assert.equal(w.claim(), -1);
+  assert.deepEqual(w.payload(tInner), [30, 40], "each payload its own");
+  assert.deepEqual(w.payload(tOuter), [1, 2], "each payload its own");
+  assert.equal(q.pending, 2);
+  assert.equal(q.push([0, 0], 0), 0);
+  assert.equal(q.push([0, 0], 0), 0);
+  assert.equal(q.push([0, 0], 0), 1, "no slot lost");
+};
+
+C.srcSettles = (M) => {
+  const { q, w } = rig(M, { capacity: 2, words: 1 });
+  q.push([1], 0);
+  const t = finish(w);
+  let did = null;
+  assert.equal(q.push({ get 0() { did = q.settle(t); return 2; } }, 0), 0);
+  assert.equal(did, true);
+  const u = q.ticket;
+  assert.equal(w.claim(), u);
+  assert.deepEqual(w.payload(u), [2]);
+  assert.equal(q.push([3], 0), 0, "no slot lost");
+  assert.equal(q.push([4], 0), 1);
+  assert.equal(q.pending, 2);
+};
+
+C.srcDisposes = (M) => {
+  const { q, w } = rig(M, { capacity: 2, words: 1 });
+  const code = q.push({ get 0() { q.dispose(); return 5; } }, 0);
+  assert.equal(code, 4, "disposed inside src: RETIRED");
+  assert.equal(q.ticket, -1, "no ticket registered");
+  assert.equal(w.claim(), -1, "nothing published into the sealed generation");
+};
+
+C.srcDisposesMidCopy = (M) => {
+  const L = { capacity: 2, words: 2 };
+  const { q, w } = rig(M, L);
+  let sealed = null;
+  const src = { 0: 5, get 1() { q.dispose(); sealed = table(w, L); return 6; } };
+  assert.equal(q.push(src, 0), 4);
+  assert.deepEqual(table(w, L), sealed, "written after the seal: src must be copied into main's private table first");
+};
+
+// --- lengths, order of codes, published job ------------------------------------
+
+C.lengths = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 3 });
+  for (const len of [-1, 4, 1.5, NaN, Infinity, "1", null, 2 ** 32]) {
+    assert.equal(q.push([1, 2, 3], 0, len), 3, "length " + String(len));
+  }
+  assert.equal(q.ticket, -1);
+  assert.equal(q.pending, 0);
+  assert.equal(w.claim(), -1);
+  assert.equal(q.push([7, 8, 9], 0, 0), 0);
+  assert.equal(q.push([7, 8, 9], 0, 2), 0);
+  assert.equal(q.push([7, 8, 9], 0), 0);
+  assert.equal(q.push([7, 8, 9], 0, undefined), 0);
+  for (const want of [0, 2, 3, 3]) {
+    const t = w.claim();
+    assert.equal(w.lengthOf(t), want, "LENGTH");
+    assert.deepEqual(w.payload(t, want), [7, 8, 9].slice(0, want));
+  }
+};
+
+C.codeOrder = (M) => {
+  const { q } = rig(M, { capacity: 2, words: 1 });
+  q.push([1], 0); q.push([2], 0);
+  assert.equal(q.push([3], 0, 9), 3, "length before full");
+  assert.equal(q.push([3], 0), 1);
+  q.dispose();
+  assert.equal(q.push([3], 0, 9), 4, "retired before length");
+  assert.equal(q.push([3], 0), 4, "retired before full");
+};
+
+C.published = (M) => {
+  {
+    const { q, w } = rig(M, { capacity: 4, words: 3 });
+    assert.equal(q.push([9, 9, -1, 2147483647, -2147483648, 9], 2), 0);
+    const t = w.claim();
+    assert.equal(t, q.ticket);
+    assert.equal(w.ownerOf(t), 0, "OWNER 0 as published");
+    assert.equal(w.lengthOf(t), 3);
+    assert.deepEqual(w.payload(t), [-1, 2147483647, -2147483648], "offset honoured");
+    assert.equal(Atomics.load(w.i32, ENQ), 1);
+    assert.equal(Atomics.load(w.i32, CELLS), 4, "the cell is released: seq = p + cap");
+  }
+  {
+    const { q, w } = rig(M, { capacity: 2, words: 4, type: "f64" });
+    const vals = [0.1, -0, Number.MAX_SAFE_INTEGER, -1e308];
+    assert.equal(q.push(new Float64Array([9, ...vals]), 1), 0);
+    const t = w.claim();
+    assert.deepStrictEqual(w.payload(t), vals, "f64 values exact");
+  }
+};
+
+// C-4: FULL also while a consumer sits between its claim and the cell release.
+C.cellNotFree = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  for (let i = 0; i < 4; i++) q.push([i], 0);
+  const c = w.claimStart();                 // claimed, the cell not released
+  w.own(c.ticket); w.mark(c.ticket);
+  assert.equal(q.settle(c.ticket), true);   // its slot is free, its cell is not
+  const last = q.ticket;
+  assert.equal(q.push([9], 0), 1, "cell not free: FULL");
+  assert.equal(q.push([9], 0), 1);
+  assert.equal(q.ticket, last);
+  assert.equal(q.pending, 3);
+  assert.equal(q.held, 0);
+  w.release(c);
+  assert.equal(q.push([9], 0), 0, "the slot went back");
+  assert.equal(q.ticket, c.ticket + 4, "the refused pushes used up no counter value");
+};
+
+// --- A4 the ticket wraps -------------------------------------------------------
+
+// capacity 65536: the use counter has 30 - 16 = 14 bits, so a slot's ticket value repeats after exactly
+// 16,384 uses. 65,535 slots stay unsettled, so one slot takes every cycle: the one with the highest number,
+// whose last ticket is 65535 + 16383 * 65536 = 2^30 - 1.
+C.wrap = (M) => {
+  const CAP_ = 65536, USES = 16384;
+  const { q, w } = rig(M, { capacity: CAP_, words: 1 });
+  const src = new Int32Array(1);
+  for (let i = 0; i < CAP_; i++) if (q.push(src, 0) !== 0) assert.fail("push " + i);
+  assert.equal(q.push(src, 0), 1);
+  let slotTop = false;
+  for (let i = 0; i < CAP_; i++) {
+    const t = w.claim(); w.own(t);
+    if (t === CAP_ - 1) slotTop = true;
+  }
+  assert.ok(slotTop, "slot 65535 holds its first job");
+  const t0 = CAP_ - 1;
+  const seen = new Set();
+  let ticket = t0, max = 0;
+  for (let use = 0; use < USES; use++) {
+    if (use > 0) {
+      if (q.push(src, 0) !== 0) assert.fail("push of use " + use);
+      ticket = q.ticket;
+      if (w.claim() !== ticket) assert.fail("claim of use " + use);
+      w.own(ticket);
+      if (!(ticket >= 0 && ticket < 2 ** 30)) assert.fail("every ticket >= 0 and < 2^30: use " + use + " gave " + ticket);
+    }
+    if (ticket !== t0 + use * CAP_) assert.fail("ticket = slot | use << 16: use " + use + " gave " + ticket);
+    seen.add(ticket);
+    if (ticket > max) max = ticket;
+    if (use === USES - 1) break;
+    w.mark(ticket);
+    if (!q.settle(ticket)) assert.fail("settle of use " + use);
+  }
+  assert.equal(seen.size, USES, "16,384 distinct values before the repeat");
+  assert.equal(max, 2 ** 30 - 1);
+  // the slot now runs its 16,384th job: one push before the repeat
+  assert.equal(q.settle(t0), false, "the old ticket one push before the wrap");
+  w.mark(ticket);
+  assert.equal(q.settle(ticket), true);
+  assert.equal(q.push(src, 0), 0);
+  assert.equal(q.ticket, t0, "the value repeats after exactly 16,384 uses (every ticket below 2^30)");
+  assert.equal(q.settle(t0), true, "the old ticket settles the new job (the accepted limit of C-9)");
+};
+
+// --- A5 wake and positions -----------------------------------------------------
+
+C.wake = async (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  const i32 = w.i32;
+  const quiet = withAtomics(() => q.push([1], 0)).spy.ops;
+  assert.equal(Atomics.load(i32, EPOCH), 0, "nobody waits: EPOCH stays");
+  assert.deepEqual(quiet.filter((o) => o.kind === "notify"), [], "nobody waits: no notify");
+
+  // two real waiters: one push wakes exactly one of them
+  const p1 = Atomics.waitAsync(i32, EPOCH, 0, 500), p2 = Atomics.waitAsync(i32, EPOCH, 0, 500);
+  assert.ok(p1.async && p2.async);
+  Atomics.store(i32, WAITERS, 2);
+  const ops = withAtomics(() => q.push([2], 0)).spy.ops;
+  assert.equal(Atomics.load(i32, EPOCH), 1, "a waiter: EPOCH moves");
+  const woken = ops.filter((o) => o.kind === "notify");
+  assert.equal(woken.length, 1, "a waiter: one notify");
+  assert.deepEqual([woken[0].index, woken[0].result], [EPOCH, 1], "one waiter is notified");
+  const loadAt = ops.findIndex((o) => o.kind === "load" && o.index === WAITERS);
+  const pubAt = ops.findIndex((o) => o.kind === "store" && o.index === CELLS + 2);
+  if (pubAt >= 0) assert.ok(loadAt > pubAt, "WAITERS is loaded after the publish");
+  assert.deepEqual((await verdicts([p1, p2])).sort(), ["ok", "timed-out"]);
+};
+
+// Main loads ENQ from the buffer on every push, so seeded positions are honoured across both wraps.
+function atPosition(M, pos) {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  const what = "seeded positions " + pos + ": ";
+  // one lap first, so that a copy of ENQ taken by main before the seed would be wrong
+  assert.equal(q.push([0], 0), 0);
+  q.settle(finish(w));
+  w.seed(pos);
+  const sent = [];
+  for (let i = 0; i < 4; i++) {
+    assert.equal(q.push([100 + i], 0), 0, what + "push " + i);
+    sent.push(q.ticket);
+  }
+  assert.equal(Atomics.load(w.i32, ENQ), (pos + 4) | 0, what + "ENQ");
+  assert.equal(q.push([555], 0), 1, what + "FULL");
+  // the ring's own FULL: a free slot, but the cell still taken
+  const c = w.claimStart();
+  assert.notEqual(c, null, what + "a job to claim");
+  assert.equal(c.ticket, sent[0], what + "claimed in order");
+  w.own(c.ticket); w.mark(c.ticket); q.settle(c.ticket);
+  assert.equal(q.push([104], 0), 1, what + "cell not free");
+  w.release(c);
+  assert.equal(q.push([104], 0), 0, what + "cell released");
+  sent.push(q.ticket);
+  for (let i = 1; i < 5; i++) {
+    const t = w.claim();
+    assert.equal(t, sent[i], what + "claim " + i);
+    assert.deepEqual(w.payload(t), [100 + i], what + "payload " + i);
+    w.own(t); w.mark(t); q.settle(t);
+  }
+  assert.equal(w.claim(), -1, what + "empty");
+  for (let i = 0; i < 12; i++) {
+    assert.equal(q.push([i], 0), 0, what + "lap push " + i);
+    const t = finish(w);
+    assert.equal(t, q.ticket, what + "lap claim " + i);
+    q.settle(t);
+  }
+  assert.equal(Atomics.load(w.i32, DEQ), (pos + 17) | 0, what + "DEQ");
+  q.dispose();
+}
+C.positions = (M) => {
+  atPosition(M, 0x7ffffffe);   // just below 2^31
+  atPosition(M, -2);           // just below 2^32
+};
+
+// --- A6 dispose() --------------------------------------------------------------
+
+C.disposeState = (M) => {
+  const { a, q, w } = rig(M, { capacity: 4, words: 1 });
+  const tickets = [];
+  for (let i = 0; i < 4; i++) { q.push([i], 0); tickets.push(q.ticket); }
+  const t = w.claim(); w.own(t);
+  q.settle(t);
+  assert.equal(q.held, 1);
+  q.dispose();
+  assert.equal(q.push([1], 0), 4, "push after dispose()");
+  assert.equal(q.settle(tickets[1]), false, "settle after dispose()");
+  assert.equal(q.settle(t), false);
+  assert.equal(q.held, 0, "held after dispose()");
+  assert.equal(q.pending, null, "pending after dispose()");
+  assert.equal(q.workers, 0, "workers after dispose()");
+  assert.throws(() => q.join(a), ERR, "join() after dispose()");
+  assert.deepEqual(w.ends, [{ id: 0, k: 1 }]);
+  const log = tap(a);
+  q.dispose();
+  assert.deepEqual(log, [], "a second dispose() posts nothing");
+  M.mpmc({ capacity: 4, words: 1 }).dispose();   // never joined
+};
+
+C.disposeSeal = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  for (let i = 0; i < 3; i++) q.push([i], 0);
+  const t = w.claim(); w.own(t);
+  q.dispose();
+  assert.equal(Atomics.load(w.i32, STATE), 1, "STATE 1 after dispose()");
+  assert.equal(w.claim(), -1, "nothing left to claim");
+  assert.equal(Atomics.load(w.i32, EPOCH), 1, "EPOCH moved once");
+  assert.equal(w.ownerOf(t), 1, "a claimed job's owner word is left alone");
+};
+
+C.disposeNotifies = async (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  const p = [0, 1, 2].map(() => Atomics.waitAsync(w.i32, EPOCH, 0, 1000));
+  Atomics.store(w.i32, WAITERS, 3);
+  q.dispose();
+  assert.deepEqual(await verdicts(p), ["ok", "ok", "ok"], "dispose(): all waiters notified");
+};
+
+C.disposeOrder = (M) => {
+  const [a, b] = syncPair(true), [a2, b2] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  const w = scriptWorker(b, L), x = scriptWorker(b2, L);
+  q.join(a); q.join(a2);
+  q.push([1], 0);
+  const at = [];
+  let pushIn = -1;
+  const see = (type) => {
+    if (type !== "lw:mq:end") return;
+    at.push([listeners(a), entries(a), listeners(a2), entries(a2), Atomics.load(w.i32, STATE)]);
+    pushIn = q.push([2], 0);
+    q.dispose();
+  };
+  tap(a, see); tap(a2, see);
+  q.dispose();
+  assert.deepEqual(at[0], [0, 0, 0, 0, 1], "listeners, entries gone and sealed before the first end post");
+  assert.equal(at.length, 2, "one end per worker, a dispose() inside a post does nothing");
+  assert.equal(pushIn, 4, "the gate is first");
+  assert.deepEqual([w.ends.length, x.ends.length], [1, 1]);
+};
+
+C.disposeThrowingPost = (M) => {
+  const [a, b] = syncPair(true), [a2, b2] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  const w1 = scriptWorker(b, L, { k: 1 }), w2 = scriptWorker(b, L, { k: 2 }), x = scriptWorker(b2, L);
+  q.join(a); q.join(a2);
+  assert.equal(q.workers, 3);
+  let n = 0;
+  const see = (type) => { if (type === "lw:mq:end") throw new Error("end post " + (++n)); };
+  tap(a, see); tap(a2, see);
+  let err = null;
+  try { q.dispose(); } catch (e) { err = e; }
+  assert.equal(n, 3, "a post that throws does not stop the other end posts");
+  assert.equal(err && err.message, "end post 1", "dispose() rethrows the first error");
+  assert.deepEqual([listeners(a), entries(a), listeners(a2), entries(a2)], [0, 0, 0, 0]);
+  q.dispose();
+  assert.equal(n, 3);
+  assert.equal(q.push([1], 0), 4);
+  assert.deepEqual([w1.ends.length, w2.ends.length, x.ends.length], [0, 0, 0]);
+};
+
+C.disposeTable = (M) => {
+  const L = { capacity: 4, words: 2 };
+  const { q, w } = rig(M, L);
+  for (let i = 0; i < 4; i++) q.push([i, i + 1], 0);
+  const t = w.claim(); w.own(t);
+  const u = w.claim(); w.own(u); w.mark(u);
+  const before = table(w, L);
+  q.dispose();
+  q.push([8, 8], 0); q.settle(t); q.settle(u); void q.held; q.dispose();
+  assert.deepEqual(table(w, L), before, "no write into the job table by the seal or after it");
+};
+
+// --- additions once the engine had landed --------------------------------------
+
+// The pushes inside src take every other slot: the outer push still has its own, taken before src was read.
+C.srcFills = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 2 });
+  const codes = [], inner = [];
+  const src = {
+    0: 1,
+    get 1() {
+      for (let i = 1; i <= 4; i++) {
+        codes.push(q.push([10 * i, 10 * i + 1], 0));
+        if (codes[i - 1] === 0) inner.push(q.ticket);
+      }
+      return 2;
+    },
+  };
+  const outer = q.push(src, 0);
+  assert.deepEqual(codes, [0, 0, 0, 1], "three slots are left for the pushes inside src");
+  assert.equal(outer, 0, "the outer push holds its slot and returns 0 although the queue is full");
+  const own = q.ticket;
+  assert.equal(new Set([...inner, own]).size, 4, "four distinct tickets");
+  assert.equal(q.pending, 4);
+  assert.equal(q.push([0, 0], 0), 1);
+  for (let i = 0; i < 3; i++) {
+    const t = w.claim(); w.own(t); w.mark(t);
+    assert.equal(t, inner[i]);
+    assert.deepEqual(w.payload(t), [10 * (i + 1), 10 * (i + 1) + 1], "each payload its own");
+  }
+  const t = w.claim(); w.own(t); w.mark(t);
+  assert.equal(t, own, "the outer push has its own ticket, published last");
+  assert.deepEqual(w.payload(t), [1, 2], "each payload its own");
+  assert.equal(w.claim(), -1);
+  for (const x of [...inner, own]) assert.equal(q.settle(x), true);
+  for (let i = 0; i < 4; i++) assert.equal(q.push([i, i], 0), 0, "no slot lost");
+  assert.equal(q.push([0, 0], 0), 1);
+};
+
+C.kZero = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 };
+  const q = M.mpmc(L);
+  q.join(a);
+  const zero = scriptWorker(b, L, { k: 0, autoHello: false });
+  zero.hello();
+  assert.equal(zero.gens.length, 0, "k 0 is ignored: ends are numbered from 1");
+  assert.equal(q.workers, 0);
+  zero.no(); zero.left();
+  const w = scriptWorker(b, L, { k: 1, autoHello: false });
+  w.hello();
+  assert.equal(w.wid, 1, "k 0 used up no wid");
+  assert.equal(q.workers, 1);
+  q.dispose();
+  assert.equal(zero.ends.length, 0);
+};
+
+// Contract, Registry: terminate() does NOT call the entry in U1. U3 changes this check.
+C.terminateKeeps = (M) => {
+  const h = M.defineWorker(() => {});
+  assert.ok(Object.prototype.hasOwnProperty.call(h, "__lwMq") && h.__lwMq === undefined, "__lwMq is declared by the constructor");
+  h.spawn();
+  const q = M.mpmc({ capacity: 4, words: 1 });
+  q.join(h);
+  const reg = h.__lwMq, end = reg.get(0);
+  h.terminate();
+  assert.ok(h.__lwMq === reg && reg.size === 1 && reg.get(0) === end, "terminate() leaves __lwMq as it is in U1");
+  assert.throws(() => q.join(h), ERR, "the handle is still in the queue");
+  assert.equal(q.push([1], 0), 0);
+  q.dispose();
+  assert.equal(reg.size, 0);
+  h.destroy();
+};
+
+// A seeded script of push, settle, claim and mark in any order, against a model kept here. A slot is free when
+// its job is settled AND marked, held when settled and not marked, else pending; so pending + held + free is the
+// capacity after every step. `readHeld`: the held getter reaps, so a second pass leaves it alone until the end
+// and push() has to reap by itself. Independent streams: `op` picks the operation, `key` the target.
+function account(M, cap, readHeld, seed) {
+  const { q, w } = rig(M, { capacity: cap, words: 2 });
+  const op = xorshift32(seed), key = xorshift32(seed ^ 0x5bd1e995);
+  const slots = new Array(cap).fill(null), use = new Array(cap).fill(0), ring = [], old = [];
+  const seen = { pushed: 0, full: 0, reused: 0, claimed: 0, stale: 0, again: 0, settleFirst: 0, markFirst: 0, held: 0 };
+  let dupes = 0, n = 0;
+  const live = () => slots.filter((j) => j !== null);
+  const pick = (list) => list[(key() * list.length) | 0];
+  const retire = (j) => { if (j.settled && j.marked) { slots[j.ticket % cap] = null; old.push(j.ticket); } };
+  for (let step = 0; step < 1000; step++) {
+    const at = "model: seed " + seed + " step " + step + ": ";
+    const r = op();
+    if (r < 0.34) {
+      const free = cap - live().length;
+      const val = ++n;
+      const code = q.push([val, -val], 0);
+      assert.equal(code, free > 0 ? 0 : 1, at + "push code with " + free + " free");
+      if (code === 0) {
+        const t = q.ticket, s = t % cap;
+        assert.equal(slots[s], null, at + "push into a slot that is not free");
+        assert.equal(Math.floor(t / cap), use[s], at + "use counter of slot " + s);
+        if (use[s]++ > 0) seen.reused++;
+        slots[s] = { ticket: t, val, settled: false, claimed: false, marked: false };
+        ring.push(t); seen.pushed++;
+      } else seen.full++;
+    } else if (r < 0.60) {
+      const jobs = live();
+      if (old.length > 0 && (key() < 0.2 || jobs.length === 0)) {
+        assert.equal(q.settle(pick(old)), false, at + "settle of a freed ticket");
+        dupes++; seen.stale++;
+      } else if (jobs.length > 0) {
+        const j = pick(jobs), want = !j.settled;
+        assert.equal(q.settle(j.ticket), want, at + "settle");
+        if (want) { j.settled = true; if (j.marked) seen.markFirst++; else seen.settleFirst++; retire(j); }
+        else { dupes++; seen.again++; }
+      }
+    } else if (r < 0.80) {
+      const t = w.claim();
+      assert.equal(t, ring.length > 0 ? ring.shift() : -1, at + "claim order");
+      if (t >= 0) {
+        w.own(t);
+        const j = slots[t % cap];
+        assert.ok(j !== null && j.ticket === t, at + "a claimed job is not free");
+        assert.deepEqual(w.payload(t), [j.val, -j.val], at + "payload");
+        j.claimed = true; seen.claimed++;
+      }
+    } else {
+      const run = live().filter((j) => j.claimed && !j.marked);
+      if (run.length > 0) { const j = pick(run); w.mark(j.ticket); j.marked = true; retire(j); }
+    }
+    const pending = live().filter((j) => !j.settled).length, held = live().filter((j) => j.settled).length;
+    if (held > 0) seen.held++;
+    assert.equal(q.pending, pending, at + "pending");
+    assert.equal(q.dupes, dupes, at + "dupes");
+    if (readHeld) {
+      assert.equal(q.held, held, at + "held");
+      assert.equal(q.pending + q.held + (cap - live().length), cap, at + "pending + held + free");
+    }
+  }
+  assert.equal(q.held, live().filter((j) => j.settled).length, "model: held at the end");
+  let room = 0;
+  while (room <= cap && q.push([0, 0], 0) === 0) room++;
+  assert.equal(room, cap - live().length, "model: free slots at the end");
+  for (const [what, floor] of Object.entries({ pushed: 60, full: 10, reused: 40, claimed: 50, stale: 10, again: 5, settleFirst: 20, markFirst: 10, held: 50 })) {
+    assert.ok(seen[what] >= floor, "model: coverage of " + what + " is " + seen[what] + " < " + floor + " (cap " + cap + ", seed " + seed + ")");
+  }
+  q.dispose();
+}
+C.accounting = (M) => {
+  for (const [cap, seed] of [[4, 0x1234abcd], [8, 0x0badf00d]]) {
+    account(M, cap, true, seed);
+    account(M, cap, false, seed);
+  }
+};
+
+// --- order of the stores, refusals, foreign code ---------------------------------
+
+// A consumer that takes the job at the very store that publishes it finds all of it, and its mark stays.
+C.publishOrder = (M) => {
+  const { q, w } = rig(M, { capacity: 2, words: 2 });
+  for (let i = 0; i < 6; i++) {
+    let got = null;
+    const run = () => { const t = w.claim(); w.own(t); got = [t, w.lengthOf(t), ...w.payload(t)]; w.mark(t); };
+    const code = withAtomics(() => q.push([10 + i, 20 + i], 0), { n: 1, kind: "store", word: CELLS + 2 * (i & 1), after: true, run }).value;
+    assert.equal(code, 0, "publish order: push " + i);
+    assert.deepEqual(got, [q.ticket, 2, 10 + i, 20 + i], "publish order: ticket, LENGTH and payload are there when seq is stored");
+    assert.equal(q.settle(q.ticket), true);
+    assert.equal(q.held, 0, "publish order: OWNER 0 is stored before the publish, so the mark stays");
+  }
+};
+
+C.sealOrder = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  q.push([1], 0);
+  const ops = withAtomics(() => q.dispose()).spy.ops.filter((o) => o.buffer === w.sab);
+  const at = [["store", STATE], ["compareExchange", DEQ], ["add", EPOCH], ["notify", EPOCH]].map(([k, i]) => ops.findIndex((o) => o.kind === k && o.index === i));
+  assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2] && at[2] < at[3], "seal order: STATE, take back, EPOCH, notify: " + at);
+};
+
+C.freeListFifo = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 }), slots = [];
+  for (let i = 0; i < 8; i++) { assert.equal(q.push([i], 0), 0); const t = finish(w); slots.push(w.slotOf(t)); q.settle(t); }
+  for (let i = 0; i < 5; i++) assert.equal(new Set(slots.slice(i, i + 4)).size, 4, "free list: first in, first out: " + slots);
+};
+
+C.refusedTicket = (M) => {
+  const { q, w } = rig(M, { capacity: 4, words: 1 });
+  for (let i = 0; i < 4; i++) q.push([i], 0);
+  const c = w.claimStart();
+  w.own(c.ticket); w.mark(c.ticket); q.settle(c.ticket);
+  assert.equal(q.push([9], 0), 1);
+  assert.equal(q.settle(c.ticket + 4), false, "a refused push leaves no ticket registered");
+  assert.equal(q.pending, 3);
+};
+
+C.foreignCode = (M) => {
+  const L = { capacity: 4, words: 1 };
+  { // an off() that throws
+    const [a, b] = syncPair(true), [a2, b2] = syncPair(true), q = M.mpmc(L), on0 = a.on.bind(a);
+    const w = scriptWorker(b, L), x = scriptWorker(b2, L);
+    a.on = (type, fn) => { const off = on0(type, fn); return () => { off(); throw new Error("off threw"); }; };
+    q.join(a); q.join(a2);
+    let err = null;
+    try { q.dispose(); } catch (e) { err = e; }
+    assert.equal(err && err.message, "off threw");
+    assert.deepEqual([listeners(a), entries(a), listeners(a2), entries(a2), w.ends.length, x.ends.length], [0, 0, 0, 0, 1, 1], "an off() that throws stops neither the teardown nor the end posts");
+  }
+  { // dispose() inside on()
+    const [a] = syncPair(true), q = M.mpmc(L), on0 = a.on.bind(a);
+    a.on = (type, fn) => { const off = on0(type, fn); q.dispose(); return off; };
+    assert.throws(() => q.join(a), ERR, "dispose() inside on(): join() throws");
+    assert.deepEqual([listeners(a), entries(a)], [0, 0], "dispose() inside on(): no listener stays");
+  }
+  { // join() throws after the worker got the memory
+    const [a, b] = syncPair(true), q = M.mpmc(L), w = scriptWorker(b, L), p0 = a.post.bind(a);
+    a.post = (type, d) => { p0(type, d); if (type === "lw:mq:join") throw new Error("late"); };
+    assert.throws(() => q.join(a), /late/);
+    assert.deepEqual([w.gens.length, w.ends.length], [1, 1], "an end that has the memory is told when join() throws");
+  }
+  { // on() without an off
+    assert.throws(() => M.mpmc(L).join({ post() {}, on() {} }), ERR, "on() that returns no off()");
+  }
+};
+
+C.helloAgain = (M) => {
+  const [a, b] = syncPair(true), L = { capacity: 4, words: 1 }, q = M.mpmc(L);
+  const w = scriptWorker(b, L, { autoHello: false });
+  let more = 3;
+  b.on("lw:mq:gen", () => { if (more-- > 0) w.hello(); });
+  q.join(a); w.hello();
+  assert.equal(w.gens.length, 1, "a hello inside the gen post gives no second gen");
+  w.no(); w.hello();
+  assert.deepEqual([w.gens.length, q.workers], [1, 0], "a k that refused is not taken again");
+};
+
+C.keyErrors = (M) => {
+  assert.throws(() => M.mpmc({ capacty: 4, words: 1 }), /did you mean 'capacity'/, "hint");
+  Object.defineProperty(Object.prototype, "id", { value: 3, configurable: true, writable: true });
+  try { assert.throws(() => M.mpmc({ capacity: 4, words: 1 }), ERR, "an inherited key throws"); } finally { delete Object.prototype.id; }
+};
+
+// ===========================================================================
+// The tests: one per check; the name carries the contract line it pins.
+// ===========================================================================
+const TESTS = {
+  geometry: "A1 geometry {2,1,i32} and {8,3,f64} (D-MP1-1)",
+  header: "A1 header words and seq seeds (Memory, C-6)",
+  layoutValidation: "A1 layout validation (Surface)",
+  optionValidation: "A1 option validation: unknown keys, maxReissues, transfer (Surface, PICK)",
+  noSharedMemory: "A1 shared / auto without SharedArrayBuffer or isolation throw (Surface)",
+  freshGetters: "A1 getters of a new queue: ticket -1, reissued 0 (Surface, Tickets)",
+  mainFirst: "A2 main first: one gen (Messages, D-MP1-2)",
+  workerFirst: "A2 worker first: one gen (C-32)",
+  crossed: "A2 crossed hello and join on a microtask pair: one gen (C-32)",
+  wids: "A2 a wid per new k, never reused; a repeated hello is ignored (Messages)",
+  ignored: "A2 foreign ids and malformed data are ignored (Messages)",
+  noAndLeft: "A2 no and left lower workers (workers)",
+  genThrows: "A2 a gen post that throws: not counted, sent again (PICK)",
+  joinThrows: "A2 a join() that throws half way leaves nothing (PICK)",
+  joinErrors: "A2 join() errors (PICK)",
+  registry: "A2 handle.__lwMq: a Map, id -> end function (Registry)",
+  codesAndSettle: "A3 0,0,0,0,1; second settle false, dupes 1 (C-4, C-20)",
+  heldUntilMark: "A3 a slot is free only when its OWNER is negative (C-20)",
+  unclaimedReused: "A3 an unclaimed settled job on a reused slot is held (C-20, OWNER 0)",
+  settleNonTickets: "A3 settle of a non-ticket is false (C-9, D-MP1-5)",
+  srcThrows: "A3 src throws: slot back, no counter value used (C-8, C-9)",
+  srcTakesLastSlot: "A3 the slot is taken before src is read (C-8 order)",
+  srcPushes: "A3 src pushes: two tickets, two payloads (C-8)",
+  srcSettles: "A3 src settles: no slot lost (C-8)",
+  srcDisposes: "A3 src disposes: 4, nothing published (C-8, the gate read again)",
+  srcDisposesMidCopy: "A3 src disposes mid copy: nothing written after the seal (C-8 private table)",
+  lengths: "A3 length rules (C-4)",
+  codeOrder: "A3 retired before length before full (C-4)",
+  published: "A3 the published job: ticket, OWNER 0, LENGTH, offset, exact f64 (Push)",
+  cellNotFree: "A3 cell not yet released: FULL, slot and counter kept (C-4, C-9)",
+  wrap: "A4 the ticket repeats after exactly 16,384 uses at capacity 65536 (C-9)",
+  wake: "A5 wake only when WAITERS is not 0, one waiter (C-15)",
+  positions: "A5 ring positions across 2^31 and 2^32, ENQ read from the buffer (C-7)",
+  disposeState: "A6 after dispose(): 4, false, 0, null, 0, throws, silent (C-37)",
+  disposeSeal: "A6 the seal: STATE 1, taken back, EPOCH (C-22)",
+  disposeNotifies: "A6 the seal notifies all waiters (C-22)",
+  disposeOrder: "A6 teardown before the end posts, gate first (C-37)",
+  disposeThrowingPost: "A6 an end post that throws does not stop the others (C-37, PICK)",
+  disposeTable: "A6 no write into the job table after the seal (C-22)",
+  srcFills: "A3 pushes inside src fill the queue: the outer push keeps its slot and ticket (C-8 order)",
+  kZero: "A2 a k of 0 is ignored: ends are numbered from 1 (D-MP1-2)",
+  terminateKeeps: "A2 terminate() leaves handle.__lwMq as it is in U1 (Registry)",
+  accounting: "A3 pending + held + free = capacity over a seeded script (C-20)",
+  publishOrder: "A3 publish order: payload, LENGTH, OWNER 0 and ticket before seq (push order, C-7, C-8)",
+  sealOrder: "A6 seal order: STATE, take back, EPOCH, notify (C-22)",
+  freeListFifo: "A3 the free list is first in, first out (C-8)",
+  refusedTicket: "A3 a refused push leaves no ticket registered (C-8, C-9)",
+  foreignCode: "A6 off(), on() and post() that throw or dispose (C-37, PICK)",
+  helloAgain: "A2 a hello inside the gen post, and one after no (Messages)",
+  keyErrors: "A1 the hint and an inherited key (Surface)",
+};
+
+// This one, the rig test and the mutant table test are regression pins: they pass without the engine.
+test("every check has a test name", T, () => {
+  assert.deepEqual(Object.keys(TESTS).sort(), Object.keys(C).sort());
+});
+
+for (const key of Object.keys(TESTS)) test(TESTS[key], T, () => C[key](NS));
+
+test("rig: the spy fires at the n-th matching operation, records, and restores after a throw", T, () => {
+  const real = { load: Atomics.load, store: Atomics.store, notify: Atomics.notify };
+  const i32 = new Int32Array(new SharedArrayBuffer(16));
+  const got = [];
+  const spy = spyAtomics({ n: 2, kind: "store", word: 1, run: () => got.push(Atomics.load(i32, 1)) });
+  try {
+    Atomics.store(i32, 1, 5); Atomics.store(i32, 0, 9); Atomics.load(i32, 1); Atomics.store(i32, 1, 6);
+    Atomics.store(i32, 1, 7);
+  } finally { spy.restore(); }
+  assert.deepEqual(got, [5], "before the second store to word 1");
+  assert.deepEqual(spy.ops.map((o) => o.kind + o.index), ["store1", "store0", "load1", "store1", "store1"]);
+  assert.equal(spy.fired, 1);
+  assert.throws(() => withAtomics(() => { Atomics.load(i32, 0); throw new Error("body"); }), /body/);
+  assert.throws(() => withAtomics(() => Atomics.load(i32, 0), { n: 1, run: BOOM }), /src threw/);
+  assert.deepEqual([Atomics.load, Atomics.store, Atomics.notify], [real.load, real.store, real.notify]);
+});
+
+// ===========================================================================
+// MUTANTS. `edits` is a list of [anchor, replacement] pairs spliced into Worker.js (each anchor occurs once
+// or splice() throws). The mutant must turn `check` red with a message that matches `reason`.
+// ===========================================================================
+const MUTANTS = [
+  { id: "freeAtSettle", broken: "settle() frees the slot without waiting for the mark", check: "heldUntilMark", reason: /held: settled before the mark/, edits: [["if (inRing[s] === 1 && Atomics.load(i32, TW + s * SW) >= 0) waits[nheld++] = s;", "if (false) waits[nheld++] = s;"]] },
+  { id: "noOwnerReset", broken: "push() does not store OWNER 0", check: "unclaimedReused", reason: /reused slot/, edits: [["Atomics.store(h, TW + a, 0);", ""]] },
+  { id: "noNegativeCheck", broken: "settle() does not reject a negative ticket", check: "settleNonTickets", reason: /settle\(-1\)/, edits: [["|| ticket < 0", ""]] },
+  { id: "slotAfterCopy", broken: "the slot leaves the free list after src is read", check: "srcTakesLastSlot", reason: /slot is taken before src is read/, edits: [["fh = (fh + 1) & mask; nfree--;", ""], ["} catch (x) { free(s); throw x; }", "} catch (x) { throw x; }\n      fh = (fh + 1) & mask; nfree--;"]] },
+  { id: "slotNotGivenBack", broken: "a throw out of src keeps the slot", check: "srcThrows", reason: /no slot lost/, edits: [["} catch (x) { free(s); throw x; }", "} catch (x) { throw x; }"]] },
+  { id: "counterNotMasked", broken: "the use counter does not wrap", check: "wrap", reason: /2\^30/, edits: [["use[s] = (use[s] + 1) & useMask;", "use[s] = use[s] + 1;"]] },
+  { id: "noRereadAfterSrc", broken: "gate and generation not read again after src", check: "srcDisposes", reason: /disposed inside src: RETIRED/, edits: [["if (gate !== 0) { free(s); return gate; }", ""], ["sab = null; i32 = null; pv = null; mineI = null; mine = null;", ""]] },
+  { id: "copyStraightToSab", broken: "src is copied into the SharedArrayBuffer, not the private table", check: "srcDisposesMidCopy", reason: /written after the seal/, edits: [["o = s * PE + P0, m = mine;", "o = s * PE + P0, m = pv;"]] },
+  { id: "lengthBeforeRetired", broken: "length is judged before the gate", check: "codeOrder", reason: /retired before length/, edits: [["if (gate !== 0) return gate;", ""], ["n > words) return 3;", "n > words) return 3;\n      if (gate !== 0) return gate;"]] },
+  { id: "noWake", broken: "push() never wakes", check: "wake", reason: /a waiter: EPOCH moves/, edits: [["if (Atomics.load(h, 96) !== 0) { Atomics.add(h, 64, 1); Atomics.notify(h, 64, 1); }", ""]] },
+  { id: "enqClosureCopy", broken: "main keeps its own copy of ENQ", check: "positions", reason: /seeded positions/, edits: [["let last = -1, dupes = 0;", "let last = -1, dupes = 0, enq = 0;"], ["let p = Atomics.load(h, 32);", "let p = enq;"], ["Atomics.store(h, c, (p + 1) | 0);", "Atomics.store(h, c, (p + 1) | 0);\n      enq = (p + 1) | 0;"]] },
+  { id: "noSeal", broken: "dispose() does not seal", check: "disposeSeal", reason: /STATE 1/, edits: [["seal(null);", ""]] },
+  { id: "sealWithoutNotify", broken: "the seal bumps EPOCH and notifies nobody", check: "disposeNotifies", reason: /all waiters notified/, edits: [["Atomics.notify(h, 64);", ""]] },
+  { id: "postsBeforeTeardown", broken: "the end posts run before listeners and entries are gone", check: "disposeOrder", reason: /before the first end post/, edits: [["const all = ends.slice(), ks = all.map(unlist), errs = [];", "const all = ends.slice(), errs = [];\n      all.forEach((e) => { tell(e, e.ks.filter((m) => m.w !== 0).map((m) => m.k), errs); });\n      const ks = all.map(unlist);"], ["all.forEach((e, i) => { tell(e, ks[i], errs); });", ""]] },
+  { id: "onePostStopsAll", broken: "a throwing end post ends the loop", check: "disposeThrowingPost", reason: /does not stop the other/, edits: [["all.forEach((e, i) => { tell(e, ks[i], errs); });", "try { all.forEach((e, i) => { ks[i].forEach((k) => { e.h.post(\"lw:mq:end\", { id: id, k: k }); }); }); } catch (x) { errs.push(x); }"]] },
+  { id: "tableOffset", broken: "the job table starts at another byte", check: "geometry", reason: /geometry/, edits: [["var table = (640 + 8 * cap + 127) & ~127", "var table = ((640 + 8 * cap + 127) & ~127) + 8"]] },
+  { id: "strideNotRounded", broken: "the slot stride is not rounded to 8 bytes", check: "geometry", reason: /geometry/, edits: [["stride = 8 + Math.ceil(words * elt / 8) * 8;", "stride = 8 + words * elt;"]] },
+  { id: "genNewWid", broken: "a gen post that throws gives the k a new wid", check: "genThrows", reason: /keeps its wid/, edits: [["catch (x) { m.on = false; }", "catch (x) { m.on = false; m.w = ++wid; }"]] },
+  { id: "genCountedAnyway", broken: "a gen post that throws leaves the end counted", check: "genThrows", reason: /a gen that was not sent is not counted/, edits: [["catch (x) { m.on = false; }", "catch (x) { }"]] },
+  { id: "fullRecheckAfterSrc", broken: "push() gives its slot back when src filled the queue", check: "srcFills", reason: /the outer push holds its slot/, edits: [["fh = (fh + 1) & mask; nfree--;", "fh = (fh + 1) & mask; nfree--;\n      const before = nfree;"], ["if (gate !== 0) { free(s); return gate; }", "if (gate !== 0) { free(s); return gate; }\n      if (before > 0 && nfree === 0) { free(s); return 1; }"]] },
+  { id: "zeroKAccepted", broken: "a hello with k 0 is taken", check: "kZero", reason: /k 0 is ignored/, edits: [["d.k < 1", "d.k < 0"]] },
+  { id: "terminateEndsQueues", broken: "terminate() takes the handle out of its queues", check: "terminateKeeps", reason: /terminate\(\) leaves __lwMq/, edits: [["retireLanes(this.__lwMb);", "retireLanes(this.__lwMb);\n      if (this.__lwMq !== undefined) this.__lwMq.forEach((f) => f());"]] },
+  { id: "slotNotDeclared", broken: "WorkerHandle does not declare __lwMq", check: "terminateKeeps", reason: /declared by the constructor/, edits: [["this.__lwMq = undefined;", ""]] },
+  { id: "reapBeforeMark", broken: "reap frees a slot whose OWNER is 0", check: "accounting", reason: /model:/, edits: [["if (Atomics.load(i32, TW + s * SW) < 0)", "if (Atomics.load(i32, TW + s * SW) <= 0)"]] },
+  { id: "pushDoesNotReap", broken: "push() finds no free slot and does not reap", check: "accounting", reason: /model: .*push code/, edits: [["if (nfree === 0 && reap() === 0) return 1;", "if (nfree === 0) return 1;"]] },
+  { id: "ownerResetAfterPublish", broken: "OWNER 0 is stored after the publish", check: "publishOrder", reason: /OWNER 0 is stored before the publish/, edits: [["      Atomics.store(h, TW + a, 0);            // the mark of the slot's last job goes\n      if (!put(s)) { cur[s] = -1; free(s); return 1; }","      if (!put(s)) { cur[s] = -1; free(s); return 1; }\n      Atomics.store(h, TW + a, 0);"]] },
+  { id: "payloadAfterPublish", broken: "payload and LENGTH are written after the publish", check: "publishOrder", reason: /ticket, LENGTH and payload are there/, edits: [["      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n      h[TW + a + 1] = n;\n",""],["if (!put(s)) { cur[s] = -1; free(s); return 1; }","if (!put(s)) { cur[s] = -1; free(s); return 1; }\n      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n      h[TW + a + 1] = n;"]] },
+  { id: "ticketAfterSeq", broken: "the ticket is written after seq", check: "publishOrder", reason: /ticket, LENGTH and payload are there/, edits: [["      h[c + 1] = cur[s];\n      Atomics.store(h, c, (p + 1) | 0);\n","      Atomics.store(h, c, (p + 1) | 0);\n      h[c + 1] = cur[s];\n"]] },
+  { id: "refusedPushKeepsTicket", broken: "a push without a free cell leaves its ticket registered", check: "refusedTicket", reason: /leaves no ticket registered/, edits: [["if (!put(s)) { cur[s] = -1; free(s); return 1; }","if (!put(s)) { free(s); return 1; }"]] },
+  { id: "sealStateLast", broken: "the seal stores STATE after the notify", check: "sealOrder", reason: /seal order/, edits: [["    Atomics.store(h, 128, 1);\n    let p = Atomics.load(h, 0);","    let p = Atomics.load(h, 0);"],["    Atomics.add(h, 64, 1);\n    Atomics.notify(h, 64);\n","    Atomics.add(h, 64, 1);\n    Atomics.notify(h, 64);\n    Atomics.store(h, 128, 1);\n"]] },
+  { id: "freeListLifo", broken: "the free list is last in, first out", check: "freeListFifo", reason: /first in, first out/, edits: [["const free = (s) => { list[(fh + nfree) & mask] = s; nfree++; };","const free = (s) => { fh = (fh - 1) & mask; list[fh] = s; nfree++; };"]] },
+  { id: "offThrowStopsDispose", broken: "a throw out of off() escapes at once", check: "foreignCode", reason: /stops neither the teardown nor the end posts/, edits: [["try { f(); } catch (x) { errs.push(x); }","f();"]] },
+  { id: "disposeInsideOnLeaks", broken: "join() does not see a dispose() inside on()", check: "foreignCode", reason: /dispose\(\) inside on\(\)/, edits: [["    if (e.gone) throw new Error(P + \" join(): the queue was disposed meanwhile\");\n",""]] },
+  { id: "joinThrowsNoEnd", broken: "a join() that throws does not tell an end that has the memory", check: "foreignCode", reason: /is told when join\(\) throws/, edits: [["const out = () => { const errs = [], ks = unlist(e); hush(e, errs); tell(e, ks, errs); };","const out = () => { const errs = [], ks = unlist(e); hush(e, errs); };"]] },
+  { id: "offNotChecked", broken: "an on() that returns no off() is accepted", check: "foreignCode", reason: /on\(\) that returns no off\(\)/, edits: [["    if (typeof off !== \"function\") throw new Error(P + \" join(): on() of the handle must return an off() function\");\n",""]] },
+  { id: "onAfterPost", broken: "the end counts as served only after the gen post", check: "helloAgain", reason: /gives no second gen/, edits: [["    m.on = true;\n    try { e.h.post(\"lw:mq:gen\", { id: id, k: m.k, w: m.w, g: gen, sab: sab }); } catch (x) { m.on = false; }","    try { e.h.post(\"lw:mq:gen\", { id: id, k: m.k, w: m.w, g: gen, sab: sab }); m.on = true; } catch (x) { m.on = false; }"]] },
+  { id: "lostEndRevived", broken: "a k that refused is taken again", check: "helloAgain", reason: /a k that refused is not taken again/, edits: [["if (m.on || m.w === 0) return;","if (m.on && m.w !== 0) return;\n    if (m.w === 0) m.w = ++wid;"]] },
+  { id: "inheritedKeyAccepted", broken: "an inherited key is read", check: "keyErrors", reason: /an inherited key throws/, edits: [["if (name in o && !Object.prototype.hasOwnProperty.call(o, name)) {","if (false) {"]] },
+  { id: "noDidYouMean", broken: "an unknown key gets no hint", check: "keyErrors", reason: /hint/, edits: [["(near === \"\" ? \"\" : \" (did you mean '\" + near + \"'?)\")","\"\""]] },
+];
+
+// harness.mjs replaces globalThis.URL with a mock, so the path is built without it.
+const SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "Worker.js"), "utf8");
+
+test("mutant table: unique ids, each row names a check", T, () => {
+  assert.equal(new Set(MUTANTS.map((m) => m.id)).size, MUTANTS.length);
+  for (const m of MUTANTS) assert.ok(typeof C[m.check] === "function", m.id + " -> " + m.check);
+});
+
+for (const m of MUTANTS) {
+  test("mutant " + m.id + " (" + m.broken + ") is red in " + m.check, T, async () => {
+    const M = await importText(m.edits.reduce((t, e) => splice(t, e[0], e[1]), SRC));
+    let red = null;
+    try { await C[m.check](M); } catch (e) { red = e; }
+    assert.ok(red !== null, m.id + " stayed green in " + m.check);
+    assert.match(red.message, m.reason, m.id + " is red for another reason");
+  });
+}

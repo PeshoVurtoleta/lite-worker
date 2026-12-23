@@ -335,7 +335,7 @@ test("integration: handle prototype method and export keys", T, () => {
   const h = defineWorker(() => {});
   const proto = Object.getPrototypeOf(h);
   assert.equal(typeof proto.mailbox, "function");
-  assert.deepEqual(Object.keys(NS).sort(), ["VERSION", "default", "defineWorker", "frameChannel", "mailbox"]);
+  assert.deepEqual(Object.keys(NS).sort(), ["VERSION", "default", "defineWorker", "frameChannel", "mailbox", "mpmc"]);
   h.destroy();
 });
 

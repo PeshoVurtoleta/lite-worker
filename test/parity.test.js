@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
 import {
   FROZEN_PATH, FROZEN_SHA256, ALLOWED_NEW, CONTROLS,
   trace, firstDiff, allowNew, dropTransferHello, splice, importText, mutantSource, loadGolden,
@@ -69,10 +70,10 @@ for (const c of CONTROLS) {
   });
 }
 
-test("MP ALLOWED_NEW: frozen ['mailbox']; allowNew guards, filters, rejects stale entries", T, async () => {
+test("MP ALLOWED_NEW: frozen ['mailbox', 'mpmc']; allowNew guards, filters, rejects stale entries", T, async () => {
   const g = (await golden()).trace;
   assert.ok(Array.isArray(ALLOWED_NEW) && Object.isFrozen(ALLOWED_NEW));
-  assert.deepEqual([...ALLOWED_NEW], ["mailbox"], "B1 allows exactly mailbox");
+  assert.deepEqual([...ALLOWED_NEW], ["mailbox", "mpmc"], "B1 allows mailbox, M5 mpmc, nothing else");
   const clone = () => JSON.parse(JSON.stringify(g));
   assert.throws(() => allowNew(clone(), g, ["mailbox"]), /not a frozen array/);
   const arrayLike = Object.freeze({ 0: "mailbox", length: 1 });
@@ -83,12 +84,52 @@ test("MP ALLOWED_NEW: frozen ['mailbox']; allowNew guards, filters, rejects stal
   assert.equal(firstDiff(allowNew(clone(), g, Object.freeze([])), g, "trace"), null);
   const t = clone();
   t.handle.ctxKeys.splice(2, 0, ["mailbox", "function"]);
+  assert.throws(() => allowNew(JSON.parse(JSON.stringify(t)), g), /'mpmc' is on no live surface/);
+  t.exports.push(["mpmc", "function"]);
   const unlisted = firstDiff(allowNew(JSON.parse(JSON.stringify(t)), g, Object.freeze([])), g, "trace");
-  assert.equal(unlisted.path, "trace.handle.ctxKeys[2][0]");
+  assert.equal(unlisted.path, "trace.exports.length");
+  const ctxOnly = firstDiff(allowNew(JSON.parse(JSON.stringify(t)), g, Object.freeze(["mpmc"])), g, "trace");
+  assert.equal(ctxOnly.path, "trace.handle.ctxKeys[2][0]");
   assert.equal(firstDiff(allowNew(JSON.parse(JSON.stringify(t)), g), g, "trace"), null);
   const bad = clone();
   bad.handle.ctxKeys.splice(2, 0, ["mailbox", "object"]);
   assert.throws(() => allowNew(bad, g), /not a function/);
+  const badExport = JSON.parse(JSON.stringify(t));
+  badExport.exports[badExport.exports.length - 1][1] = "object";
+  assert.throws(() => allowNew(badExport, g), /'mpmc' is not a function/);
+});
+
+// M5 adds mpmc() to Worker.js. Five older texts of it must stay as 1.6.1 has them: each is serialized into every worker or
+// runs both ends of a shipped channel. (Paths by node:path: harness.mjs replaces the global URL.) The golden holds their sums and says how each text is cut.
+const BASE = JSON.parse(readFileSync(join(dirname(FROZEN_PATH), "..", "golden", "mpmc-base.json"), "utf8"));
+const OLD_TEXTS = ["makeFrameChannel", "makeCanvasControl", "makeMailbox", "defineMailboxCodes", "WORKER_RUNTIME"];
+function cutText(src, name) {
+  const c = BASE.texts[name], at = src.indexOf("\n" + c.start) + 1;
+  assert.ok(at > 0 && src.indexOf("\n" + c.start, at) === -1, name + ": not exactly one line starts with " + c.start);
+  const to = src.indexOf(c.end, at);
+  assert.ok(to > at, name + ": no end found");
+  return src.slice(at, to + c.end.length - 1);
+}
+const sumOf = (text) => createHash("sha256").update(text).digest("hex");
+const changedTexts = (src) => OLD_TEXTS.filter((n) => sumOf(cutText(src, n)) !== BASE.texts[n].sha256);
+
+test("MQ-0. the five older texts of Worker.js equal 1.6.1; a one-character change in any of them is seen", T, () => {
+  const live = readFileSync(join(dirname(FROZEN_PATH), "..", "..", "..", "Worker.js"), "utf8");
+  assert.deepEqual(Object.keys(BASE.texts).sort(), OLD_TEXTS.slice().sort());
+  assert.deepEqual(changedTexts(live), [], "changed against " + BASE.commit + " (" + BASE.release +
+    "). If the change was made on purpose, cut test/torture/golden/mpmc-base.json again in the same commit");
+  for (const n of OLD_TEXTS) {
+    const text = cutText(live, n);
+    assert.equal(Buffer.byteLength(text), BASE.texts[n].bytes, n);
+    // The cut is the whole text, not a part of it: it parses.
+    assert.doesNotThrow(() => new Function(text), n);
+    // Controls: a character changed in the middle, and the last one before the end mark.
+    const at = live.indexOf(text);
+    for (const off of [text.length >> 1, text.length - BASE.texts[n].end.length]) {
+      const i = at + off, bad = live.slice(0, i) + (live[i] === "~" ? "^" : "~") + live.slice(i + 1);
+      assert.deepEqual(changedTexts(bad), [n], "control: the change in " + n + " at " + off);
+    }
+  }
 });
 
 // U2 (A-2): the removal of the one new hello. Its control: it throws unless it finds exactly one message.

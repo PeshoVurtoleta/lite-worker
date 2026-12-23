@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "commit": "7adb4fa",
+  "release": "1.6.1",
+  "fileSha256": "94848612f11a16d26b4d7052facbca789ce93be5e62abbf6eddc172a11fc01ad",
+  "fileBytes": 136421,
+  "cut": "Each text starts at the one line of Worker.js that begins with `start` and ends with the first later place that reads `end`, without the last newline of `end`. sha256 is over the UTF-8 bytes of that text, `bytes` is their number.",
+  "texts": {
+    "makeFrameChannel": {
+      "start": "function makeFrameChannel(",
+      "end": "\n}\n",
+      "bytes": 22152,
+      "sha256": "5c82abb07c2b50f3092bf3e3768dfbbb8e2dbf3c3e458b869f595b02789d5c20"
+    },
+    "makeCanvasControl": {
+      "start": "function makeCanvasControl(",
+      "end": "\n}\n",
+      "bytes": 6419,
+      "sha256": "d5040cb8f7f2c08a8599f272e06331767ff345f8d5eaa184d41634fe4df0c324"
+    },
+    "makeMailbox": {
+      "start": "function makeMailbox(",
+      "end": "\n}\n",
+      "bytes": 49005,
+      "sha256": "a7e1afa01ecc5fa8e4caa7c00b4d34b5cefb304d4f51e90691dd9f1815d936d4"
+    },
+    "defineMailboxCodes": {
+      "start": "function defineMailboxCodes(",
+      "end": "\n}\n",
+      "bytes": 295,
+      "sha256": "ab7690466259963c7bb1305df2732ab7f8adbfe463b410751e7aaf355790297c"
+    },
+    "WORKER_RUNTIME": {
+      "start": "const WORKER_RUNTIME = `",
+      "end": "\n`;\n",
+      "bytes": 4878,
+      "sha256": "f7cb04993aa2c8df8c703a348437bf5d9c1e239892b60cc0c8fe0f4fb838c6dc"
+    }
+  }
+}

@@ -8,8 +8,43 @@
  *   - typed: post()/call()/on() -> {t,i,d} envelope for control-plane messages
  *           (init/config/request-response). Allocates only for call() bookkeeping.
  *
+ * Credit: the ring of mpmc() is Dmitry Vyukov's bounded MPMC queue; his notice is below.
+ *
  * @license MIT
  * @copyright Zahary Shinikchiev
+ */
+
+/*!
+ * The ring of mpmc() follows Dmitry Vyukov's bounded MPMC queue: put() his enqueue(), the
+ * claim step his dequeue(). His page, and the page of his license, as archived:
+ * https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
+ * https://web.archive.org/web/20150308122228/https://www.1024cores.net/home/code-license
+ *
+ * Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification, are
+ * permitted provided that the following conditions are met:
+ *
+ *    1. Redistributions of source code must retain the above copyright notice, this list
+ *       of conditions and the following disclaimer.
+ *
+ *    2. Redistributions in binary form must reproduce the above copyright notice, this
+ *       list of conditions and the following disclaimer in the documentation and/or other
+ *       materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY DMITRY VYUKOV "AS IS" AND ANY EXPRESS OR IMPLIED
+ * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL DMITRY VYUKOV OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ * ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+ * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ * The views and conclusions contained in the software and documentation are those of the
+ * authors and should not be interpreted as representing official policies, either
+ * expressed or implied, of Dmitry Vyukov.
  */
 
 /** Package version. Kept in three-place sync with package.json and CHANGELOG.md. */
@@ -1784,6 +1819,116 @@ function defineMailboxCodes(fn) {
 }
 
 // ---------------------------------------------------------------------------
+// mpmc(): the pull-mode queue. Main pushes jobs, any free worker of the set
+// takes the next one, main settles each job once. This build has main's end
+// only; the end in the worker, the recovery after a death and the fallback
+// without shared memory are not in it.
+//
+// The ring is Dmitry Vyukov's bounded MPMC queue (one sequence number per cell,
+// one CAS per operation, full is an answer and not a wait):
+// https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
+// (archived copy; the site itself has lapsed). A cell carries a ticket, not the
+// job: the job lies in the job table, in the slot the ticket names.
+//
+// One SharedArrayBuffer per generation, never reused. Int32 words of its header:
+//   0 DEQ   32 ENQ   64 EPOCH (futex word)   96 WAITERS
+//   128 STATE (0 live, 1 sealed)   129 CAP   130 WORDS   131 TYPE (0 i32, 1 f64)
+//   132 GEN (stored last; the first generation is 1)
+// The first five lines start 128 B apart, so none of them shares a line or an
+// adjacent-line prefetch pair with another.
+//   Cell of position p: seq at 160 + 2 * (p & (CAP - 1)), ticket at + 1.
+//     seq = p: free for the push of p. seq = p + 1: holds the ticket of p.
+//     Positions are Int32 and wrap; every comparison is a wrapping subtraction.
+//   Job table at byte T = (640 + 8 * CAP + 127) & ~127, one slot per
+//     stride = 8 + ((WORDS * elt + 7) & ~7) bytes: OWNER at + 0, LENGTH at + 4
+//     (both Int32), payload at + 8. elt = 4 (i32) or 8 (f64). The whole is
+//     rounded up to 128 and is at most 2^30 bytes.
+// Claim (a worker, or main in seal()): CAS on DEQ when seq === p + 1, read the
+//   ticket, store seq = p + CAP; a worker then stores OWNER = its id, and
+//   OWNER = -id (the finished mark) when it no longer reads the slot.
+// Ticket: slot | use << log2(CAP). use counts the accepted jobs of that slot from
+//   0 and wraps so that a ticket stays below 2^30, a small integer on every
+//   engine. The value comes back after 2^30 / CAP uses of its slot: a duplicate
+//   that arrives later than that settles the wrong job (accepted limit).
+// Wake: publish, then load WAITERS; not 0: EPOCH + 1 and notify one. A worker does
+//   it the other way round: WAITERS + 1, read EPOCH, look at the ring again, wait.
+//
+// Messages ("lw:mq:*" is reserved; id = the queue's id; k = the number of the
+// worker's end on its ctx, from 1; w = the worker id main gives that end, from 1,
+// never given twice in the life of a queue):
+//   worker -> main: lw:mq:hello { id, k }, lw:mq:no { id, k, why } (it refuses the
+//   memory), lw:mq:left { id, k }.
+//   main -> worker: lw:mq:join { id } (asks for the hellos), lw:mq:gen { id, k, w,
+//   g, sab } (the memory of generation g), lw:mq:end { id, k } (over for good).
+// Either side can be first: the one that comes second finds the other.
+// ---------------------------------------------------------------------------
+
+// The option checks of both ends and the geometry above, from one text. It MUST be
+// self-contained: the worker's end gets it through .toString(). keys = the option
+// names that end knows. Every throw is before the first state write.
+function mpmcShape(layout, options, keys) {
+  var P = "lite-worker: mpmc";
+  // Edit distance, for "did you mean".
+  function far(a, b) {
+    var prev = [], x, y;
+    for (x = 0; x <= b.length; x++) prev.push(x);
+    for (y = 1; y <= a.length; y++) {
+      var line = [y];
+      for (x = 1; x <= b.length; x++) line.push(Math.min(prev[x] + 1, line[x - 1] + 1, prev[x - 1] + (a[y - 1] === b[x - 1] ? 0 : 1)));
+      prev = line;
+    }
+    return prev[b.length];
+  }
+  function check(o, what, names) {
+    var proto = o !== null && typeof o === "object" ? Object.getPrototypeOf(o) : undefined;
+    if ((proto !== null && proto !== Object.prototype) || Object.getOwnPropertySymbols(o).length > 0) {
+      throw new Error(P + " " + what + " must be a plain object");
+    }
+    Object.getOwnPropertyNames(o).forEach(function (key) {
+      if (names.indexOf(key) !== -1) return;
+      var near = "", least = 3;
+      names.forEach(function (name) {
+        var n = far(key.toLowerCase(), name.toLowerCase());
+        if (n < least) { least = n; near = name; }
+      });
+      throw new Error(P + " " + what + " has unknown key '" + key + "'" + (near === "" ? "" : " (did you mean '" + near + "'?)"));
+    });
+    // Only own keys are read: a key inherited from a polluted prototype throws.
+    names.forEach(function (name) {
+      if (name in o && !Object.prototype.hasOwnProperty.call(o, name)) {
+        throw new Error(P + " " + what + "." + name + " is inherited (only own keys are read)");
+      }
+    });
+  }
+  check(layout, "layout", ["capacity", "words", "type"]);
+  check(options, "options", keys);
+  var cap = layout.capacity, words = layout.words, type = layout.type, id = options.id;
+  if (typeof cap !== "number" || (cap | 0) !== cap || cap < 2 || cap > 65536 || (cap & (cap - 1)) !== 0) {
+    throw new Error(P + " layout.capacity must be a power of two in [2, 65536]");
+  }
+  if (typeof words !== "number" || (words | 0) !== words || words < 1) {
+    throw new Error(P + " layout.words must be an integer >= 1");
+  }
+  if (type === undefined) type = "i32";
+  if (type !== "i32" && type !== "f64") throw new Error(P + " layout.type must be 'i32' or 'f64'");
+  if (id === undefined) id = 0;
+  // At most 2^30 - 1: a small integer on every engine, as the id of a mailbox.
+  if (typeof id !== "number" || (id | 0) !== id || id < 0 || id > 0x3FFFFFFF) {
+    throw new Error(P + " options.id must be an integer in [0, 2^30 - 1]");
+  }
+  // Plain arithmetic up to the limit check: the products can leave the Int32 range.
+  var elt = type === "f64" ? 8 : 4;
+  var table = (640 + 8 * cap + 127) & ~127, stride = 8 + Math.ceil(words * elt / 8) * 8;
+  if (table + cap * stride > 0x40000000) throw new Error(P + " capacity * words needs more than 2^30 bytes");
+  return {
+    id: id, cap: cap, words: words, type: type, tcode: elt === 8 ? 1 : 0, elt: elt,
+    bits: 31 - Math.clz32(cap),                     // log2(CAP): the slot's bits in a ticket
+    table: table, stride: stride,                   // bytes
+    bytes: (table + cap * stride + 127) & ~127      // the whole SharedArrayBuffer
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Worker-side canvas control. Serialized into the runtime via .toString(), so it
 // MUST be self-contained: only its arguments and worker globals (setTimeout,
 // clearTimeout, performance). Paired with the main-side WorkerHandle.adoptCanvas,
@@ -1970,6 +2115,7 @@ class WorkerHandle {
     this._noStart = false;      // this worker's script never ran, see _onErr()
     this._cv = null;            // the live canvas adoption, or one a terminate() that threw put back, silent, for the next call
     this.__lwMb = undefined;    // mailbox lane-id registry slot (declared: one hidden class)
+    this.__lwMq = undefined;    // mpmc() queue-id registry slot, for the same reason
     this.__lwFc = new Set();    // one function per frameChannel consumer: marks its producer ended
 
     this._h = new Map();        // type -> Set(handler) for worker->main pushes
@@ -2543,5 +2689,319 @@ export function mailbox(transport, layout, options) {
   return makeMailbox(transport, layout, options);
 }
 defineMailboxCodes(mailbox);
+
+/**
+ * Build main's end of a pull-mode queue: main pushes jobs, whichever joined
+ * worker is free takes the next one. NOT FINISHED: this build has no
+ * worker's end to go with it, no recovery after a worker's death and no
+ * fallback without shared memory (mode "transfer" throws).
+ *
+ * `layout` is `{ capacity, words, type? }`: capacity = the jobs that may be
+ * unsettled at once, a power of two in [2, 65536]; words = the longest payload of
+ * one job in elements, an integer >= 1; type "i32" (default) or "f64". The shared
+ * memory is at most 2^30 bytes, and main keeps every payload a second time in
+ * memory of its own. `options` is `{ mode?, id? }`: mode "auto" (default) or
+ * "shared", both need SharedArrayBuffer and cross-origin isolation; id an integer
+ * in [0, 2^30 - 1], default 0, the same on the worker's end.
+ *
+ * `join(handle)` lets a worker pull; `handle` is a WorkerHandle, or anything with
+ * `post(type, data)` and `on(type, fn) -> off`. It throws after dispose(), on a
+ * destroyed handle, and on a handle that already has a live queue with this id. If
+ * it throws half way it takes back what it did.
+ *
+ * `push(src, offset, length = words)` copies `length` elements of `src` from
+ * `offset`. 0 accepted (`ticket` then names the job), 1 full, 3 `length` is not an
+ * integer in [0, words], 4 after dispose(). Full: every slot holds a job that is
+ * not settled, or one a worker still reads (`pending` + `held`); for a moment also
+ * while a worker is between two steps of taking a job. A refusal is a code, not a
+ * throw; `src` and `offset` are not checked (as in mailbox()), so a `src` of null
+ * throws. A getter in `src` may throw, push, settle or dispose: a push that does
+ * not return 0 leaves nothing behind.
+ *
+ * `settle(ticket)` is true once per accepted job. Anything else is false and
+ * counted in `dupes`. A ticket value comes back after 2^30 / capacity uses of its
+ * slot: a duplicate that arrives later than that settles the wrong job. The slot of
+ * a settled job is used again only after the worker has finished with it: until then
+ * it counts in `held`.
+ *
+ * `pending`: accepted and not settled, null after dispose(). `workers`: ends that
+ * were sent the memory and have neither refused it nor left. One whose message could
+ * not be sent is missing here and gets it at its next hello. `ticket` is -1 before
+ * the first accepted push.
+ *
+ * `dispose()` ends the queue for good: jobs that are not settled are given up, every
+ * worker's end is told, the handles are free for another queue. A listener's
+ * removal or a post() that throws stops none of it; the first error is thrown at
+ * the end. Then push() returns 4, settle() false.
+ *
+ * @param {{ capacity: number, words: number, type?: "i32"|"f64" }} layout
+ * @param {{ mode?: "auto"|"shared", id?: number }} [options]
+ */
+export function mpmc(layout, options) {
+  const P = "lite-worker: mpmc";
+  const opt = options === undefined ? {} : options;
+  const G = mpmcShape(layout, opt, ["mode", "id"]);
+  const mode = opt.mode === undefined ? "auto" : opt.mode;
+  if (mode !== "auto" && mode !== "shared" && mode !== "transfer") {
+    throw new Error(P + " options.mode must be 'auto', 'shared' or 'transfer'");
+  }
+  if (mode === "transfer") throw new Error(P + " mode 'transfer' is not available in this version (use 'auto' or 'shared')");
+  const coi = typeof crossOriginIsolated === "boolean" ? crossOriginIsolated : true;
+  if (typeof SharedArrayBuffer === "undefined" || typeof Atomics === "undefined" || !coi) {
+    throw new Error(P + " needs SharedArrayBuffer" +
+      (typeof SharedArrayBuffer === "undefined" ? " (unavailable here)" : " under cross-origin isolation (COOP/COEP)") +
+      "; mode 'transfer' is not available in this version");
+  }
+  const id = G.id, cap = G.cap, words = G.words, bits = G.bits, mask = cap - 1;
+  // Slot s: OWNER is Int32 word TW + s * SW of the SAB. Its payload starts at element
+  // s * PE + P0 of a view that begins at the job table, the private one included.
+  const TW = G.table >> 2, SW = G.stride >> 2, PE = G.stride / G.elt, P0 = 8 / G.elt;
+  const useMask = (1 << (30 - bits)) - 1;
+  const payload = (b, at) => G.tcode === 1 ? new Float64Array(b, at, cap * PE) : new Int32Array(b, at, cap * PE);
+
+  // --- main's own record of the slots ---------------------------------------
+  // The private table has the slots of the shared one, in memory no worker sees:
+  // LENGTH and payload of every job (OWNER stays 0). A handler may write into the
+  // view it gets, so a job that has to go out again comes from here.
+  const own = new ArrayBuffer(cap * G.stride);
+  let mineI = new Int32Array(own), mine = payload(own, 0);
+  const cur = new Int32Array(cap).fill(-1);   // slot -> the ticket of its unsettled job, else -1
+  const use = new Int32Array(cap);            // slot -> its use counter
+  const inRing = new Uint8Array(cap);         // slot -> 1: its ticket went into this ring, so a worker will mark it; 0: nobody will
+  const list = new Int32Array(cap);           // the free slots, first in, first out: nfree of them from fh
+  const waits = new Int32Array(cap);          // settled slots whose finished mark is not here yet: nheld of them
+  for (let s = 0; s < cap; s++) list[s] = s;
+  let fh = 0, nfree = cap, nheld = 0, npend = 0;
+  let gate = 0;                               // 0 open, 4 retired; push() goes on only at 0
+  let last = -1, dupes = 0;
+
+  // --- the generation -------------------------------------------------------
+  // The memory of the next generation, filled but not in use: what can fail (the
+  // allocation) is over before anything changes.
+  let gen = 0;
+  const fresh = () => {
+    const b = new SharedArrayBuffer(G.bytes), h = new Int32Array(b), v = payload(b, G.table);
+    for (let p = 0; p < cap; p++) h[160 + 2 * p] = p;
+    h[129] = cap; h[130] = words; h[131] = G.tcode;
+    Atomics.store(h, 132, gen + 1);
+    return { sab: b, i32: h, pv: v, gen: gen + 1 };
+  };
+  const g1 = fresh();
+  let sab = g1.sab, i32 = g1.i32, pv = g1.pv;
+  gen = g1.gen;
+
+  const free = (s) => { list[(fh + nfree) & mask] = s; nfree++; };
+
+  // Take back the settled slots a worker has finished with. Returns the free ones.
+  const reap = () => {
+    for (let k = 0; k < nheld;) {
+      const s = waits[k];
+      if (Atomics.load(i32, TW + s * SW) < 0) { waits[k] = waits[--nheld]; inRing[s] = 0; free(s); } else k++;
+    }
+    return nfree;
+  };
+
+  // Put the ticket of slot s into the ring and wake one worker. False: the cell of
+  // that position is still in use (a worker has claimed it and not given it back), or
+  // the ring is full. ENQ is read from the SAB each time. Main is the only one that
+  // pushes, so its CAS does not fail; the loop is the algorithm's.
+  const put = (s) => {
+    const h = i32;
+    let p = Atomics.load(h, 32);
+    for (;;) {
+      const c = 160 + ((p & mask) << 1), d = (Atomics.load(h, c) - p) | 0;
+      if (d < 0) return false;
+      if (d > 0) { p = Atomics.load(h, 32); continue; }
+      const q = Atomics.compareExchange(h, 32, p, (p + 1) | 0);
+      if (q !== p) { p = q; continue; }
+      h[c + 1] = cur[s];
+      Atomics.store(h, c, (p + 1) | 0);
+      break;
+    }
+    inRing[s] = 1;
+    // Published first, then the look at WAITERS: a worker that goes to sleep does it
+    // the other way round, so one of the two sees the other.
+    if (Atomics.load(h, 96) !== 0) { Atomics.add(h, 64, 1); Atomics.notify(h, 64, 1); }
+    return true;
+  };
+
+  // End this generation: no new claim is wanted (STATE), what no worker has claimed
+  // is claimed here, in order, and every sleeper is woken to see it. onTaken(ticket),
+  // or null.
+  const seal = (onTaken) => {
+    const h = i32;
+    Atomics.store(h, 128, 1);
+    let p = Atomics.load(h, 0);
+    for (;;) {
+      const c = 160 + ((p & mask) << 1), d = (Atomics.load(h, c) - p - 1) | 0;
+      if (d < 0) break;
+      if (d > 0) { p = Atomics.load(h, 0); continue; }
+      const q = Atomics.compareExchange(h, 0, p, (p + 1) | 0);
+      if (q !== p) { p = q; continue; }
+      const t = h[c + 1];
+      Atomics.store(h, c, (p + cap) | 0);
+      if (onTaken !== null) onTaken(t);
+      p = (p + 1) | 0;
+    }
+    Atomics.add(h, 64, 1);
+    Atomics.notify(h, 64);
+  };
+  // `again(s)`, a job that goes out once more (from the private table), belongs here.
+
+  // --- the workers ----------------------------------------------------------
+  // One entry per joined handle: { h, reg, off, ks, gone }. ks: one member per end
+  // that said hello, { k, w, on }: w = its worker id, 0 once it is lost; on = its
+  // lw:mq:gen went out.
+  const ends = [];
+  let wid = 0;
+  const lose = (m) => { m.w = 0; };
+  const member = (e, d) => {
+    if (e.gone || !d || d.id !== id) return null;
+    for (let i = 0; i < e.ks.length; i++) if (e.ks[i].k === d.k) return e.ks[i];
+    return null;
+  };
+  const onHello = (e, d) => {
+    if (e.gone || !d || d.id !== id || typeof d.k !== "number" || (d.k | 0) !== d.k || d.k < 1) return;
+    let m = member(e, d);
+    if (m === null) { m = { k: d.k, w: ++wid, on: false }; e.ks.push(m); }
+    if (m.on || m.w === 0) return;
+    // Before the post(): the answer, or the same hello again, can come inside it. One
+    // that throws is not passed on, as it would end the dispatch of a message, or a
+    // join() that is still running: `workers` does not count this end.
+    m.on = true;
+    try { e.h.post("lw:mq:gen", { id: id, k: m.k, w: m.w, g: gen, sab: sab }); } catch (x) { m.on = false; }
+  };
+  // It refused the memory, or it is gone. No recovery yet: a job it holds stays pending.
+  const onGone = (e, d) => { const m = member(e, d); if (m !== null) lose(m); };
+
+  // Taking an entry out has three steps, because the last two run foreign code: first
+  // everything of our own, for every entry; then the listeners; then the posts.
+  // Returns the k of each end that has to be told.
+  const unlist = (e) => {
+    const ks = [];
+    if (e.gone) return ks;
+    e.gone = true;
+    e.reg.delete(id);
+    ends.splice(ends.indexOf(e), 1);
+    e.ks.forEach((m) => { if (m.w !== 0) ks.push(m.k); lose(m); });
+    return ks;
+  };
+  const hush = (e, errs) => {
+    while (e.off.length !== 0) { const f = e.off.pop(); try { f(); } catch (x) { errs.push(x); } }
+  };
+  const tell = (e, ks, errs) => {
+    ks.forEach((k) => { try { e.h.post("lw:mq:end", { id: id, k: k }); } catch (x) { errs.push(x); } });
+  };
+  const hear = (e, type, fn) => {
+    const off = e.h.on(type, (d) => { fn(e, d); });
+    if (typeof off !== "function") throw new Error(P + " join(): on() of the handle must return an off() function");
+    e.off.push(off);
+    if (e.gone) throw new Error(P + " join(): the queue was disposed meanwhile");
+  };
+
+  return {
+    join: (handle) => {
+      if (gate === 4) throw new Error(P + " join() after dispose()");
+      if (handle instanceof WorkerHandle && handle._dead) throw new Error(P + " join(): handle destroyed; call defineWorker() again");
+      if (!handle || typeof handle.post !== "function" || typeof handle.on !== "function") {
+        throw new Error(P + " join() needs a WorkerHandle, or a transport with post()/on()");
+      }
+      // One live queue per id on a handle. The hidden registry is handle.__lwMq, a Map:
+      // queue id -> the function that takes the handle out of that queue.
+      let reg = handle.__lwMq;
+      if (reg !== undefined && reg.has(id)) {
+        throw new Error(P + (ends.some((x) => x.h === handle) ? " join(): this handle is in this queue already"
+          : " join(): another live queue has id " + id + " on this handle (dispose() it first)"));
+      }
+      if (reg === undefined) {
+        if (!Object.isExtensible(handle)) throw new Error(P + " join() needs an extensible handle (it keeps a hidden queue-id registry)");
+        reg = new Map();
+        // A WorkerHandle pre-declares the slot (no late hidden class).
+        const slot = Object.getOwnPropertyDescriptor(handle, "__lwMq");
+        if (slot !== undefined && slot.writable === true) handle.__lwMq = reg;
+        else Object.defineProperty(handle, "__lwMq", { value: reg, configurable: true });
+      }
+      const e = { h: handle, reg: reg, off: [], ks: [], gone: false };
+      const out = () => { const errs = [], ks = unlist(e); hush(e, errs); tell(e, ks, errs); };
+      reg.set(id, out);
+      ends.push(e);
+      try {
+        hear(e, "lw:mq:hello", onHello);
+        hear(e, "lw:mq:no", onGone);
+        hear(e, "lw:mq:left", onGone);
+        handle.post("lw:mq:join", { id: id });
+      } catch (x) {
+        // An end that has the memory by now is told too: it would go on under a worker
+        // id that main no longer knows.
+        out();
+        throw x;
+      }
+    },
+
+    push: (src, offset, length) => {
+      if (gate !== 0) return gate;
+      const n = length === undefined ? words : length;
+      if (typeof n !== "number" || (n >>> 0) !== n || n > words) return 3;
+      if (nfree === 0 && reap() === 0) return 1;
+      // The slot is off the list before src is read: src may run code that pushes.
+      const s = list[fh], o = s * PE + P0, m = mine;
+      fh = (fh + 1) & mask; nfree--;
+      try {
+        for (let k = 0; k < n; k++) m[o + k] = src[offset + k];
+      } catch (x) { free(s); throw x; }
+      // src may have ended the queue. Everything below reads the generation that is
+      // current now, and runs no foreign code.
+      if (gate !== 0) { free(s); return gate; }
+      const t = (use[s] << bits) | s, a = s * SW, h = i32, v = pv;
+      cur[s] = t;
+      mineI[a + 1] = n;
+      for (let k = 0; k < n; k++) v[o + k] = m[o + k];
+      h[TW + a + 1] = n;
+      Atomics.store(h, TW + a, 0);            // the mark of the slot's last job goes
+      if (!put(s)) { cur[s] = -1; free(s); return 1; }
+      use[s] = (use[s] + 1) & useMask;
+      npend++; last = t;
+      return 0;
+    },
+
+    settle: (ticket) => {
+      // A slot with no unsettled job has -1 in cur: a negative number is never a ticket.
+      if (typeof ticket !== "number" || ticket < 0) { dupes++; return false; }
+      const s = ticket & mask;
+      if (cur[s] !== ticket) { dupes++; return false; }
+      cur[s] = -1; npend--;
+      // Claimed or not: the slot is free only after the mark. The worker may still read it.
+      if (inRing[s] === 1 && Atomics.load(i32, TW + s * SW) >= 0) waits[nheld++] = s;
+      else { inRing[s] = 0; free(s); }
+      return true;
+    },
+
+    get ticket() { return last; },
+    get pending() { return gate === 4 ? null : npend; },
+    get held() { reap(); return nheld; },
+    get dupes() { return dupes; },
+    get reissued() { return 0; },             // no recovery yet
+    get workers() {
+      let n = 0;
+      ends.forEach((e) => { e.ks.forEach((m) => { if (m.on && m.w !== 0) n++; }); });
+      return n;
+    },
+    get mode() { return "shared"; },
+
+    dispose: () => {
+      if (gate === 4) return;
+      gate = 4;
+      seal(null);
+      // The big memory goes. The small arrays stay: a push() that is reading its src
+      // now still gives its slot back.
+      sab = null; i32 = null; pv = null; mineI = null; mine = null;
+      cur.fill(-1); npend = 0; nheld = 0;
+      const all = ends.slice(), ks = all.map(unlist), errs = [];
+      all.forEach((e) => { hush(e, errs); });
+      all.forEach((e, i) => { tell(e, ks[i], errs); });
+      if (errs.length !== 0) throw errs[0];
+    }
+  };
+}
 
 export default defineWorker;
