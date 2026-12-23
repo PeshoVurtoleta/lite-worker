@@ -511,10 +511,10 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt
 
 ## Testing
 
-**889 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**890 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 889 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, README quick start)
+npm test              # 890 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, README quick start)
 npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
 npm run torture       # 24-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)
