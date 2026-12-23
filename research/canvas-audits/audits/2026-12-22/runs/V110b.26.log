@@ -1,0 +1,39 @@
+NOTE 8c37fbbe transfer -> transfer late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 8c37fbbe transfer -> transfer late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 8c37fbbe transfer -> transfer late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 8c37fbbe transfer -> auto late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 8c37fbbe transfer -> auto late frames 1 { made: 4, read: 3, dropped: 0, miss: 1 }
+VIOLATION transfer -> auto, 1 late frame(s): made 4, read 3, dropped 0, not told 1
+NOTE 8c37fbbe transfer -> auto late frames 2 { made: 5, read: 3, dropped: 0, miss: 2 }
+VIOLATION transfer -> auto, 2 late frame(s): made 5, read 3, dropped 0, not told 2
+NOTE 8c37fbbe auto -> transfer late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 8c37fbbe auto -> transfer late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 8c37fbbe auto -> transfer late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 8c37fbbe auto -> auto late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 8c37fbbe auto -> auto late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 8c37fbbe auto -> auto late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 1.6.0 transfer -> transfer late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 1.6.0 transfer -> transfer late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 1.6.0 transfer -> transfer late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 1.6.0 transfer -> auto late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 1.6.0 transfer -> auto late frames 1 { made: 4, read: 3, dropped: 0, miss: 1 }
+NOTE 1.6.0 transfer -> auto late frames 2 { made: 5, read: 3, dropped: 0, miss: 2 }
+NOTE 1.6.0 auto -> transfer late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 1.6.0 auto -> transfer late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 1.6.0 auto -> transfer late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 1.6.0 auto -> auto late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 1.6.0 auto -> auto late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 1.6.0 auto -> auto late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 64dc30e0 transfer -> transfer late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 64dc30e0 transfer -> transfer late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 64dc30e0 transfer -> transfer late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 64dc30e0 transfer -> auto late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 64dc30e0 transfer -> auto late frames 1 { made: 4, read: 3, dropped: 0, miss: 1 }
+NOTE 64dc30e0 transfer -> auto late frames 2 { made: 5, read: 3, dropped: 0, miss: 2 }
+NOTE 64dc30e0 auto -> transfer late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 64dc30e0 auto -> transfer late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 64dc30e0 auto -> transfer late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+NOTE 64dc30e0 auto -> auto late frames 0 { made: 3, read: 3, dropped: 0, miss: 0 }
+NOTE 64dc30e0 auto -> auto late frames 1 { made: 4, read: 3, dropped: 1, miss: 0 }
+NOTE 64dc30e0 auto -> auto late frames 2 { made: 5, read: 3, dropped: 2, miss: 0 }
+VERDICT VIOLATION 12 checks, 2 bad

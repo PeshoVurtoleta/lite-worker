@@ -1,0 +1,17 @@
+NOTE throws last built: producer { tries: 517, threw: 89, bad: 0, first: '' }
+NOTE throws last built: consumer { tries: 450, threw: 156, bad: 0, first: '' }
+NOTE reports last built: producer {
+  tries: 548,
+  threw: 49,
+  bad: 22,
+  first: 'left 10 true 5 read 0 shared/transfer RangeError'
+}
+VIOLATION reports, producer last: 22 of 548 channels dead; left 10 true 5 read 0 shared/transfer RangeError
+NOTE reports last built: consumer {
+  tries: 557,
+  threw: 31,
+  bad: 53,
+  first: 'left 9 true 5 read 0 shared/transfer RangeError'
+}
+VIOLATION reports, consumer last: 53 of 557 channels dead; left 9 true 5 read 0 shared/transfer RangeError
+VERDICT VIOLATION 8 checks, 2 bad

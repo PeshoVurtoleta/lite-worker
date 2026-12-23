@@ -1,0 +1,31 @@
+NOTE 8c37fbbe producer first none {"yes":20,"seen":20,"producer":"shared","consumer":"shared","dropped":0} errors 0
+NOTE 8c37fbbe producer first word {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+VIOLATION producer first, fault word: produce() true 20 times, read 0 (producer shared, consumer transfer)
+NOTE 8c37fbbe producer first header {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+VIOLATION producer first, fault header: produce() true 20 times, read 0 (producer shared, consumer transfer)
+NOTE 8c37fbbe producer first slot {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+VIOLATION producer first, fault slot: produce() true 20 times, read 0 (producer shared, consumer transfer)
+NOTE 8c37fbbe consumer first none {"yes":20,"seen":20,"producer":"shared","consumer":"shared","dropped":1} errors 0
+NOTE 8c37fbbe consumer first word {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+VIOLATION consumer first, fault word: produce() true 20 times, read 0 (producer shared, consumer transfer)
+NOTE 8c37fbbe consumer first header {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+VIOLATION consumer first, fault header: produce() true 20 times, read 0 (producer shared, consumer transfer)
+NOTE 8c37fbbe consumer first slot {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+VIOLATION consumer first, fault slot: produce() true 20 times, read 0 (producer shared, consumer transfer)
+NOTE 1.6.0 producer first none {"yes":20,"seen":20,"producer":"shared","consumer":"shared","dropped":0} errors 0
+NOTE 1.6.0 producer first word {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 1.6.0 producer first header {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 1.6.0 producer first slot {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 1.6.0 consumer first none {"yes":20,"seen":20,"producer":"shared","consumer":"shared","dropped":1} errors 0
+NOTE 1.6.0 consumer first word {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 1.6.0 consumer first header {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 1.6.0 consumer first slot {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 64dc30e0 producer first none {"yes":20,"seen":20,"producer":"shared","consumer":"shared","dropped":0} errors 0
+NOTE 64dc30e0 producer first word {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 64dc30e0 producer first header {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 64dc30e0 producer first slot {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 64dc30e0 consumer first none {"yes":20,"seen":20,"producer":"shared","consumer":"shared","dropped":1} errors 0
+NOTE 64dc30e0 consumer first word {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 64dc30e0 consumer first header {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+NOTE 64dc30e0 consumer first slot {"yes":20,"seen":0,"producer":"shared","consumer":"transfer","dropped":0} errors 1
+VERDICT VIOLATION 32 checks, 6 bad

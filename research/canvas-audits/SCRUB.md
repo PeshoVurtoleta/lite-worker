@@ -40,6 +40,23 @@ the original, of the copy (archives: the whole sum), what changed.
 | `audits/2026-12-21/runs/V01.26.log` | f2c1a305c9ff9f56 | f2c1a305c9ff9f56 | unchanged |
 | `audits/2026-12-21/runs/V17.26.log` | cc3e79ca452f4f48 | cc3e79ca452f4f48 | unchanged |
 | `audits/2026-12-21/runs/V16.26.log` | 5bc611fe06b2e19c | 5bc611fe06b2e19c | unchanged |
+| `audits/2026-12-22/VERDICTS.md` | 7f6dda28b5c0dd15 | 23e719995de24055 | scrubbed copy: private folder name x2 replaced by a <placeholder>; nothing else changed |
+| `audits/2026-12-22/cases/V101-fb1-attach-fault.mjs` | 2af397a3d8b8b0e0 | 2af397a3d8b8b0e0 | unchanged |
+| `audits/2026-12-22/cases/V102-fb1-way-back.mjs` | dda214394a53c7ac | dda214394a53c7ac | unchanged |
+| `audits/2026-12-22/cases/V304-fb1-real-worker.browser.mjs` | deabfbfa838f1fe9 | deabfbfa838f1fe9 | unchanged |
+| `audits/2026-12-22/cases/V305-fb2-real-worker.browser.mjs` | 42034cb010f686f2 | 42034cb010f686f2 | unchanged |
+| `audits/2026-12-22/cases/V103b-fb1-real-stack-limit.mjs` | 849fc3997c3438b4 | 849fc3997c3438b4 | unchanged |
+| `audits/2026-12-22/cases/V110b-fb2-overlap.mjs` | 7484a971760424d7 | 7484a971760424d7 | unchanged |
+| `audits/2026-12-22/cases/v.mjs` | b9e565987dbe4d03 | b9e565987dbe4d03 | unchanged |
+| `audits/2026-12-22/runs/V101.26.log` | 8d2aaf0c3b9ceda0 | 8d2aaf0c3b9ceda0 | unchanged |
+| `audits/2026-12-22/runs/V102.26.log` | 021042c8706ed71a | 021042c8706ed71a | unchanged |
+| `audits/2026-12-22/runs/V103b.26.log` | 9d0c419b9478a60e | 9d0c419b9478a60e | unchanged |
+| `audits/2026-12-22/runs/V110b.26.log` | 8d883e8aaacd1dbc | 8d883e8aaacd1dbc | unchanged |
+| `audits/2026-12-22/runs/T-FB2-Worker.26.log` | 1ff5796aeef40798 | 1ff5796aeef40798 | unchanged |
+| `audits/2026-12-22/runs/V304.log` | 969b0e3fde05b4ba | 969b0e3fde05b4ba | unchanged |
+| `audits/2026-12-22/runs/V305.log` | a2e2ac14094df59f | a2e2ac14094df59f | unchanged |
+| `audits/2026-12-22/results-1.tsv` | b9c061556b625d57 | f5a3c36788c2c23e | cut copy: only the rows of the cases in this folder, and of Worker.test.js on the fix for FB-2 and on the build under test; no line changed |
+| `audits/2026-12-22/results-2.tsv` | 33e75864ef1dfc67 | 1f18d4519f860909 | cut copy: only the rows of the cases in this folder, and of Worker.test.js on the fix for FB-2 and on the build under test; no line changed |
 | `review/1-listener/probe.r1.mjs` | 20c823712162b19f | 20c823712162b19f | unchanged |
 | `review/1-listener/run1.sh` | 5ff5201f12201771 | a936596ea8f3298c | scrubbed copy: checkout path x3, private folder name x1 replaced by a <placeholder>; nothing else changed |
 | `review/1-listener/run1.log` | 1aebddcbe999de70 | 1aebddcbe999de70 | unchanged |
