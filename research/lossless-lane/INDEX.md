@@ -79,7 +79,7 @@ own reports are not published here. What this article uses from them, in our wor
 | A16 | 1 | Firefox: batches 1.45 .. 1.48 | `../../bench/results/mailbox-ab.md:729` | bench 6e2f80b2 | REPORTED |
 | A17 | 1 | an unbounded arm's rate includes the time after its producer stopped, which favours postMessage | `../../bench/results/mailbox-ab.md:1047` | bench 6e2f80b2 | REPORTED |
 | A18 | 3 | every accepted record once and in order (real workers, both browsers) | `release-gate/browser.log:83` | 1.6.0 ff9a4777 | DETERMINISTIC |
-| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:550` | 082daed | REPORTED |
+| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:560` | 082daed | REPORTED |
 | A20 | 3 | E1: a wrong position inside the valid range: 7 and 8 never delivered, no code says so | `probes/limits/limit-e1-ff9a4777.log:3` | 1.6.0 ff9a4777 | REPORTED |
 | A21 | 3 | E1, the same on the build after it | `probes/limits/limit-e1-64dc30e0.log:3` | 64dc30e0 | REPORTED |
 | A22 | 3 | E1, control: a value outside the range ends the lane (code 4, RETIRED) | `probes/limits/limit-e1-ff9a4777.log:5` | 1.6.0 ff9a4777 | REPORTED |
@@ -203,9 +203,9 @@ own reports are not published here. What this article uses from them, in our wor
 | A140 | 10 | Node: sabcom blocking the main thread, in batches 1.9x | `../../bench/results/compare.md:278` | bench 6e2f80b2 | REPORTED |
 | A141 | 12 | a batch with a window is not measured | `../../bench/mailbox-ab/PREREG.md:161` | - | rule |
 | A142 | 12 | a record on a lane is only valid inside the callback; a consumer that keeps it pays a copy | `../../bench/mailbox-ab/PREREG.md:178` | - | rule |
-| A143 | 3 | pushSlab() code 3: a wrong length | `../../README.md:309` | - | doc |
-| A144 | 3 | push() code 5: the consumer refused the shared memory | `../../README.md:311` | - | doc |
-| A145 | 3 | FULL before a consumer has replied | `../../README.md:307` | - | doc |
+| A143 | 3 | pushSlab() code 3: a wrong length | `../../README.md:310` | - | doc |
+| A144 | 3 | push() code 5: the consumer refused the shared memory | `../../README.md:312` | - | doc |
+| A145 | 3 | FULL before a consumer has replied | `../../README.md:308` | - | doc |
 | A146 | 6 | Firefox, round 1, b-ref, at once: 50472138 records delivered, longest frame 89.8 ms | `probes/browser-wake/wake3d-firefox.txt:13` | prototypes, one session | REPORTED, PRELIMINARY |
 | A147 | 6 | Firefox, round 1, c, a task of its own: 31800355 records delivered, longest frame 83.0 ms | `probes/browser-wake/wake3d-firefox.txt:14` | prototypes, one session | REPORTED, PRELIMINARY |
 | A148 | 6 | Firefox, round 2, b-ref, at once: 51425922 records delivered, longest frame 153.0 ms | `probes/browser-wake/wake3d-firefox.txt:15` | prototypes, one session | REPORTED, PRELIMINARY |
@@ -213,4 +213,4 @@ own reports are not published here. What this article uses from them, in our wor
 | A150 | 6 | Firefox, round 3, b-ref, at once: 49973514 records delivered, longest frame 146.9 ms | `probes/browser-wake/wake3d-firefox.txt:17` | prototypes, one session | REPORTED, PRELIMINARY |
 | A151 | 6 | Firefox, round 3, c, a task of its own: 31543673 records delivered, longest frame 66.6 ms | `probes/browser-wake/wake3d-firefox.txt:18` | prototypes, one session | REPORTED, PRELIMINARY |
 | A152 | 10 | no sabcom write timed out in the speed tests: 0 invalid runs (one of nine such logs) | `bench-logs/out/s1-node-1.txt:25` | bench 6e2f80b2 | REPORTED |
-| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2061` | prototype, the same at 9ce3052 | REPORTED |
+| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2099` | prototype, the same at 9ce3052 | REPORTED |

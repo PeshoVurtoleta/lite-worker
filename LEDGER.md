@@ -53,6 +53,7 @@ B41 comes from wave 9 lane E2 (Worker.js 8c37fbbe, 2026-12-22); C29, the updates
 E23, F36 and the last limits of B41 come from the prerelease audit of 1.6.1 (`.handoff/audit-w9/final/verify/VERDICTS.md`); folded in by lane Z9.
 F37 and F38 come from two rows that audit only read (U3, U5) and wave 10 lane T10's probes of 2026-12-23; the same lane corrected D39's title and the numbers and places of A8, A19, A22, B7, B28, C8, D32, D38 and E9.
 C30, D43 and D44 come from wave 10 lane U1 (c047a70 and its review), the 1.6.1 runs of B28 and those of D44 from lane D10; the corrections of A33 and B28 and the logs named in C13 and C26 from lanes AR3 and AR4 (`.handoff/research-review/`); folded in by lane D10 (2026-12-23).
+A35, C31, C32 and D45 come from the hand-backs of wave 10 lanes U2 (5cbf80d and its review) and DEP, F39 and the update of D43 from lane D11's probe, the correction of C10 from lane AR4; folded in by lane D11 (2026-12-23).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -543,6 +544,15 @@ Cost of X1: +8 B per message on Node 26.8.2 (one context slot; `w8/E5/review-e1/
 windows 1 to 5; re-run 3 times on 80f542ed (the 1.6.0 code), the same B/op each run, QUIET host, 2026-12-21: `w8/Z/receipt/run-a.log`), every message including replies.
 **Reopen only if:** a program needs "present at the start" exactly, and the stamp's cost per on() and per message is measured.
 
+### A35. mpmc(): a budget of jobs counted per pass
+
+**Design.** A worker's end takes at most 128 jobs, then gives its thread back to the event loop. The obvious place for the count is the pass: start it at 0 each time a pass begins.
+**Why not.** With async jobs whose done() comes in a microtask, all places are taken, the pass ends, and each done() queues the next pass as a microtask. A count per pass starts again each time, so with jobs always waiting the thread never gets back to its event loop (the endless case is by reading).
+**Evidence.** 2026-12-23, `test/mpmc-worker.test.js` check 34: 300 jobs whose done() comes in a microtask; the build runs 128, 256 and 300, one turn between. The variant that counts per pass (`usedPerPass`) passed the first 39 checks (`.handoff/m5/U2/review-r1/muttests.txt`) and fails check 34 (`review-r1/r2/r2m.txt`).
+**Verdict.** The count runs over all passes of one task and starts again at a wake and at a turn. It counts jobs, not time. mpmc() is unreleased.
+**Source.** `.handoff/m5/U2/CONTRACT-U2.md`, section 12, pick 1.
+**Reopen only if:** done() no longer queues a pass as a microtask.
+
 ---
 
 ## B. Engine defects found and fixed
@@ -946,7 +956,7 @@ The whole of that log, 48 rows, 96,000 schedules: 329 stop only on the new build
 Of the 96,000, 64,000 are in the rows that use 1.4.0 (in the "mix" rows each end draws its version, so about 1,200 have no 1.4.0 end, derived: `.handoff/lanes-w10/D10/probe/emu.py`): 319 of them stop only on the new build and 21,719 on both; the other 32,000 mix modes of one version: 10 and 12,188.
 **Run again on 1.6.1, 2026-12-23** (94848612, Node v26.8.2, one run, correctness only; `.handoff/lanes-w10/D10/probe/fz-N-161.txt`, the same 48 rows): in the rows that use 1.4.0 21,406 of 64,000 stop, in the others 3,745 of 32,000 (12,198 on 82727701); 3,488 of those 32,000 end with a "transfer" consumer and a "shared" producer, which gets no frame by the README. With one producer and one consumer, never replaced (`plain.txt`, 1,000 frames a cell):
 a "transfer" consumer of an "auto" or "shared" producer reads none while produce() returns true, whichever end is 1.4.0, in 8 of 8 cells; the other 28 mixed cells read every frame.
-RULED 2026-12-23 (maintainer, "One line"): llms.txt says to use one version at both ends; README has no such line (2026-12-23).
+RULED 2026-12-23 (maintainer, "One line"): llms.txt and README say to use one version at both ends.
 **Source.** See F23; the sums: `research/canvas-audits/tally/tally.txt`.
 **Reopen only if:** oc.js's overlap row above 0 of 24, or a random schedule of one ring producer and several consumers on a transport with post() and on() leaves the survivor dead.
 
@@ -1244,7 +1254,7 @@ first run was invalid (string lane ids): a setup error must abort, not count.
 ### C10. A checker that lost orders passed its own tier
 
 **Found.** 2026-12-13, review 1 of tier MO. Five faults put into the walk (bound one too low, every
-switch counted as forced, late messages, late throws, no park before a store) passed all rows and all 18
+switch counted as forced, late messages, throws only before the first forced switch, no park before a store) passed all rows and all 18
 controls of that version, each row still printing "exhausted".
 **Verdict.** A search tool needs a count from a second, independent search; "exhausted" is only the
 walk's own word. FIXED before landing: MO first walks a small fixed text and compares with counts from
@@ -1481,6 +1491,24 @@ sequence word: three variants), the seal order of dispose() (STATE first) and th
 **Verdict.** Law 4, as in C24: a second table, written from the code by someone who did not write the first. The file has 39 variants since c047a70; the five named here are among them. `npm test` does not run the file yet (U2 adds it).
 **Source.** `.handoff/m5/U1/NEXT-U1.md`; `test/mpmc.test.js`, MUTANTS.
 **Reopen only if:** one of those five variants passes `test/mpmc.test.js`.
+
+### C31. A second mutant table with every row red, and fifteen gaps
+
+**Trap.** C30 again, on the worker's end of `mpmc()` (M5 unit U2, unreleased): the first test file had 49 broken variants, each red, and the reviewer's own 50 found 22 that no test caught.
+**Evidence.** 2026-12-23, Node v26.8.2, correctness only (`.handoff/m5/U2/review-r1/muttests.txt`, both mpmc files run on each). 15 of the 22 were real gaps, 7 equal to the original or minor. Seven were of three kinds: races that the end under test LOSES (another worker acts between two of its steps, 5); a payload shorter than `words` (1); and a check whose 0 came from another rule (1: drain() inside onJob returned 0 because `inflight` was 1 and the place was taken, not because it was nested).
+The other eight were rules that no check held: a second claim of a held ticket (4), unwatch() inside onJob, an older generation, the budget over passes (A35), and a sealed memory that is polled. With 10 more checks all 15 are red; the other 7 still pass (`review-r1/r2/r2m.txt`).
+**Verdict.** Law 4. For every compareExchange, a test in which it fails. For every "returns 0", a set-up in which only the rule under test can give the 0. The table has 66 rows since 5cbf80d.
+**Source.** `.handoff/m5/U2/NEXT-U2.md`; `test/mpmc-worker.test.js`, checks 27 to 36.
+**Reopen only if:** one of those 15 variants passes `npm test`.
+
+### C32. A consumer's suite that passes on a dead engine
+
+**Trap.** "Our packages' tests pass on the new lite-worker" says nothing when the tests never start it.
+**Evidence.** 2026-12-23, Node v26.8.2 (`.handoff/lanes-w10/DEP/logs/*-dead-*.log`). In copies, lite-worker 1.6.1 was given a defineWorker() that throws. All the same: LiteAmbientFX 319 of 319 tests and its torture, LiteWorkerPool 77 of 77 and its gate, torture and torture:set, LitePick live 56 of 56, smoke and shutdown:real, rc 0 each.
+Only LitePick live's browser smoke failed, as it should. Browser rows written for that lane found the one behavior that got worse for LiteAmbientFX between 1.2.0 and 1.6.1; its own suite passes on both.
+**Verdict.** Law 5. Before a consumer's suite counts as evidence for a version, run it once on an engine that throws; it must fail.
+**Source.** `.handoff/lanes-w10/DEP/NEXT-DEP.md`.
+**Reopen only if:** those suites fail on the throwing engine: then they do start lite-worker, and their pass counts.
 
 ---
 
@@ -2017,11 +2045,11 @@ every one of 2026-12-20 to -22 up to Worker.js 64dc30e0 read 0.65 (a build padde
 ### D43. An allocation gate in Node cannot see what a position past 2^30 costs in another engine
 
 **Trap.** The first ring of `mpmc()` (c047a70, unreleased) let its positions run through all 32 bits. push() and settle() read 0 GCs in 1,000,000 jobs a row on Node v26.8.2, at positions from 0 (`.handoff/m5/U1/probes/alloc.txt`, run on 40997725, the same code). Where a small integer has 31 bits, a value past 2^30 is a heap number, and each
-atomic that returns one can allocate. Node's small integers have 32 bits, so past 2^30 it would read 0 too (by reading, not run).
+atomic that returns one can allocate. Node's small integers have 32 bits, so past 2^30 it would read 0 too (by reading for `mpmc()`; run for `mailbox()`, F39: 0).
 **Evidence.** 2026-12-23, the V8 shell 15.7.37 with 31-bit small integers, capacity 1,024, 2,000,000 jobs a row, 3 runs, all equal (`.handoff/m5/U1/probes/pos30/out.txt`): 0 scavenges at low positions, 91 across 2^30, 184 past it. With positions that wrap at 2^30 in push(): 0, 0 and 0.
 Control, one object per job: 31. The reviewer's own program read 0, 183 past 2^30, 183 past -2^30 and 31 (`review-r1/run3.log`, one run). No browser was run.
 **Verdict.** RULED 2026-12-23: positions wrap at 2^30 (M5 unit U2). A gate that runs in Node asserts the range of the words, not the allocation. Law 5.
-**Not looked at.** The positions of a `mailbox()` lane run through all 32 bits too (by reading, Worker.js "Positions are Int32 and wrap"). What they cost past 2^30 records on such an engine was not measured; tier M9 runs in Node.
+**The same in `mailbox()`.** Its positions run through all 32 bits too, and allocate past 2^30 records on such an engine: F39 (2026-12-23). Tier M9 runs in Node and cannot see it.
 **Source.** `.handoff/m5/SPEC.md` C-7, A8.
 **Reopen only if:** the 31-bit shell shows a scavenge with every position below 2^30 and no object per job.
 
@@ -2033,6 +2061,16 @@ with a timer beside the wait 2 of 2 passed, 3 of 3. Node v24.22.1 and v26.8.2: 2
 **Verdict.** Hold a timer until the verdict is in, and clear it (`verdicts()` in `test/mpmc.test.js`). Read "cancelled" in the summary, not only "fail": it says 0 fail here.
 **Source.** Found in M5 unit U1 (`.handoff/m5/U1/NEXT-U1.md`).
 **Reopen only if:** the first test of that probe passes on Node 22 without the timer.
+
+### D45. A wake counter costs the same past 2^30, and its wrap needs a compareExchange
+
+**Trap.** D43 looked at positions. The wake counter of `mpmc()` (EPOCH, one bump per wake) was an Atomics.add over all 32 bits, and has the same cost where a small integer has 31 bits.
+**Evidence.** 2026-12-23, the V8 shell 15.7.37, 2,000,000 wakes a row, 3 runs, all equal (`.handoff/m5/U2/probes/pos30/epoch.txt`): 0 scavenges low, 11 across 2^30, 23 past it; control, one object per job, 31. With positions and counter kept below 2^30, 0 in every row but the control (`u2.txt`). No browser was run.
+**The wrap.** Atomics.add cannot wrap at 2^30. A load and a store can undo another thread's bump, and a worker that goes to sleep on the old value then misses its wake. One compareExchange without a retry is right: when it fails, someone else bumped after our publish, and that is all a sleeper needs.
+The variants that bump with a load and a store are red: main's two in `test/mpmc.test.js`, the worker's in check 27 of `test/mpmc-worker.test.js` (it passed the first 39 checks).
+**Verdict.** The counter wraps at 2^30 since 5cbf80d (unreleased). Look at every word that only grows, not only at positions. Laws 3 and 5.
+**Source.** `.handoff/m5/SPEC.md` C-7, A10.
+**Reopen only if:** a run shows a lost wake with the single compareExchange.
 
 ---
 
@@ -2719,3 +2757,16 @@ tested in Worker.fixall.js: V15 and N024 HELD. N025's count moves 3 -> 4 (correc
 **Gate of a fix.** the probe: the first drain() throws the user's error, and the producer still gets its answer.
 **Source.** `.handoff/audit-w9/final/verify/VERDICTS.md`, section 3; `.handoff/lanes-w10/T10/probe/u5.mjs`, `ev/u5.log`.
 **Reopen only if:** a program meets it without a simulated fault, or a record is lost by it.
+
+### F39. mailbox: past 2^30 records push(), pushSlab() and drain() allocate where a small integer has 31 bits
+
+**Found.** 2026-12-23, the lead of D43. The positions of a shared lane run through all 32 bits (Worker.js "Positions are Int32 and wrap"). A position outside [-2^30, 2^30) is a heap number on an engine with 31-bit small integers. No record is at risk: the arithmetic is right, only garbage is made.
+**Evidence.** The V8 shell 15.7.37 (pointer compression, as in Chromium), the released 1.6.1 (94848612), capacity 1,024, 4 x i32, 2,000,000 records a row after a warm-up of 100,000, one process a row, 3 runs, all equal (`.handoff/lanes-w10/D11/probe/out.txt`). Scavenges with positions low, across 2^30 and past it:
+push() 0, 23, 46; pushSlab() the same; drain() of one record 0, 34, 68; drain() on a slab lane the same; both ends 0, 57, 114; 100 records per drain() 0, 46, 92. From -2^31: as past 2^30. From -2^30: 0. The harness alone: 0 in all places. Control, one small object per record: 31. The harness reads each position back from the shared memory: a variable of its own, held across the call, added its own garbage in a first version (`probe/first/`, found in review).
+Node v26.8.2, push(), drain() and both, low and past 2^30: 0; control 61. No browser was run, nor watch() or the fallback.
+**Cause, tried on a copy.** With the positions of push() and drain() of a fixed lane kept in [0, 2^30) (`probe/make.mjs`, not a whole fix): 0 across 2^30 in push(), drain(), both ends and 100 records per drain().
+**Reach.** Derived: 2^30 records are 30 hours at 10,000 records a second, 18 minutes at 1,000,000; from there a lane is outside the small range for half of its records. A new producer brings new memory, and its positions start at 0.
+**Verdict.** RULED 2026-12-23 "Fix later (Recommended)": positions wrap at 2^30, as those of `mpmc()`, in an engine unit of its own after M5's. It must look at a lane with 1.6.1 at one end, because both ends share the positions. Until then README and llms.txt say it.
+**Gate of a fix.** the probe reads 0 in every row but the control (its harness must wrap the positions it writes where the build does), and a lane with 1.6.1 at one end keeps its records across 2^30.
+**Source.** `.handoff/lanes-w10/D11/probe/`.
+**Reopen only if:** a record is lost across 2^30, or a run in Chromium shows no such garbage.

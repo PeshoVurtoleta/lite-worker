@@ -12,9 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README and llms.txt: in Firefox a `"classic"` worker that does not parse sends a plain
   `error` event, so later `call()`s reject at once there; the text said that it had been run in
   Chromium 156 only. Safari was not run.
-- llms.txt: use one version of lite-worker at both ends of a `frameChannel`. With 1.4.0 at one
-  end the channel can stop, or `produce()` returns `true` and no frame arrives (seen in runs,
-  not pinned by a test; LEDGER B28).
+- README and llms.txt: use one version of lite-worker at both ends of a `frameChannel`. With
+  1.4.0 at one end the channel can stop, or `produce()` returns `true` and no frame arrives
+  (seen in runs, not pinned by a test; LEDGER B28).
+- README and llms.txt: a message of your own does not end a canvas pause; only
+  `adoption.resume()`, `ctl.resume()` or a new canvas does.
+- README and llms.txt: past 2^30 records on one lane, `mailbox()`'s `push()`, `pushSlab()` and
+  `drain()` leave short-lived garbage on engines with 31-bit small integers, as in Chromium
+  (seen in the V8 shell; LEDGER F39). No record is at risk.
 
 ### Tests
 

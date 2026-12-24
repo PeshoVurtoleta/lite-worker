@@ -354,7 +354,9 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   Symbol length throws TypeError, lane unchanged; `words: -0` is reported as -0; slotWords 0
   is reported by a fixed lane but not valid as input.
 - Allocation: push(), pushSlab() and drain() allocate nothing on the shared path (gated: 0 GC
-  events in 4,000,000 calls, Node). On the fallback each push is one typed array and one
+  events in 4,000,000 calls, Node). Past 2^30 records on one lane they do leave short-lived
+  garbage where a small integer has 31 bits, as in Chromium (seen in the V8 shell, not run in a
+  browser; no record is at risk). On the fallback each push is one typed array and one
   message. watch() allocates per wait (a waitAsync result and its promise); on the fallback it
   sends about one ack message per record. For the least garbage call drain() from your loop.
   A consumer that can use shared memory allocates 384 bytes when it is built; if it cannot,
@@ -394,7 +396,8 @@ gets, with the OffscreenCanvas and a control `ctl`:
 
 Rules:
 - A pause (from either side) holds through hide / show until a resume() from either side or
-  a new canvas. resume() in a hidden tab waits until the tab is shown.
+  a new canvas. A message of your own does not end it: only adoption.resume(), ctl.resume()
+  or a new canvas does. resume() in a hidden tab waits until the tab is shown.
 - A second adoptCanvas() on a live worker ends the first adoption and runs `cb` again with
   the new canvas. Listeners added inside `cb` are dropped first; so are those `cb` added on
   ANOTHER control, when `cb` runs again (dispose() of the adding control does not remove them:
