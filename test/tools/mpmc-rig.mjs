@@ -1,4 +1,4 @@
-// test/tools/mpmc-rig.mjs -- the Atomics rig and a scripted worker for the mpmc() tests (M5 U1).
+// test/tools/mpmc-rig.mjs -- the Atomics rig and a scripted worker for the mpmc() tests.
 // Independent of the engine: the layout arithmetic below is written from the memory section of the
 // contract (D-MP1-1), and nothing here calls an engine helper.
 // Ring positions (DEQ, ENQ) and seq values wrap at 2^30: they stay in [0, 2^30), and two of them are
@@ -12,10 +12,10 @@ const KINDS = ["load", "store", "add", "sub", "and", "or", "xor", "exchange", "c
 /**
  * Replace the Atomics functions until restore(). Every operation is recorded in order in `ops` as
  * { kind, index, buffer, args, result }. `run(op)` is called once, at the n-th (from 1) operation that
- * matches `kind` (a name or a list) and `word` (the Int32 index), before it (`after`: after it).
+ * matches `kind` (a name or a list) and `word` (the Int32 index) of `buffer` (any when null), before it (`after`: after it).
  * Operations made by run() itself are performed but neither recorded nor counted.
  */
-export function spyAtomics({ n = 0, kind = null, word = null, run = null, after = false } = {}) {
+export function spyAtomics({ n = 0, kind = null, word = null, buffer = null, run = null, after = false } = {}) {
   const real = new Map();
   const ops = [];
   let seen = 0, fired = 0, busy = false;
@@ -33,7 +33,7 @@ export function spyAtomics({ n = 0, kind = null, word = null, run = null, after 
       const op = { kind: name, index: a[1], buffer: a[0].buffer, args: a.slice(2), result: undefined };
       ops.push(op);
       let hit = false;
-      if ((kinds === null || kinds.includes(name)) && (word === null || a[1] === word)) {
+      if ((kinds === null || kinds.includes(name)) && (word === null || a[1] === word) && (buffer === null || a[0].buffer === buffer)) {
         seen++;
         hit = run !== null && seen === n;
       }

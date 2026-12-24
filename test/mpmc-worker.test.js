@@ -1,4 +1,4 @@
-// test/mpmc-worker.test.js -- the worker's end of mpmc() (M5, unit U2). Written from the specification and
+// test/mpmc-worker.test.js -- the worker's end of mpmc(). Written from the specification and
 // the unit contract, not from the implementation: every number is worked out next to the case that uses it.
 // Each check is a function of a loaded engine { mpmc, end, lib, text }, so that a mutant of Worker.js can be
 // run through it.
@@ -1422,6 +1422,29 @@ C.waitThrows = async (M) => {
   x.end.dispose();
 };
 
+// A is woken with nothing to claim, its pass comes to arm and waitAsync throws there: the wake ended in no claim and the end
+// does not sleep again, so it is passed on: one notify on the queue's memory. Regression pin.
+C.batonWaitThrows = async (M) => {
+  const x = await two(M);
+  const c = catching();
+  let fail = true;
+  const restore = stubWaits(x.mem.sab, { queue: (real, a) => {
+    if (!fail) return real(...a);
+    fail = false;
+    throw new Error("no wait");
+  } });
+  try {
+    const spy = spyAtomics();
+    try {
+      x.fire();
+      await until(() => c.got.length === 1, "baton, wait throws: the error comes out");
+    } finally { spy.restore(); }
+    assert.equal(c.got[0].message, "no wait");
+    assert.equal(spy.ops.filter((o) => o.kind === "notify" && o.buffer === x.mem.sab).length, 1, "baton, wait throws: the wake is passed on");
+  } finally { restore(); c.off(); }
+  x.A.end.dispose(); x.B.end.dispose();
+};
+
 C.noOff = (M) => {
   for (const at of [1, 2, 3]) {
     const [, b] = syncPair(true);
@@ -1524,7 +1547,7 @@ C.batonAtomic = async (M) => {
   x.A.end.unwatch();
   x.mem.publish(1);
   Atomics.notify(x.mem.i32, EPOCH, 1);
-  const spy = spyAtomics({ n: 1, kind: "load", word: EPOCH, after: true, run: () => Atomics.store(x.mem.i32, EPOCH, 50) });
+  const spy = spyAtomics({ n: 1, kind: "load", word: EPOCH, buffer: x.mem.sab, after: true, run: () => Atomics.store(x.mem.i32, EPOCH, 50) });
   try { x.fire(); await until(() => spy.fired === 1, "baton atomic: the baton loads EPOCH"); await tick(); } finally { spy.restore(); }
   assert.equal(x.mem.i32[EPOCH], 50, "baton atomic: the other's bump is not overwritten");
   await goesToB(x, 1, "raced bump");
@@ -1569,6 +1592,8 @@ C.shortJob = (M) => {
   x.end.dispose();
 };
 
+// A new w for the same k is made up: main keeps the id of an end over its generations. It is forged here so that
+// the mark shows which claim's id it carries.
 C.secondClaimGoesOn = async (M) => {
   for (const by of ["drain", "watch"]) {
     const x = setup(M, { options: { inflight: 3 }, onJob: () => true });
@@ -1631,7 +1656,7 @@ C.budgetOverPasses = async (M) => {
     x.end.watch();
     for (const want of [128, 256, 300]) {
       await nap(3);
-      assert.equal(x.calls.length, want, "budget over passes: at most 128 jobs before the thread is given back");
+      assert.equal(x.calls.length, want, "budget over passes: exactly 128 jobs, then the rest, before the thread is given back");
       if (want < 300) turns.shift()();
     }
   } finally { restore(); }
@@ -1661,6 +1686,7 @@ C.sealedRests = async (M) => {
 };
 
 Object.assign(TESTS, {
+  batonWaitThrows: "37 waitAsync throws in a woken pass: the baton is passed on",
   batonAtomic: "27 the baton's bump is one atomic step and always notifies",
   claimRaced: "28 a claim that another worker wins",
   ticketBeforeRelease: "29 the ticket is read before the cell is released",
@@ -1780,6 +1806,7 @@ const MUTANTS = [
   { id: "noQueueOnGen", check: "genWhileWatching", reason: /without drain/, edits: [["if (watching) queue();", ""]] },
   { id: "offThrowEscapes", check: "disposeThrows", reason: /the other listeners are off/, edits: [["try { f(); } catch (x) { if (err === null) err = { x: x }; }", "f();"]] },
   { id: "waitersKeptOnThrow", check: "waitThrows", reason: /WAITERS is back/, edits: [["} catch (x) { Atomics.sub(h, 96, 1); watching = false; throw x; }", "} catch (x) { watching = false; throw x; }"]] },
+  { id: "batonOffWaitThrows", check: "batonWaitThrows", reason: /wake is passed on/, edits: [["} catch (x) { Atomics.sub(h, 96, 1); watching = false; throw x; }", "} catch (x) { Atomics.sub(h, 96, 1); watching = false; owed = null; throw x; }"]] },
   { id: "noOffAccepted", check: "noOff", reason: /a clear error/, edits: [["if (typeof off !== \"function\") throw new Error(P + \" needs a ctx whose on()", "if (false) throw new Error(P + \" needs a ctx whose on()"]] },
   { id: "noAtOnceDetection", check: "atOnceWake", reason: /at most 128 jobs in one task/, edits: [["if (own) defer(); else { turning = false; used = 0; pass(); }", "turning = false; used = 0; pass();"]] },
   // 17 retention
@@ -1799,7 +1826,7 @@ const MUTANTS = [
   { id: "whoNotMoved", check: "secondClaimGoesOn", reason: /the mark is minus the id of that claim/, edits: [[HELD, HELD.replace("who[i] = wid; ", "")]] },
   { id: "unwatchInOnJobIgnored", check: "unwatchInOnJob", reason: /the pass claims nothing more/, edits: [["while (watching && i32 !== null) {", "for (var w0 = watching; w0 && i32 !== null;) {"]] },
   { id: "genOlderAccepted", check: "olderGen", reason: /2 after 3 is refused/, edits: [["else if (i32 !== null && g <= gen) {", "else if (i32 !== null && g === gen) {"]] },
-  { id: "usedPerPass", check: "budgetOverPasses", reason: /at most 128 jobs before the thread is given back/, edits: [["full = false;\n    try {\n      while", "full = false; used = 0;\n    try {\n      while"]] },
+  { id: "usedPerPass", check: "budgetOverPasses", reason: /exactly 128 jobs, then the rest, before the thread is given back/, edits: [["full = false;\n    try {\n      while", "full = false; used = 0;\n    try {\n      while"]] },
   { id: "drainReentrant", check: "drainInOnJob", reason: /0 with places free/, edits: [["if (running) return 0;", ""]] },
   { id: "sealedSpins", check: "sealedRests", reason: /no spinning/, edits: [["if (Atomics.load(h, 128) !== 0) stop = true;", "if (Atomics.load(h, 128) !== 0) stop = false;"]] },
 ];

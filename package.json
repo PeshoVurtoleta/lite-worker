@@ -23,7 +23,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "test": "node --test test/Worker.test.js test/parity.test.js test/mailbox.test.js test/mailbox-slab.test.js test/mailbox-slab-copy.test.js test/handlers.test.js test/boundary.test.js test/readme.test.js test/frame-switch.test.js test/mpmc.test.js test/mpmc-worker.test.js",
+    "test": "node --test test/Worker.test.js test/parity.test.js test/mailbox.test.js test/mailbox-slab.test.js test/mailbox-slab-copy.test.js test/handlers.test.js test/boundary.test.js test/readme.test.js test/frame-switch.test.js test/mpmc.test.js test/mpmc-worker.test.js test/mpmc-recovery.test.js",
     "check": "node --check Worker.js && tsc -p test/types",
     "gate": "node --expose-gc bench/gc-gate.mjs",
     "soak": "node --expose-gc bench/frame-soak.mjs",
