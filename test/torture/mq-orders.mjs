@@ -15,7 +15,8 @@
 //
 // Exit 0 = green, 1 = a bad order or a failed check, 2 = usage, or a trace that is not possible.
 //
-// How it works. The text of mpmcShape, makeMpmcWorker and mpmc is cut out of Worker.js. Each
+// How it works. The text of mpmcShape, makeMpmcWorker, mpmc and the three functions mpmc shares
+// with the mode without shared memory (that mode is not walked) is cut out of Worker.js. Each
 // Atomics call in it becomes a `yield`, and each function that reaches one a generator. A name
 // that is missing from the lists in build() cannot pass in silence: `yield` is a syntax error in
 // strict code outside a generator. Main and one to three workers then run in this one thread, on
@@ -231,7 +232,7 @@ const PINS_MOVED = "No order of this row got a verdict, its race clocks compared
 // ---------------------------------------------------------------------------
 const CLAIM_CAS = "var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);";
 const PUT_CELL = "h[c + 1] = cur[s];\n      Atomics.store(h, c, (p + 1) & 0x3FFFFFFF);";
-const PUT_COPY = "      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n", PUT_LEN = "      h[TW + a + 1] = n;\n      Atomics.store(h, TW + a, 0);";
+const PUT_COPY = "      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n", PUT_LEN = "h[TW + a + 1] = n;\n        Atomics.store(h, TW + a, 0);";
 const PUSH_DONE = "      use[s] = (use[s] + 1) & useMask;\n";
 const REL = "Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);", CLAIM_OWNER = "\n      Atomics.store(h, TW + (t & mask) * SW, wid);";
 const ALIVE = "if (p.alive.has(w)) {", HELD_AGAIN = "if (tix[i] === t) { marks[i] = i32; who[i] = wid; return 2; }";
@@ -244,7 +245,7 @@ export const CONTROLS = [
   { id: "payloadLate", row: "held", want: "race", why: "the payload is copied after the push is out",
     edits: [[PUT_COPY, ""], [PUSH_DONE, PUSH_DONE + PUT_COPY]] },
   { id: "lengthLate", row: "held", want: "race", why: "LENGTH is written after the push is out",
-    edits: [[PUT_LEN, "      Atomics.store(h, TW + a, 0);"], [PUSH_DONE, PUSH_DONE + "      h[TW + a + 1] = n;\n"]] },
+    edits: [[PUT_LEN, "Atomics.store(h, TW + a, 0);"], [PUSH_DONE, PUSH_DONE + "      h[TW + a + 1] = n;\n"]] },
   { id: "cellPlain", row: "held", want: "race", why: "push() releases the cell with a plain write",
     edits: [[PUT_CELL, "h[c + 1] = cur[s];\n      h[c] = (p + 1) & 0x3FFFFFFF;"]] },
   { id: "markPlain", row: "held", want: "race", why: "the finished mark is a plain write",
@@ -313,10 +314,10 @@ export const CONTROLS = [
     edits: [["var q = Atomics.waitAsync(h, 64, e);\n          if (q.async) {", "var q = Atomics.waitAsync(h, 64, e);\n          if (true) {"]] },
   // --- main's records
   { id: "settleSaysNo", row: "push1", want: "settle", why: "the first result of a job is refused",
-    edits: [["else { inRing[s] = 0; free(s); }\n      return true;", "else { inRing[s] = 0; free(s); }\n      return false;"]] },
+    edits: [["cur[s] = -1; npend--;\n      return true;", "cur[s] = -1; npend--;\n      return false;"]] },
   { id: "settleTwice", row: "dieD", mode: "stop", want: "settle", why: "the second result of a job that ran twice is taken",
-    edits: [["if (cur[s] !== ticket) { dupes++; return false; }\n      cur[s] = -1; npend--;",
-      "if (cur[s] !== ticket) { dupes++; return true; }\n      cur[s] = -1; npend--;"]] },
+    edits: [["if (cur[s] !== ticket) { dupes++; return false; }",
+      "if (cur[s] !== ticket) { dupes++; return true; }"]] },
   { id: "pendingStays", row: "push1", want: "pending", why: "settle() does not count down",
     edits: [["cur[s] = -1; npend--;", "cur[s] = -1;"]] },
   { id: "cellNotBack", row: "lap", want: "full", why: "a claim does not open the cell for the next lap",
@@ -429,22 +430,26 @@ const RETURN_MAIN = "\nreturn mpmc;";
 export function build(text, small) {
   if (small !== undefined) text = splice(text, "the budget of a pass", [["if (used === 128)", "if (used === " + small + ")"]]);
   const shape = cut(text, "function mpmcShape("), worker = cut(text, "function makeMpmcWorker("), main = cut(text, "export function mpmc(");
+  // What mpmc() shares with the mode without shared memory. That mode itself is not walked.
+  const help = cut(text, "function hush(") + cut(text, "function mpmcCheck(") + cut(text, "function mpmcRegistry(") +
+    "function mpmcTransfer() { throw new Error(\"MQO does not walk mode transfer\"); }\n";
   const w = toGenerators(worker,
-    ["finish", "claim", "run", "step", "pay", "arm", "woke", "pass", "soon", "turn", "turned", "leave", "onEnd", "onGen", "makeMpmcWorker"],
+    ["finish", "claim", "run", "step", "take", "pay", "arm", "woke", "pass", "soon", "turn", "turned", "leave", "onEnd", "onGen", "makeMpmcWorker"],
     ["done", "drain", "unwatch", "dispose"],
     [["q.value.then(function () { woke(h); })", "q.value.then(function* () { woke(h); })"],
-      ["r = onJob(views[i], (t & mask) * PE + P0, lens[i], t);", "r = yield* onJob(views[i], (t & mask) * PE + P0, lens[i], t);"]]);
+      ["r = onJob(views[i], (t & mask) * PE + P0, lens[i], t);", "r = yield* onJob(views[i], (t & mask) * PE + P0, lens[i], t);"],
+      ["s = next();", "s = yield* next();"]]);
   const m = toGenerators(main,
-    ["fresh", "reap", "put", "rouse", "seal", "onLeft", "onNo", "kill", "plan", "recover", "retry", "reopen", "mpmc"],
+    ["fresh", "reap", "put", "rouse", "seal", "serve", "onLeft", "onNo", "kill", "plan", "recover", "retry", "reopen", "mpmc"],
     ["join", "push", "settle", "held", "dispose"],
     [["(d) => { fn(e, d); }", "function* (d) { const r = fn(e, d); if (r && typeof r.next === \"function\") yield* r; }"],
       ["e.end = () => { kill(e); };", "e.end = function* () { kill(e); };"]]);
   const strict = "\"use strict\";", globals = ["Atomics", "$step", "Int32Array", "Float64Array", "SharedArrayBuffer"];
   return {
     worker: new Function(...globals, "Promise", "MessageChannel", "setTimeout", strict + shape + w.t + RETURN_WORKER),
-    main: new Function(...globals, strict + shape + "class WorkerHandle {}\n" + m.t + RETURN_MAIN),
+    main: new Function(...globals, strict + shape + "class WorkerHandle {}\n" + help + m.t + RETURN_MAIN),
     sites: w.sites + m.sites,
-    plain: { shape, worker, main },
+    plain: { shape, worker, main: help + main },
   };
 }
 
