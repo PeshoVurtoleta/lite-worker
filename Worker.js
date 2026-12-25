@@ -3116,7 +3116,9 @@ defineMailboxCodes(mailbox);
  * while a worker is between two steps of taking a job. A refusal is a code, not a
  * throw; `src` and `offset` are not checked (as in mailbox()), so a `src` of null
  * throws when there is something to copy. A getter in `src` may throw, push, settle
- * or dispose: a push that does not return 0 leaves nothing behind.
+ * or dispose: a push that does not return 0 leaves nothing behind. The same at the stack
+ * limit: push() throws and has changed nothing, or it returns 0 and the job is in; a
+ * worker that sleeps may then be woken only by the next push(), join() or lost worker.
  *
  * `settle(ticket)` is true once per accepted job. Anything else is false and
  * counted in `dupes`. A ticket value comes back after 2^30 / capacity uses of its
@@ -3189,8 +3191,9 @@ export function mpmc(layout, options) {
   let given = false;                          // there may be a slot at 3
   let fh = 0, nfree = cap, nheld = 0, npend = 0, ntaken = 0;
   // 0 open; -1 a recovery is owed; -2 open, but the recovery's posts are owed: somebody
-  // has not got the memory in use; 4 retired. push() goes straight on only at 0.
+  // has not got the memory in use, or the sleepers a wake-up; 4 retired. push() goes straight on only at 0.
   let gate = 0;
+  let wakeOwed = false;                       // a push() could not wake the sleepers; gate is not 0 then
   let last = -1, dupes = 0, reissued = 0;
 
   // --- the generation -------------------------------------------------------
@@ -3208,13 +3211,15 @@ export function mpmc(layout, options) {
   let sab = g1.sab, i32 = g1.i32, pv = g1.pv;
   gen = g1.gen;
 
-  const free = (s) => { list[(fh + nfree) & mask] = s; nfree++; };
+  // A slot goes back to the free list in two plain writes, and they stand wherever that
+  // happens: a function for it would be a call, a call can throw (the stack limit), and
+  // the slot would be on no list any more.
 
   // Take back the settled slots a worker has finished with. Returns the free ones.
   const reap = () => {
     for (let k = 0; k < nheld;) {
       const s = waits[k];
-      if (Atomics.load(i32, TW + s * SW) < 0) { waits[k] = waits[--nheld]; inRing[s] = 0; free(s); } else k++;
+      if (Atomics.load(i32, TW + s * SW) < 0) { waits[k] = waits[--nheld]; inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; } else k++;
     }
     return nfree;
   };
@@ -3222,7 +3227,8 @@ export function mpmc(layout, options) {
   // Put the ticket of slot s into the ring and wake one worker. False: the cell of
   // that position is still in use (a worker has claimed it and not given it back), or
   // the ring is full. ENQ is read from the SAB each time. Main is the only one that
-  // pushes, so its CAS does not fail; the loop is the algorithm's.
+  // pushes, so its CAS does not fail; the loop is the algorithm's. When a call in here
+  // throws, push() finds out how far it came: inRing[s] is 1 from the publish on.
   const put = (s) => {
     const h = i32;
     let p = Atomics.load(h, 32);
@@ -3330,6 +3336,10 @@ export function mpmc(layout, options) {
   let round = 0;                              // the generation of the round that is running, or 0
   const serve = () => {
     const g = gen, outer = round;
+    // The wake-up first, in a try of its own: the posts do not depend on it. After a
+    // recovery i32 is a newer memory than that push() saw. No harm: the seal has woken
+    // the sleepers of the old one.
+    if (wakeOwed) { try { rouse(i32); wakeOwed = false; } catch (x) { /* still owed */ } }
     if (outer === g) return;
     round = g;
     try {
@@ -3337,7 +3347,7 @@ export function mpmc(layout, options) {
     } finally { round = outer; }
     // Only a round that came to its end can say that nothing is owed. busy: that post()
     // can still throw.
-    if (gate !== -2) return;
+    if (gate !== -2 || wakeOwed) return;
     for (let i = 0; i < ends.length; i++) {
       const ks = ends[i].ks;
       for (let j = 0; j < ks.length; j++) if (ks[j].w !== 0 && (!ks[j].on || ks[j].busy)) return;
@@ -3404,14 +3414,24 @@ export function mpmc(layout, options) {
         e.gone = true;
       }
       if (gate !== -1) { bury(); serve(); }
-    } catch (x) { if (!e.gone) throw x; }     // else the recovery or its posts are owed
+    } catch (x) { if (!e.gone) throw x; }     // else the rest is owed: the recovery, its posts, a wake-up, or a burial (dead)
     retry();
   };
-  // Let go of the dead entries. An off() is foreign code: a recovery that failed in there
-  // needs them again.
+  // Let go of the dead entries. An off() is foreign code: when a recovery fails in there,
+  // the entries that are left stay in the registry. Any call can throw (the stack limit),
+  // so an entry leaves dead last, when nothing of it is left to do: until then the next
+  // burial finds it and goes on with it. An off() can bury too, or add an entry: hence the
+  // second look at the end of the list.
+  // An off() that throws is not called again, also when it threw for want of stack and may
+  // never have begun: nobody can tell the two apart. Its listener may stay then, and does
+  // nothing: the entry is gone.
   const bury = () => {
-    dead.forEach(unreg);
-    while (gate !== -1 && dead.length !== 0) hush(dead.pop(), []);
+    while (gate !== -1 && dead.length !== 0) {
+      const e = dead[dead.length - 1];
+      unreg(e);
+      hush(e, []);
+      if (dead[dead.length - 1] === e) dead.length--;
+    }
   };
 
   // --- the recovery ----------------------------------------------------------
@@ -3600,15 +3620,38 @@ export function mpmc(layout, options) {
         // a recovery has left it alone. Its posts have had their try in this push().
         if (gate !== 0 && gate !== -2) r = reopen(n);
       } catch (x) { list[(fh + nfree) & mask] = s; nfree++; throw x; }   // no call: x can be the stack limit
-      if (r !== 0) { free(s); return r; }
+      if (r !== 0) { list[(fh + nfree) & mask] = s; nfree++; return r; }
       // Everything below reads the generation that is current now, and runs no foreign code.
       const t = (use[s] << bits) | s, a = s * SW, h = i32, v = pv;
-      cur[s] = t;
-      mineI[a + 1] = n;
-      for (let k = 0; k < n; k++) v[o + k] = m[o + k];
-      h[TW + a + 1] = n;
-      Atomics.store(h, TW + a, 0);            // the mark of the slot's last job goes
-      if (!put(s)) { cur[s] = -1; free(s); return 1; }
+      try {
+        cur[s] = t;
+        mineI[a + 1] = n;
+        for (let k = 0; k < n; k++) v[o + k] = m[o + k];
+        h[TW + a + 1] = n;
+        Atomics.store(h, TW + a, 0);          // the mark of the slot's last job goes
+        if (!put(s)) { cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++; return 1; }
+      } catch (x) {
+        // The stack limit, at any call above. Plain reads and writes only until the books
+        // are right: the next call would throw too. The slot's own byte says how far put()
+        // came. It was 0 on the free list, and a push() inside src had another slot.
+        if (inRing[s] !== 1) {
+          // Not published. A position that was taken and has no ticket would stop every
+          // worker there for good. Its cell still says "free". ENQ goes back by a plain
+          // write: no worker reads it.
+          const p = (h[32] - 1) & 0x3FFFFFFF;
+          if (h[160 + ((p & mask) << 1)] === p) h[32] = p;
+          cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++;
+          throw x;
+        }
+        // Published: a worker may run the job already, so it counts, but the wake-up may be
+        // missing, and a job in the ring wakes nobody by itself. Once more from this frame,
+        // which has more room than put() had, and for all sleepers. Else it is owed.
+        try {
+          const e = Atomics.load(h, 64);
+          Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);
+          Atomics.notify(h, 64);
+        } catch (y) { wakeOwed = true; gate = -2; }
+      }
       use[s] = (use[s] + 1) & useMask;
       npend++; last = t;
       return 0;
@@ -3619,10 +3662,11 @@ export function mpmc(layout, options) {
       if (typeof ticket !== "number" || ticket < 0) { dupes++; return false; }
       const s = ticket & mask;
       if (cur[s] !== ticket) { dupes++; return false; }
-      cur[s] = -1; npend--;
       // Claimed or not: the slot is free only after the mark. The worker may still read it.
+      // The load is the only call, and nothing is written before it: it can throw.
       if (inRing[s] === 1 && Atomics.load(i32, TW + s * SW) >= 0) waits[nheld++] = s;
-      else { inRing[s] = 0; free(s); }
+      else { inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; }
+      cur[s] = -1; npend--;
       return true;
     },
 
@@ -3647,6 +3691,7 @@ export function mpmc(layout, options) {
 
     dispose: () => {
       if (gate === 4) return;
+      wakeOwed = false;
       gate = 4;
       seal();
       // The big memory goes. The small arrays stay: a push() that is reading its src

@@ -5,7 +5,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, basename } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -1205,6 +1206,11 @@ C.offFailsRecovery = (M) => {
     assert.equal(take(second.sw), b);
     assert.equal(first.h.terminate(), first.h);
     assert.deepEqual([fired, st.fail], [true, 0], "off() fails a recovery: it ran");
+    // Looked at before anything repairs: the burial stopped, the second handle waits for the recovery.
+    assert.equal(regSize(second.h), 1, "off() fails a recovery: registry: the second handle is still registered");
+    const tries = st.tries;
+    second.h.terminate();
+    assert.deepEqual([st.tries, regSize(second.h)], [tries + 1, 0], "off() fails a recovery: a second terminate() repeats it");
     const c = push(q, 3);
     assert.deepEqual(takeAll(other.sw).sort((x, y) => x - y), [a, b, c].sort((x, y) => x - y), "off() fails a recovery: every job, once");
     assert.deepEqual([regSize(first.h), regSize(second.h)], [0, 0], "off() fails a recovery: registry");
@@ -1823,10 +1829,20 @@ console.log(JSON.stringify({ cycles, left, control: tracker.size() - left, kept:
 process.exit(0);
 `;
 
+// A child that reads the text from stdin. It is a file: a piped `input` over 64 KiB hangs now and then.
+let spawnSeq = 0;
+function spawnText(text, args, timeout) {
+  const f = join(tmpdir(), "lw-mqr-" + process.pid + "-" + (spawnSeq++) + ".txt");
+  writeFileSync(f, text);
+  const fd = openSync(f, "r");
+  try {
+    return spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8", stdio: [fd, "pipe", "pipe"], timeout });
+  } finally { closeSync(fd); unlinkSync(f); }
+}
+
 C.retention = (M) => {
-  const r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", CHILD.replace("ENDOF", () => endOf.toString())],
-    { cwd: ROOT, input: M.text, encoding: "utf8", timeout: 25000 });
-  assert.equal(r.status, 0, "retention: the child failed: " + r.stderr.split("\n").filter((l) => l.startsWith("CHILD")).join(" "));
+  const r = spawnText(M.text, ["--expose-gc", "--input-type=module", "-e", CHILD.replace("ENDOF", () => endOf.toString())], 25000);
+  assert.equal(r.status, 0, "retention: the child failed (" + (r.error ? r.error.code : r.signal || r.status) + "): " + r.stderr.split("\n").filter((l) => l.startsWith("CHILD")).join(" "));
   const out = JSON.parse(r.stdout.trim().split("\n").pop());
   assert.equal(out.cycles, 51);
   assert.equal(out.control, 3, "retention: control, three held objects stay tracked");
@@ -1990,6 +2006,213 @@ const TESTS = {
   threads: "12 real threads: 20 deaths, 2,000 jobs",
 };
 
+// --- U4a: an owed wake, and a burial cut short ----------------------------------
+
+// The wake of a push() fails twice; join() of another handle pays it to a real sleeper.
+C.owedWakeJoin = async (M) => {
+  const st = countSab();
+  let w = null;
+  try {
+    const q = M.lib.mpmc(L4);
+    w = addEnd(M, q, L4);
+    const mem = new Int32Array(st.made[0]);
+    w.end.watch();
+    await until(() => Atomics.load(mem, WAITERS) === 1, "owed wake: asleep");
+    const real = ["load", "store", "compareExchange", "notify"].map((k) => [k, Atomics[k]]);
+    let published = false, r = null, threw = false;
+    for (const [name, f] of real) {
+      Atomics[name] = (...a) => {
+        if (published) throw new RangeError("injected");
+        if (name === "store" && a[1] === CELLS) published = true;
+        return f.apply(Atomics, a);
+      };
+    }
+    try { r = q.push([4], 0); } catch (e) { threw = true; } finally { for (const [name, f] of real) Atomics[name] = f; }
+    assert.deepEqual([published, threw, r, q.pending], [true, false, 0, 1], "owed wake: push() returns 0");
+    await nap(10);
+    assert.equal(w.calls.length, 0, "owed wake: it sleeps, the wake is missing");
+    const epoch = Atomics.load(mem, EPOCH), spy = spyAtomics();
+    try { q.join(fake(M).h); } finally { spy.restore(); }
+    assert.equal(spy.ops.filter((x) => x.kind === "notify" && x.args[0] === undefined).length, 1, "owed wake: join() notifies all");
+    assert.equal(Atomics.load(mem, EPOCH), epoch + 1, "owed wake: EPOCH moved");
+    await until(() => w.calls.length === 1, "owed wake: woken by join()");
+    assert.deepEqual(w.calls.map((c) => c.value), [4]);
+  } finally { if (w) w.end.dispose(); st.restore(); }
+};
+
+// terminate() of a handle with a queue end, at every depth; an off() of it terminates a second one.
+// B2: an off() whose own call threw, also at its entry, is not called again, and its listener may stay. A JS off()
+// can throw at its entry, and nothing tells that from one never called. So a second pass has offs that cannot:
+// Set.prototype.delete bound, for every listener but the one whose off() has to terminate. Those must all be gone.
+C.burialDepths = (M) => {
+  let threw = 0, returned = 0, nestedThrew = 0, nestedReturned = 0;
+  // 1,201 depths, then the low ones again with every frame shifted by pad * 8 bytes. First one far from the limit
+  // (compiled before the sweep).
+  const runs = [[3000, 0]];
+  for (let j = 0; j <= 1200; j++) runs.push([j, 0]);
+  for (let pad = 1; pad < 8; pad++) for (let j = 0; j <= 150; j++) runs.push([j, pad]);
+  const native = (h, type, fn) => Set.prototype.delete.bind(h._h.get(type), fn);
+  for (const bound of [false, true]) for (const [j, pad] of runs) {
+    const what = "burial, depth " + j + " pad " + pad + (bound ? ", bound offs" : "") + ": ";
+    const q = M.lib.mpmc(L4);
+    const offs = [];
+    let other = null, state = 0, cut = true;           // state of the nested terminate(): 0 not run, 1 threw, 2 returned
+    const act = () => {
+      if (state !== 0) return;
+      state = 1;
+      other.h.terminate();
+      state = 2;
+    };
+    const one = fake(M), two = fake(M);
+    const idle = [listening(one.h), listening(two.h)];
+    const on = one.h.on.bind(one.h);
+    one.h.on = (type, fn) => {
+      const off = on(type, fn), seen = { n: 0, done: false };
+      if (bound && type !== "lw:mq:hello") return native(one.h, type, fn);
+      offs.push(seen);
+      return () => { seen.n++; off(); seen.done = true; act(); };
+    };
+    if (bound) {
+      const onTwo = two.h.on.bind(two.h);
+      two.h.on = (type, fn) => { onTwo(type, fn); return native(two.h, type, fn); };
+    }
+    other = two;
+    scriptWorker(one.side, L4); scriptWorker(two.side, L4);
+    q.join(one.h); q.join(two.h);
+    let done = false;
+    const up = () => { let r; try { r = up(); } catch (e) { r = 0; } if (r === j && !done) { try { one.h.terminate(); cut = false; } catch (e) { /* cut stays */ } done = true; } return r + 1; };
+    up.apply(null, new Array(pad));
+    assert.ok(done, what + "it ran");
+    assert.ok(offs.every((o) => o.n <= 1), what + "no off() twice");
+    if (cut) threw++; else returned++;
+    if (state === 1) nestedThrew++;
+    if (state === 2) nestedReturned++;
+    // A terminate() that threw, or never ran, is called again with room on the stack.
+    if (cut) one.h.terminate();
+    if (state !== 2) two.h.terminate();
+    for (const [f, i, name] of [[one, 0, "the handle"], [two, 1, "the handle killed in off()"]]) {
+      f.spawn();
+      assert.doesNotThrow(() => q.join(f.h), what + name + " can join again");
+      assert.ok(offs.every((o) => o.n <= 1), what + "no off() twice");
+      // left, no, hello of the new entry; on top, at most the ones whose JS off() did not come through.
+      const may = i === 0 ? offs.slice(0, offs.length - (bound ? 1 : 3)).filter((o) => !o.done).length : bound ? 0 : 3;
+      const left = listening(f.h) - idle[i] - 3;
+      assert.ok(left >= 0 && left <= may, what + name + ": no old listener is left: " + left + " more, at most " + may);
+    }
+    q.dispose();
+  }
+  console.log("# burial: terminate() threw " + threw + ", returned " + returned + "; in off(): threw " + nestedThrew + ", returned " + nestedReturned);
+  assert.ok(threw > 0 && returned > 0, "burial: the sweep reached the limit: " + threw + "/" + returned);
+  assert.ok(nestedReturned > 0, "burial: off() ran and terminated the second handle");
+};
+
+// A burial cut short at the registry step (the Map's get() stands in for the stack limit there, which no real
+// depth reaches alone): the entry waits in dead, and the join() finishes it.
+C.buryCutAtUnreg = (M) => {
+  for (const worker of [true, false]) {
+    const what = "cut at unreg, " + (worker ? "with a worker: " : "no worker: ");
+    const q = M.lib.mpmc(L4), f = fake(M), idle = listening(f.h);
+    if (worker) scriptWorker(f.side, L4);
+    q.join(f.h);
+    const reg = f.h.__lwMq;
+    let fired = false;
+    reg.get = () => { delete reg.get; fired = true; throw new RangeError("limit"); };
+    f.h.terminate();
+    assert.equal(fired, true, what + "the throw happened");
+    f.spawn();
+    assert.doesNotThrow(() => q.join(f.h), what + "the handle can join again");
+    assert.equal(listening(f.h), idle + 3, what + "no old listener is left");
+  }
+};
+
+// The same cut, one burial further in: an off() of the first handle terminates the second, whose burial stops at the
+// registry step. The outer burial goes on with it, and has to take it out of the registry too. Looked at before any repair.
+C.buryCutInside = (M) => {
+  for (const worker of [true, false]) {
+    const what = "cut inside, " + (worker ? "with workers: " : "no worker: ");
+    const q = M.lib.mpmc(L4), one = fake(M), two = fake(M), idle = [listening(one.h), listening(two.h)];
+    if (worker) { scriptWorker(one.side, L4); scriptWorker(two.side, L4); }
+    const on = one.h.on.bind(one.h);
+    let fired = 0;
+    one.h.on = (type, fn) => {
+      const off = on(type, fn);
+      return () => {
+        off();
+        if (fired !== 0) return;
+        const reg = two.h.__lwMq;
+        reg.get = () => { delete reg.get; fired++; throw new RangeError("limit"); };
+        two.h.terminate();
+      };
+    };
+    q.join(one.h); q.join(two.h);
+    one.h.terminate();
+    assert.equal(fired, 1, what + "the throw happened");
+    assert.deepEqual([regSize(one.h), regSize(two.h)], [0, 0], what + "both are out of the registry");
+    assert.deepEqual([listening(one.h), listening(two.h)], idle, what + "no old listener is left");
+    two.spawn();
+    assert.doesNotThrow(() => q.join(two.h), what + "the handle can join again");
+  }
+};
+
+// Two entries wait in dead (two recoveries could not allocate): the burial that follows takes both.
+C.buryAll = (M) => {
+  const st = countSab();
+  try {
+    const { q, m } = group(M, L4, 3);
+    st.fail = 2;
+    m[0].h.terminate();
+    m[1].h.terminate();
+    assert.deepEqual([regSize(m[0].h), regSize(m[1].h)], [1, 1], "bury all: both wait");
+    push(q, 1);
+    assert.deepEqual([regSize(m[0].h), regSize(m[1].h)], [0, 0], "bury all: both dead entries leave the registry");
+    assert.deepEqual([listening(m[0].h), listening(m[1].h)], [0, 0], "bury all: no listener stays");
+  } finally { st.restore(); }
+};
+
+// B2: every off() joins another handle, and join() buries what is dead: bury() runs again inside itself.
+C.offNested = (M) => {
+  const q = M.lib.mpmc(L4), f = fake(M), idle = listening(f.h), calls = [];
+  let depth = 0;
+  const on = f.h.on.bind(f.h);
+  f.h.on = (type, fn) => {
+    const off = on(type, fn), seen = { n: 0 };
+    calls.push(seen);
+    return () => { seen.n++; off(); if (depth < 4) { depth++; q.join(fake(M).h); depth--; } };
+  };
+  q.join(f.h);
+  f.h.terminate();
+  assert.deepEqual(calls.map((c) => c.n), [1, 1, 1], "off nested: each off() at most once");
+  assert.deepEqual([listening(f.h), regSize(f.h)], [idle, 0], "off nested: all gone");
+};
+
+// terminate() of a handle in a queue returns. In a child: a burial that never ends is a synchronous loop.
+C.burialEnds = (M) => {
+  const code = `const src = require("fs").readFileSync(0, "utf8");
+    import("data:text/javascript;base64," + Buffer.from(src).toString("base64")).then((m) => {
+      globalThis.Worker = class { postMessage() {} terminate() {} };
+      const h = m.defineWorker(() => {});
+      h.spawn();
+      m.mpmc({ capacity: 4, words: 1 }).join(h);
+      const reg = h.__lwMq;
+      let n = 0;
+      reg.get = (k) => { if (++n > 99) throw new RangeError("no end"); return Map.prototype.get.call(reg, k); };
+      h.terminate();
+      console.log("ended " + reg.size + " " + n);
+    });`;
+  const r = spawnText(M.text, ["-e", code], 8000);
+  assert.equal(r.stdout, "ended 0 1\n", "burial ends: terminate() returned (" + (r.error ? r.error.code : r.stderr) + ")");
+};
+
+Object.assign(TESTS, {
+  buryCutAtUnreg: "U4a B1 a burial cut short at the registry step",
+  buryCutInside: "U4a B1 a burial cut short inside an off() of another one",
+  buryAll: "U4a B2 a burial takes every dead entry",
+  offNested: "U4a B2 an off() that ends its handle again",
+  burialEnds: "U4a B1 terminate() returns: the burial ends",
+  owedWakeJoin: "U4a A2 an owed wake is paid by join() of another handle",
+  burialDepths: "U4a A5 a burial cut short at every depth",
+});
+
 test("every check has a test name", T, () => {
   assert.deepEqual(Object.keys(TESTS).sort(), Object.keys(C).sort());
 });
@@ -2034,7 +2257,7 @@ const MUTANTS = [
   { id: "allocLate", check: "a7NoMemory", reason: /the old memory is not sealed/, edits: [["mem: fresh(), ", ""], [SEALED, "seal();\n    p.mem = fresh();\n    // From here on"]] },
   { id: "throwOut", check: "a7NoMemory", reason: /no memory/, edits: [["try { recover(); } catch (x) { /* it stays owed */ }", "recover();"]] },
   { id: "countEarly", check: "a8EveryStep", reason: /the counts/, edits: [["p.line[p.n++] = s; p.again++;", "p.line[p.n++] = s; p.again++; reissued++;"], ["reissued += p.again;", ""]] },
-  { id: "entryKept", check: "a9Cycles", reason: /A9: registry after a death/, edits: [["dead.forEach(unreg);", ""]] },
+  { id: "entryKept", check: "a9Cycles", reason: /A9: registry after a death/, edits: [["      unreg(e);\n      hush(e, []);", "      hush(e, []);"]] },
   { id: "noRereadAfterSrc", check: "getterTerminates", reason: /getter: /, edits: [[REOPEN2, ""], ["const t = (use[s] << bits) | s, a = s * SW, h = i32, v = pv;", "const t = (use[s] << bits) | s, a = s * SW, h = hBefore, v = vBefore;"], ["fh = (fh + 1) & mask; nfree--;", "fh = (fh + 1) & mask; nfree--;\n      const hBefore = i32, vBefore = pv;"]] },
   { id: "noRetryAfterSrc", check: "getterOwed", reason: /getter owed: the code/, edits: [[REOPEN2, "if (gate !== 0 && gate !== -2) r = gate;"]] },
   { id: "noRetryInPush", check: "owedRetries", reason: /setup: push/, edits: [[REOPEN1, "if (gate !== 0) return gate;"]] },
@@ -2072,7 +2295,7 @@ const MUTANTS = [
   { id: "wokeSubtractsInUse", check: "lateWaker", reason: /WAITERS of both memories/, edits: [["Atomics.sub(h, 96, 1);\n    if (wv !== h) return;", "Atomics.sub(i32 || h, 96, 1);\n    if (wv !== h) return;"]] },
   { id: "noSealInRecovery", check: "stillRunning", reason: /nothing left in the sealed ring/, edits: [[SEALED, "// From here on"]] },
   { id: "oldMemoryKept", check: "retention", reason: /tracker\.size\(\) after 50/, edits: [["gen = f.gen; sab = f.sab;", "(globalThis.__kept || (globalThis.__kept = [])).push(sab);\n    gen = f.gen; sab = f.sab;"]] },
-  { id: "commitOpens", check: "owedPostAlways", reason: /one attempt per push/, edits: [["gate = -2;", "gate = 0;"]] },
+  { id: "commitOpens", check: "owedPostAlways", reason: /one attempt per push/, edits: [["gate = -2;\n    // The commit is over", "gate = 0;\n    // The commit is over"]] },
   { id: "roundNotLooking", check: "owedPostOnce", reason: /posts gen exactly once more/, edits: [["if (ks[j].w !== 0 && (!ks[j].on || ks[j].busy)) return;", ";"]] },
   { id: "busyNotOwed", check: "owedPostUnderWay", reason: /still owed/, edits: [["(!ks[j].on || ks[j].busy)", "(!ks[j].on)"]] },
   { id: "roundsNest", check: "owedPostNestedBroken", reason: /one attempt per member/, edits: [["if (outer === g) return;", ""]] },
@@ -2105,6 +2328,11 @@ const MUTANTS = [
   { id: "goneBeforeSplice", check: "killWhole", reason: /terminate\(\) throws, the entry was not taken out/, edits: [["        ends.splice(ends.indexOf(e), 1);\n        dead[dead.length]", "        e.gone = true;\n        ends.splice(ends.indexOf(e), 1);\n        dead[dead.length]"]] },
   { id: "noLast", check: "noInsideOn", reason: /no inside on\(\): it is heard/, edits: [["        hear(e, \"lw:mq:no\", onNo);\n", ""], ["        hear(e, \"lw:mq:hello\", onHello);\n", "        hear(e, \"lw:mq:hello\", onHello);\n        hear(e, \"lw:mq:no\", onNo);\n"]] },
   { id: "noReissue", check: "threads", reason: /threads: /, edits: [["p.line[p.n++] = s; p.again++;", ""]] },
+  { id: "buryOnce", check: "buryAll", reason: /bury all: both dead entries/, edits: [["while (gate !== -1 && dead.length !== 0) {", "if (gate !== -1 && dead.length !== 0) {"]] },
+  { id: "hushPopLate", check: "offNested", reason: /at most once/, edits: [["const f = e.off.pop(); try { f(); } catch (x) { errs.push(x); }", "const f = e.off[e.off.length - 1]; try { f(); } catch (x) { errs.push(x); } e.off.pop();"]] },
+  { id: "buryAsBefore", check: "buryCutInside", reason: /out of the registry/, edits: [["    while (gate !== -1 && dead.length !== 0) {\n      const e = dead[dead.length - 1];\n      unreg(e);\n      hush(e, []);\n      if (dead[dead.length - 1] === e) dead.length--;\n    }", "    dead.forEach(unreg);\n    while (gate !== -1 && dead.length !== 0) hush(dead.pop(), []);"]] },
+  { id: "buryPopFirst", check: "buryCutAtUnreg", reason: /can join again/, edits: [["const e = dead[dead.length - 1];", "const e = dead.pop();"], ["      if (dead[dead.length - 1] === e) dead.length--;\n", ""]] },
+  { id: "deadNotShortened", check: "burialEnds", reason: /burial ends/, edits: [["      if (dead[dead.length - 1] === e) dead.length--;\n", ""]] },
 ];
 
 // A broken engine may throw later, out of a pass: that is not another test's failure.

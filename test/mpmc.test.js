@@ -1211,6 +1211,423 @@ const TESTS = {
   keyErrors: "A1 the hint and an inherited key (Surface)",
 };
 
+// --- U4a: a throw between a state write and its partner -------------------------
+
+const U4SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "Worker.js"), "utf8");
+const U4L = { capacity: 4, words: 1 };
+const cutFn = (n) => { const a = U4SRC.indexOf("\nfunction " + n + "("); return U4SRC.slice(a, U4SRC.indexOf("\n}\n", a) + 3); };
+const realEnd = new Function(cutFn("mpmcShape") + cutFn("makeMpmcWorker") +
+  "return (ctx, layout, options) => makeMpmcWorker(ctx, layout, options, mpmcShape);")();
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+async function within(pred, what) {
+  for (let i = 0; !pred(); i++) { if (i > 400) assert.fail("timed out: " + what); await nap(2); }
+}
+// body() with an Atomics call that throws, before it does anything, whenever hit(n, name, index) says so.
+function failing(hit, body) {
+  const real = ["load", "store", "compareExchange", "notify", "add", "exchange"].map((k) => [k, Atomics[k]]);
+  const out = { r: undefined, threw: false, fired: false };
+  let n = 0;
+  for (const [name, f] of real) {
+    Atomics[name] = function (...a) {
+      if (hit(++n, name, a[1])) { out.fired = true; throw new RangeError("injected"); }
+      return f.apply(Atomics, a);
+    };
+  }
+  try { out.r = body(); } catch (e) { if (e.message !== "injected") throw e; out.threw = true; }
+  finally { for (const [name, f] of real) Atomics[name] = f; }
+  return out;
+}
+// Every call behind the store of a cell's seq word throws (capacity 4).
+const afterPublish = () => {
+  let done = false;
+  return (n, name, i) => { if (done) return true; if (name === "store" && i >= CELLS && i < CELLS + 8) done = true; return false; };
+};
+// Free slots, counted last: push until 1.
+function fill(q, what) {
+  const got = [];
+  while (got.length <= 4 && q.push([0], 0) === 0) got.push(q.ticket);
+  assert.equal(got.length, 4, what + "the queue takes exactly its capacity again");
+  return got;
+}
+// The worker claims all there is; it must be exactly `want`, in order. Each is marked and settled once.
+function runAll(q, w, want, what) {
+  const got = [];
+  for (let t = w.claim(); t >= 0 && got.length <= 4; t = w.claim()) { w.own(t); w.mark(t); got.push(t); }
+  assert.deepEqual(got, want, what + "the accepted jobs run, each once, and no other");
+  for (const t of got) assert.deepEqual([q.settle(t), q.settle(t)], [true, false], what + "settles once");
+}
+
+// P1 / P2. Ticket = use * 4 + slot: the free list starts 0,1,2,3, so `jobs` pushes are 0..jobs-1.
+C.pushAtomicsThrows = (M) => {
+  for (const type of ["i32", "f64"]) for (const waiters of [0, 1]) for (const jobs of [0, 2]) for (const all of [false, true]) {
+    let fired = 0;
+    for (let k = 1; k < 30; k++) {
+      const what = [type, "waiters " + waiters, "jobs " + jobs, "call " + k + (all ? " on" : ""), ""].join(", ");
+      const { q, w } = rig(M, { capacity: 4, words: 1, type });
+      const before = [0, 1].slice(0, jobs);
+      for (const t of before) assert.equal(q.push([t], 0), 0);
+      Atomics.store(w.i32, WAITERS, waiters);
+      const seqs = () => [0, 1, 2, 3].map((c) => Atomics.load(w.i32, CELLS + 2 * c));
+      const old = [q.pending, q.ticket, q.held, Atomics.load(w.i32, ENQ), seqs()];
+      const o = failing((n) => (all ? n >= k : n === k), () => q.push([9], 0));
+      if (!o.fired) break;
+      fired++;
+      Atomics.store(w.i32, WAITERS, 0);
+      if (o.threw) {
+        assert.deepEqual([q.pending, q.ticket, q.held, Atomics.load(w.i32, ENQ), seqs()], old, what + "a push() that throws changed nothing");
+      } else {
+        assert.deepEqual([o.r, q.pending, q.ticket, Atomics.load(w.i32, ENQ)], [0, jobs + 1, jobs, jobs + 1], what + "a published job counts");
+      }
+      if (o.threw) assert.equal(q.settle(jobs), false, what + "a push() that throws leaves no ticket registered");
+      const ran = o.threw ? before : before.concat(jobs);
+      runAll(q, w, ran, what);
+      const want = [0, 1, 2, 3].map((s) => (ran.includes(s) ? 4 + s : s));
+      assert.deepEqual(fill(q, what).sort((a, b) => a - b), want.sort((a, b) => a - b), what + "no use counter is spent");
+    }
+    assert.ok(fired >= 6, "every Atomics call of a push() was made to throw: " + fired);
+  }
+};
+
+// P4, one throw behind the publish: the same push() wakes the sleeper.
+C.wakeRetried = async (M) => {
+  const [a, b] = syncPair(true), q = M.mpmc(U4L), calls = [];
+  q.join(a);
+  const end = realEnd(b, U4L, { onJob: (v, o) => { calls.push(v[o]); } });
+  try {
+    end.watch();
+    const mem = () => q.workers === 1;
+    assert.ok(mem(), "retry: the end is attached");
+    await nap(10);
+    const o = failing((n, name, i) => name === "load" && i === WAITERS, () => q.push([5], 0));
+    assert.deepEqual([o.fired, o.threw, o.r], [true, false, 0], "retry: push() returns 0");
+    await within(() => calls.length === 1, "retry: the sleeper is woken by the push() itself");
+  } finally { end.dispose(); }
+};
+
+// P4, both wake-ups fail: owed, and the push() that finds the queue full (1) pays it.
+C.owedWakeFull = async (M) => {
+  const L = { capacity: 2, words: 1 };
+  const [a, b] = syncPair(true), [a2, b2] = syncPair(true), q = M.mpmc(L), calls = [];
+  const w = scriptWorker(b2, L);
+  q.join(a2); q.join(a);
+  assert.equal(q.push([1], 0), 0);
+  w.own(w.claim());
+  let mem = null;
+  b.on("lw:mq:gen", (d) => { mem = new Int32Array(d.sab); });
+  const end = realEnd(b, L, { onJob: (v, o) => { calls.push(v[o]); } });
+  try {
+    end.watch();
+    await within(() => Atomics.load(mem, WAITERS) === 1, "owed full: asleep");
+    const o = failing(afterPublish(), () => q.push([2], 0));
+    assert.deepEqual([o.fired, o.threw, o.r, q.pending], [true, false, 0, 2], "owed full: push() returns 0");
+    await nap(10);
+    assert.equal(calls.length, 0, "owed full: it sleeps, the wake is missing");
+    const epoch = Atomics.load(mem, EPOCH);
+    const spy = withAtomics(() => q.push([3], 0));
+    assert.equal(spy.value, 1, "owed full: the queue is full");
+    assert.equal(Atomics.load(mem, EPOCH), epoch + 1, "owed full: EPOCH moved");
+    await within(() => calls.length === 1, "owed full: woken by the push() that returns 1");
+    assert.deepEqual(calls, [2]);
+    assert.deepEqual(withAtomics(() => q.push([3], 0)).spy.ops.filter((x) => x.kind === "notify"), [], "owed full: paid once");
+  } finally { end.dispose(); }
+};
+
+const wakeAll = (ops) => ops.findIndex((x) => x.kind === "notify" && x.index === EPOCH && x.args[0] === undefined);
+// A queue with a post owed (gate -2): the first worker left, the gen post to the second throws while `st.broken`.
+function owedPost(M) {
+  const g = rig(M, U4L);
+  const [a, b] = syncPair(true), x = scriptWorker(b, U4L), st = { broken: false, posts: 0 };
+  tap(a, (type) => { if (type === "lw:mq:gen") { st.posts++; if (st.broken) throw new Error("post"); } });
+  g.q.join(a);
+  assert.equal(g.q.push([1], 0), 0);
+  st.broken = true;
+  g.w.left();
+  assert.deepEqual([st.posts, x.gens.length, g.q.workers], [2, 1, 0], "owed post: set up");
+  return { q: g.q, x, st, a: g.q.ticket };
+}
+
+// P4 while a post is owed: the next push() pays the wake; neither debt hides the other. Then: a next push() that
+// reaches everybody pays both; dispose() leaves nothing owed.
+C.owedWakeAndPost = (M) => {
+  for (const stillBroken of [true, false]) {
+    const g = owedPost(M), what = "owed wake and post" + (stillBroken ? ", post still broken: " : ": ");
+    const o = failing(afterPublish(), () => g.q.push([2], 0));
+    assert.deepEqual([o.fired, o.threw, o.r, g.q.pending], [true, false, 0, 2], what + "push() returns 0");
+    const b = g.q.ticket, posts = g.st.posts;
+    g.st.broken = stillBroken;
+    const ops = withAtomics(() => assert.equal(g.q.push([3], 0), 0)).spy.ops;
+    const at = wakeAll(ops), cas = ops.findIndex((x) => x.kind === "compareExchange" && x.index === ENQ);
+    assert.ok(at >= 0 && at < cas, what + "all sleepers are woken before the next job");
+    const c = g.q.ticket;
+    assert.equal(g.st.posts, posts + 1, what + "the post is tried once");
+    g.st.broken = false;
+    assert.equal(g.q.push([4], 0), 0);
+    assert.equal(g.x.gens.length, 2, what + "the owed post arrives");
+    runAll(g.q, g.x, [g.a, b, c, g.q.ticket], what);
+    fill(g.q, what);
+  }
+  const { q } = rig(M, U4L);
+  assert.equal(failing(afterPublish(), () => q.push([1], 0)).r, 0, "owed wake, dispose(): push() returns 0");
+  q.dispose();
+  const spy = withAtomics(() => q.push([2], 0));
+  assert.deepEqual([spy.value, spy.spy.ops.length], [4, 0], "owed wake, dispose(): nothing is owed");
+};
+
+// P8: settle() that throws has changed nothing.
+C.settleThrows = (M) => {
+  const { q, w } = rig(M, U4L);
+  assert.equal(q.push([1], 0), 0);
+  w.own(w.claim());
+  const o = failing((n) => n === 1, () => q.settle(0));
+  assert.deepEqual([o.fired, o.threw], [true, true], "settle: the throw happened");
+  assert.deepEqual([q.pending, q.held, q.dupes], [1, 0, 0], "settle: a settle() that throws changed nothing");
+  assert.equal(q.settle(0), true, "settle: it can be called again");
+  w.mark(0);
+  assert.equal(q.held, 0);
+  fill(q, "settle: ");
+};
+
+// P6. The slot of the outer push() is 0, of the one inside 1.
+function nested(M, outerThrows) {
+  const { q, w } = rig(M, U4L);
+  let inner = -1, armed = false;
+  const src = { get 0() { inner = q.push([2], 0); armed = true; if (outerThrows) throw new Error("src threw"); return 1; } };
+  if (outerThrows) assert.throws(() => q.push(src, 0), /src threw/);
+  else assert.equal(failing((n, name, i) => armed && name === "load" && i === ENQ, () => q.push(src, 0)).threw, true, "nested: put threw");
+  assert.deepEqual([inner, q.pending, q.ticket, q.held, Atomics.load(w.i32, ENQ)], [0, 1, 1, 0, 1], "nested: the outer leaves nothing, the inner counts");
+  runAll(q, w, [1], "nested: ");
+  fill(q, "nested: ");
+}
+C.nestedPutThrows = (M) => nested(M, false);
+C.nestedSrcThrows = (M) => nested(M, true);   // regression pin
+
+// A6, P7: the Atomics calls, codes and tickets of an undisturbed script (regression pin).
+C.undisturbed = (M) => {
+  const { q, w } = rig(M, U4L);
+  const ops = (f) => withAtomics(f).spy.ops.map((x) => x.kind.replace("compareExchange", "cas") + x.index).join(" ");
+  // Table at byte 768 = word 192, 4 words per slot.
+  assert.equal(ops(() => assert.equal(q.push([1], 0), 0)), "store192 load32 load160 cas32 store160 load96");
+  Atomics.store(w.i32, WAITERS, 1);
+  assert.equal(ops(() => assert.equal(q.push([2], 0), 0)), "store196 load32 load162 cas32 store162 load96 load64 cas64 notify64");
+  assert.equal(ops(() => assert.equal(q.settle(0), true)), "load192");
+  assert.deepEqual([q.push([3], 0), q.ticket, q.push([4], 0), q.ticket, q.push([5], 0), q.pending], [0, 2, 0, 3, 1, 3]);
+};
+
+// --- U4a on the real stack ------------------------------------------------------
+
+// f() runs j frames above the overflow (f catches what is thrown in it). `pad` shifts every frame by pad * 8
+// bytes: a window narrower than one frame is met as well.
+function atDepth(j, pad, f) {
+  let done = false;
+  const up = () => { let r; try { r = up(); } catch (e) { r = 0; } if (r === j && !done) { f(); done = true; } return r + 1; };
+  up.apply(null, new Array(pad));
+  assert.ok(done, "depth " + j + ": it ran");
+}
+const attempt = (out, op) => { try { out.value = op(); out.threw = false; } catch (e) { /* out.threw stays */ } };
+function warm(M) {
+  const { q, w } = rig(M, U4L);
+  for (let i = 0; i < 12000; i++) {
+    q.push([i], 0);
+    const t = w.claim(); w.own(t);
+    q.settle(t); w.mark(t);
+    assert.equal(q.held, 0);
+  }
+}
+// make(M) -> { op(), check(threw, value, what) }, cold then warm, each depth up to 400 and on until 100 returns.
+// Cold needs a copy that has not run, so for the module under test one is imported (a mutant is one already).
+async function sweep(mod, name, make, leaf = false) {
+  const M = mod === NS ? await importText(U4SRC + "\n// cold " + name + "\n") : mod;
+  for (const state of ["cold", "warm"]) {
+    if (state === "warm") warm(M);
+    // Compiled before the sweep: a function that was never compiled cannot be compiled near the limit.
+    const first = make(M), out = { threw: true, value: undefined };
+    atDepth(2000, 0, () => attempt(out, first.op));
+    first.check(out.threw, out.value, name + ", " + state + ", far from the limit: ");
+    let threw = 0, returned = 0;
+    // One shift per depth, and all 8 for the first 40: a call's frame is a window narrower than one depth.
+    for (let j = 0; j <= 6000 && (j <= 400 || returned < 100); j++) {
+      for (let p = 0; p < (j < 40 ? 8 : 1); p++) {
+        const g = make(M), o = { threw: true, value: undefined }, pad = j < 40 ? p : j & 7;
+        atDepth(j, pad, () => attempt(o, g.op));
+        if (o.threw) threw++; else returned++;
+        g.check(o.threw, o.value, name + ", " + state + ", depth " + j + " pad " + pad + ": ");
+      }
+    }
+    console.log("# " + name + " " + state + ": threw " + threw + ", returned " + returned);
+    // Warm code can be inlined into its caller, with no call left that can overflow: only cold must have thrown.
+    // A leaf (no call of its own) can fit wherever its caller still does, cold too (Node 24: 0 throws): there the
+    // injected Atomics fault (settleThrows) is the sure proof, and the counts are printed.
+    assert.ok((threw > 0 || leaf || state === "warm") && returned > 0, name + ": the sweep reached the limit: " + threw + "/" + returned);
+  }
+}
+
+C.stackPush = (mod) => sweep(mod, "push", (M) => {
+  const { q, w } = rig(M, U4L);
+  assert.equal(q.push([1], 0), 0);
+  const src = [2];
+  return { op: () => q.push(src, 0), check: (threw, r, what) => {
+    assert.deepEqual([threw ? 0 : r, q.pending, q.ticket, Atomics.load(w.i32, ENQ)], threw ? [0, 1, 0, 1] : [0, 2, 1, 2], what + "nothing, or the job counts");
+    runAll(q, w, threw ? [0] : [0, 1], what);
+    fill(q, what);
+  } };
+});
+
+C.stackPushOwed = (mod) => sweep(mod, "push, post owed", (M) => {
+  const g = owedPost(M), src = [2];
+  return { op: () => g.q.push(src, 0), check: (threw, r, what) => {
+    assert.deepEqual([threw ? 0 : r, g.q.pending], [0, threw ? 1 : 2], what + "nothing, or the job counts");
+    const want = threw ? [g.a] : [g.a, g.q.ticket];
+    g.st.broken = false;
+    assert.equal(g.q.push([3], 0), 0, what + "the next push()");
+    assert.equal(g.x.gens.length, 2, what + "the owed post arrives");
+    runAll(g.q, g.x, want.concat(g.q.ticket), what);
+    fill(g.q, what);
+  } };
+});
+
+C.stackSettle = (mod) => sweep(mod, "settle", (M) => {
+  const { q, w } = rig(M, U4L);
+  assert.equal(q.push([1], 0), 0);
+  w.own(w.claim());
+  return { op: () => q.settle(0), check: (threw, r, what) => {
+    assert.deepEqual([q.pending, q.dupes], [threw ? 1 : 0, 0], what + "all of it or nothing");
+    if (threw) assert.equal(q.settle(0), true, what + "it can be called again");
+    w.mark(0);
+    assert.equal(q.held, 0, what + "held");
+    fill(q, what);
+  } };
+}, true);
+
+// Four settled slots with their marks in: reap() frees them, run by `held` and by a push() on a full queue.
+C.stackReap = async (mod) => {
+  for (const by of ["held", "push"]) await sweep(mod, "reap by " + by, (M) => {
+    const { q, w } = rig(M, U4L);
+    for (let i = 0; i < 4; i++) assert.equal(q.push([i], 0), 0);
+    for (let i = 0; i < 4; i++) { const t = w.claim(); w.own(t); q.settle(t); w.mark(t); }
+    const src = [9];
+    return { op: by === "held" ? () => q.held : () => q.push(src, 0), check: (threw, r, what) => {
+      const took = by === "push" && !threw;
+      assert.equal(q.pending, took ? 1 : 0, what + "pending");
+      if (!threw) assert.equal(r, 0, what + "value");
+      runAll(q, w, took ? [q.ticket] : [], what);
+      assert.equal(q.held, 0, what + "held");
+      fill(q, what);
+    } };
+  });
+};
+
+// The second wake-up of a push() is for all sleepers.
+C.wakeRetriedAll = async (M) => {
+  const { q, w } = rig(M, U4L);
+  const two = [0, 1].map(() => Atomics.waitAsync(w.i32, EPOCH, 0, 500));
+  Atomics.store(w.i32, WAITERS, 2);
+  const o = failing((n, name, i) => name === "load" && i === WAITERS, () => q.push([1], 0));
+  assert.deepEqual([o.fired, o.threw, o.r], [true, false, 0], "retry: push() returns 0");
+  assert.equal(Atomics.load(w.i32, EPOCH), 1, "retry: EPOCH moved, or a sleeper on its way down misses it");
+  assert.deepEqual(await verdicts(two), ["ok", "ok"], "retry: all sleepers are woken");
+};
+
+// A wake-up that fails once more in the next push() is still owed to the one after it.
+C.owedWakeStays = (M) => {
+  const { q, w } = rig(M, U4L);
+  assert.equal(failing(afterPublish(), () => q.push([1], 0)).r, 0, "owed wake stays: push() returns 0");
+  const o = failing((n) => n === 1, () => q.push([2], 0));
+  assert.deepEqual([o.fired, o.threw, o.r], [true, false, 0], "owed wake stays: a failed payment does not throw");
+  const spy = withAtomics(() => q.push([3], 0));
+  assert.ok(wakeAll(spy.spy.ops) >= 0, "owed wake stays: it is still owed, and paid now");
+  runAll(q, w, [0, 1, 2], "owed wake stays: ");
+};
+
+// P8: a reap() that throws loses no slot.
+C.reapThrows = (M) => {
+  const { q, w } = rig(M, U4L);
+  for (let i = 0; i < 2; i++) assert.equal(q.push([i], 0), 0);
+  for (let i = 0; i < 2; i++) { const t = w.claim(); w.own(t); q.settle(t); w.mark(t); }
+  const o = failing((n) => n === 1, () => q.held);
+  assert.deepEqual([o.fired, o.threw], [true, true], "reap: the throw happened");
+  assert.equal(q.held, 0, "reap: both marks are in");
+  fill(q, "reap: ");
+};
+
+// C-7: the position ENQ goes back to is 0x3FFFFFFF when the CAS has just wrapped it to 0.
+C.rollbackWrap = (M) => {
+  const { q, w } = rig(M, U4L);
+  w.seed(0x3FFFFFFF);
+  // Position 0x3FFFFFFF is cell 3; the throw is at its publish.
+  const o = failing((n, name, i) => name === "store" && i === CELLS + 6, () => q.push([1], 0));
+  assert.deepEqual([o.fired, o.threw, Atomics.load(w.i32, ENQ)], [true, true, 0x3FFFFFFF], "rollback at the wrap: ENQ is back");
+  assert.equal(q.push([2], 0), 0);
+  runAll(q, w, [q.ticket], "rollback at the wrap: ");
+  fill(q, "rollback at the wrap: ");
+};
+
+// P4: a payment that throws fails no join(), and the wake stays owed: the next join() pays it.
+C.payThrows = (M) => {
+  const { q, w } = rig(M, U4L);
+  assert.equal(failing(afterPublish(), () => q.push([1], 0)).r, 0, "pay throws: push() returns 0");
+  const o = failing((n) => n === 1, () => q.join(syncPair(true)[0]));
+  assert.deepEqual([o.fired, o.threw], [true, false], "pay throws: join() does not fail for it");
+  const spy = withAtomics(() => q.join(syncPair(true)[0]));
+  assert.ok(wakeAll(spy.spy.ops) >= 0, "pay throws: still owed, the next join() pays it");
+  runAll(q, w, [0], "pay throws: ");
+};
+
+// The slot of a job that was taken back (the recovery failed behind the seal), settled at the limit: once the
+// recovery goes through, a settle() that threw has changed nothing, so the job runs once.
+C.stackSettleTaken = (mod) => sweep(mod, "settle, taken back", (M) => {
+  const { q, w } = rig(M, U4L);
+  const [a, b] = syncPair(true), x = scriptWorker(b, U4L);
+  q.join(a);
+  assert.equal(q.push([1], 0), 0);
+  const spy = spyAtomics({ n: 1, kind: "notify", word: EPOCH, run: () => { throw new Error("injected"); } });
+  try { w.left(); } finally { spy.restore(); }
+  assert.deepEqual([spy.fired, x.gens.length], [1, 1], "taken back: set up");
+  return { op: () => q.settle(0), check: (threw, r, what) => {
+    assert.equal(q.pending, threw ? 1 : 0, what + "all of it or nothing");
+    assert.equal(q.push([2], 0), 0, what + "the recovery goes through");
+    const got = [];
+    for (let t = x.claim(); t >= 0 && got.length <= 4; t = x.claim()) got.push(t);
+    assert.deepEqual(got, (threw ? [0] : []).concat(q.ticket), what + "the taken-back job runs once");
+  } };
+}, true);
+
+// A call between two writes that move a slot can throw at the stack limit, and the slot is on no list any more. No sweep
+// of depths meets so narrow a window on every Node version, so the text has to say it: which calls these parts make.
+C.booksCallNothing = (M) => {
+  const t = M.mpmc.toString();
+  const calls = (from, to) => {
+    const a = t.indexOf(from), b = t.indexOf(to, a + from.length);
+    assert.ok(a >= 0 && b > a, "books: the part is there: " + from);
+    return t.slice(a, b).replace(/\/\/.*$/gm, "").match(/[\w.]+\(|\)\(/g) || [];
+  };
+  assert.deepEqual(calls("const reap = () => {", "return nfree;"), ["Atomics.load("], "books: reap()");
+  assert.deepEqual(calls("settle: (ticket) => {", "return true;"), ["Atomics.load("], "books: settle()");
+  assert.deepEqual(calls("if (r !== 0) {", "// Everything below"), [], "books: push() refused after src");
+  assert.deepEqual(calls("if (!put(s)) {", "return 1; }"), ["put("], "books: push() refused by put()");
+  assert.deepEqual(calls("if (inRing[s] !== 1) {", "throw x;"), [], "books: push() not published");
+};
+
+Object.assign(TESTS, {
+  booksCallNothing: "U4a P5 no call between two writes that move a slot",
+  rollbackWrap: "U4a P3 ENQ goes back across the wrap at 2^30",
+  payThrows: "U4a P4 a payment of the owed wake that throws fails no join()",
+  stackSettleTaken: "U4a A3 settle() of a taken-back job at the stack limit",
+  wakeRetriedAll: "U4a A1 the second wake-up is for all sleepers",
+  owedWakeStays: "U4a A2 a wake that cannot be paid stays owed",
+  reapThrows: "U4a P8 a reap() that throws loses no slot",
+  pushAtomicsThrows: "U4a A1 a push() with an Atomics call that throws changed nothing, or the job counts",
+  wakeRetried: "U4a A1 one throw behind the publish: the same push() wakes a real sleeper",
+  owedWakeFull: "U4a A2 an owed wake is paid by a push() that returns 1",
+  owedWakeAndPost: "U4a A2 an owed wake beside an owed post, and after dispose()",
+  settleThrows: "U4a P8 a settle() that throws changed nothing",
+  nestedPutThrows: "U4a A4 nested: the outer push() throws in put",
+  nestedSrcThrows: "U4a A4 nested: the outer src throws (regression pin)",
+  undisturbed: "U4a A6 the Atomics calls of an undisturbed push() and settle() (regression pin)",
+  stackPush: "U4a A3 push() at the stack limit",
+  stackPushOwed: "U4a A3 push() with a post owed at the stack limit",
+  stackSettle: "U4a A3 settle() at the stack limit",
+  stackReap: "U4a A3 reap() at the stack limit",
+});
 // This one, the rig test and the mutant table test are regression pins: they pass without the engine.
 test("every check has a test name", T, () => {
   assert.deepEqual(Object.keys(TESTS).sort(), Object.keys(C).sort());
@@ -1258,25 +1675,25 @@ const MUTANTS = [
   { id: "noWake", broken: "push() never wakes", check: "wake", reason: /a waiter: EPOCH moves/, edits: [[PUT_WAKE, ""]] },
   { id: "enqClosureCopy", broken: "main keeps its own copy of ENQ", check: "positions", reason: /seeded positions/, edits: [["let last = -1, dupes = 0, reissued = 0;", "let last = -1, dupes = 0, reissued = 0, enq = 0;"], ["let p = Atomics.load(h, 32);", "let p = enq;"], [PUT_SEQ, PUT_SEQ + "\n      enq = (p + 1) & 0x3FFFFFFF;"]] },
   { id: "noSeal", broken: "dispose() does not seal", check: "disposeSeal", reason: /STATE 1/, edits: [["gate = 4;\n      seal();", "gate = 4;"]] },
-  { id: "sealWithoutNotify", broken: "the seal bumps EPOCH and notifies nobody", check: "disposeNotifies", reason: /all waiters notified/, edits: [["Atomics.notify(h, 64);", ""]] },
+  { id: "sealWithoutNotify", broken: "the seal bumps EPOCH and notifies nobody", check: "disposeNotifies", reason: /all waiters notified/, edits: [["    Atomics.notify(h, 64);\n  };", "  };"]] },
   { id: "postsBeforeTeardown", broken: "the end posts run before listeners and entries are gone", check: "disposeOrder", reason: /before the first end post/, edits: [["const all = ends.slice(), ks = all.map(unlist), errs = [];", "const all = ends.slice(), errs = [];\n      all.forEach((e) => { tell(e, e.ks.filter((m) => m.w !== 0).map((m) => m.k), errs); });\n      const ks = all.map(unlist);"], ["all.forEach((e, i) => { tell(e, ks[i], errs); });", ""]] },
   { id: "onePostStopsAll", broken: "a throwing end post ends the loop", check: "disposeThrowingPost", reason: /does not stop the other/, edits: [["all.forEach((e, i) => { tell(e, ks[i], errs); });", "try { all.forEach((e, i) => { ks[i].forEach((k) => { e.h.post(\"lw:mq:end\", { id: id, k: k }); }); }); } catch (x) { errs.push(x); }"]] },
   { id: "tableOffset", broken: "the job table starts at another byte", check: "geometry", reason: /geometry/, edits: [["var table = (640 + 8 * cap + 127) & ~127", "var table = ((640 + 8 * cap + 127) & ~127) + 8"]] },
   { id: "strideNotRounded", broken: "the slot stride is not rounded to 8 bytes", check: "geometry", reason: /geometry/, edits: [["stride = 8 + Math.ceil(words * elt / 8) * 8;", "stride = 8 + words * elt;"]] },
   { id: "genNewWid", broken: "a gen post that throws gives the k a new wid", check: "genThrows", reason: /keeps its wid/, edits: [["catch (x) { if (gen === g) { m.on = false; break; } }", "catch (x) { if (gen === g) { m.on = false; m.w = ++wid; break; } }"]] },
   { id: "genCountedAnyway", broken: "a gen post that throws leaves the end counted", check: "genThrows", reason: /a gen that was not sent is not counted/, edits: [["catch (x) { if (gen === g) { m.on = false; break; } }", "catch (x) { if (gen === g) break; }"]] },
-  { id: "fullRecheckAfterSrc", broken: "push() gives its slot back when src filled the queue", check: "srcFills", reason: /the outer push holds its slot/, edits: [["fh = (fh + 1) & mask; nfree--;", "fh = (fh + 1) & mask; nfree--;\n      const before = nfree;"], ["if (r !== 0) { free(s); return r; }", "if (r !== 0) { free(s); return r; }\n      if (before > 0 && nfree === 0) { free(s); return 1; }"]] },
+  { id: "fullRecheckAfterSrc", broken: "push() gives its slot back when src filled the queue", check: "srcFills", reason: /the outer push holds its slot/, edits: [["fh = (fh + 1) & mask; nfree--;", "fh = (fh + 1) & mask; nfree--;\n      const before = nfree;"], ["if (r !== 0) { list[(fh + nfree) & mask] = s; nfree++; return r; }", "if (r !== 0) { list[(fh + nfree) & mask] = s; nfree++; return r; }\n      if (before > 0 && nfree === 0) { list[(fh + nfree) & mask] = s; nfree++; return 1; }"]] },
   { id: "zeroKAccepted", broken: "a hello with k 0 is taken", check: "kZero", reason: /k 0 is ignored/, edits: [["d.k < 1", "d.k < 0"]] },
   { id: "terminateKeepsQueues", broken: "terminate() leaves the handle in its queues", check: "terminateEnds", reason: /terminate\(\) ends the entry/, edits: [["retireLanes(this.__lwMb);", "retireLanes(this.__lwMb);\n      this.__lwMq = undefined;"]] },
   { id: "slotNotDeclared", broken: "WorkerHandle does not declare __lwMq", check: "terminateEnds", reason: /declared by the constructor/, edits: [["this.__lwMq = undefined;", ""]] },
   { id: "reapBeforeMark", broken: "reap frees a slot whose OWNER is 0", check: "accounting", reason: /model:/, edits: [["if (Atomics.load(i32, TW + s * SW) < 0)", "if (Atomics.load(i32, TW + s * SW) <= 0)"]] },
   { id: "pushDoesNotReap", broken: "push() finds no free slot and does not reap", check: "accounting", reason: /model: .*push code/, edits: [["if (nfree === 0 && reap() === 0) return 1;", "if (nfree === 0) return 1;"]] },
-  { id: "ownerResetAfterPublish", broken: "OWNER 0 is stored after the publish", check: "publishOrder", reason: /OWNER 0 is stored before the publish/, edits: [["      Atomics.store(h, TW + a, 0);            // the mark of the slot's last job goes\n      if (!put(s)) { cur[s] = -1; free(s); return 1; }","      if (!put(s)) { cur[s] = -1; free(s); return 1; }\n      Atomics.store(h, TW + a, 0);"]] },
-  { id: "payloadAfterPublish", broken: "payload and LENGTH are written after the publish", check: "publishOrder", reason: /ticket, LENGTH and payload are there/, edits: [["      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n      h[TW + a + 1] = n;\n",""],["if (!put(s)) { cur[s] = -1; free(s); return 1; }","if (!put(s)) { cur[s] = -1; free(s); return 1; }\n      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n      h[TW + a + 1] = n;"]] },
+  { id: "ownerResetAfterPublish", broken: "OWNER 0 is stored after the publish", check: "publishOrder", reason: /OWNER 0 is stored before the publish/, edits: [["        Atomics.store(h, TW + a, 0);          // the mark of the slot's last job goes\n        if (!put(s)) { cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++; return 1; }","        if (!put(s)) { cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++; return 1; }\n        Atomics.store(h, TW + a, 0);"]] },
+  { id: "payloadAfterPublish", broken: "payload and LENGTH are written after the publish", check: "publishOrder", reason: /ticket, LENGTH and payload are there/, edits: [["        for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n        h[TW + a + 1] = n;\n",""],["if (!put(s)) { cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++; return 1; }","if (!put(s)) { cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++; return 1; }\n      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n      h[TW + a + 1] = n;"]] },
   { id: "ticketAfterSeq", broken: "the ticket is written after seq", check: "publishOrder", reason: /ticket, LENGTH and payload are there/, edits: [["      h[c + 1] = cur[s];\n      " + PUT_SEQ + "\n", "      " + PUT_SEQ + "\n      h[c + 1] = cur[s];\n"]] },
-  { id: "refusedPushKeepsTicket", broken: "a push without a free cell leaves its ticket registered", check: "refusedTicket", reason: /leaves no ticket registered/, edits: [["if (!put(s)) { cur[s] = -1; free(s); return 1; }","if (!put(s)) { free(s); return 1; }"]] },
-  { id: "sealStateLast", broken: "the seal stores STATE after the notify", check: "sealOrder", reason: /seal order/, edits: [["    Atomics.store(h, 128, 1);\n    let p = Atomics.load(h, 0);","    let p = Atomics.load(h, 0);"],["    Atomics.notify(h, 64);\n", "    Atomics.notify(h, 64);\n    Atomics.store(h, 128, 1);\n"]] },
-  { id: "freeListLifo", broken: "the free list is last in, first out", check: "freeListFifo", reason: /first in, first out/, edits: [["const free = (s) => { list[(fh + nfree) & mask] = s; nfree++; };","const free = (s) => { fh = (fh - 1) & mask; list[fh] = s; nfree++; };"]] },
+  { id: "refusedPushKeepsTicket", broken: "a push without a free cell leaves its ticket registered", check: "refusedTicket", reason: /leaves no ticket registered/, edits: [["if (!put(s)) { cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++; return 1; }","if (!put(s)) { list[(fh + nfree) & mask] = s; nfree++; return 1; }"]] },
+  { id: "sealStateLast", broken: "the seal stores STATE after the notify", check: "sealOrder", reason: /seal order/, edits: [["    Atomics.store(h, 128, 1);\n    let p = Atomics.load(h, 0);","    let p = Atomics.load(h, 0);"],["    Atomics.notify(h, 64);\n  };", "    Atomics.notify(h, 64);\n    Atomics.store(h, 128, 1);\n  };"]] },
+  { id: "freeListLifo", broken: "the free list is last in, first out", check: "freeListFifo", reason: /first in, first out/, edits: [["else { inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; }","else { inRing[s] = 0; fh = (fh - 1) & mask; list[fh] = s; nfree++; }"]] },
   { id: "offThrowStopsDispose", broken: "a throw out of off() escapes at once", check: "foreignCode", reason: /stops neither the teardown nor the end posts/, edits: [["try { f(); } catch (x) { errs.push(x); }","f();"]] },
   { id: "disposeInsideOnLeaks", broken: "join() does not see a dispose() inside on()", check: "foreignCode", reason: /dispose\(\) inside on\(\)/, edits: [["    if (e.gone) throw new Error(P + \" join(): the queue was disposed, or the handle terminated, meanwhile\");\n", ""]] },
   { id: "joinThrowsNoEnd", broken: "a join() that throws does not tell an end that has the memory", check: "foreignCode", reason: /is told when join\(\) throws/, edits: [["        tell(e, ks, errs);\n        throw x;", "        throw x;"]] },
@@ -1298,6 +1715,27 @@ const MUTANTS = [
   { id: "sealEpochLoadStore", broken: "the seal bumps EPOCH by load + store", check: "epochAtomic", reason: /raced seal: the other's bump is not overwritten/, edits: [[SEAL_BUMP, SEAL_BUMP.replace(/compareExchange\(h, 64, (\w+), /, "store(h, 64, ")]] },
   { id: "putNotifyOnlyOwnBump", broken: "push() notifies only when its own CAS won", check: "epochAtomic", reason: /raced push: main still notifies/, edits: [[PUT_WAKE, PUT_BUMP.replace(/Atomics\.compareExchange\(h, 64, (\w+), (.*)\);$/, "if (Atomics.compareExchange(h, 64, $1, $2) === $1)") + "\n      Atomics.notify(h, 64, 1);"]] },
   { id: "noDidYouMean", broken: "an unknown key gets no hint", check: "keyErrors", reason: /hint/, edits: [["(near === \"\" ? \"\" : \" (did you mean '\" + near + \"'?)\")","\"\""]] },
+  { id: "rollbackNoWrap", broken: "ENQ goes back without the wrap", check: "rollbackWrap", reason: /ENQ is back/, edits: [["const p = (h[32] - 1) & 0x3FFFFFFF;", "const p = h[32] - 1;"]] },
+  { id: "payOutsideTry", broken: "a payment that throws escapes serve()", check: "payThrows", reason: /does not fail for it/, edits: [["if (wakeOwed) { try { rouse(i32); wakeOwed = false; } catch (x) { /* still owed */ } }", "if (wakeOwed) { rouse(i32); wakeOwed = false; }"]] },
+  { id: "owedForgottenFirst", broken: "a payment that fails is forgotten", check: "owedWakeStays", reason: /still owed/, edits: [["try { rouse(i32); wakeOwed = false; }", "try { wakeOwed = false; rouse(i32); }"]] },
+  { id: "secondWakeNoEpoch", broken: "the second wake-up leaves EPOCH", check: "wakeRetriedAll", reason: /EPOCH moved/, edits: [["Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n          Atomics.notify(h, 64);\n        } catch (y)", "Atomics.notify(h, 64);\n        } catch (y)"]] },
+  { id: "enqNotPutBack", broken: "a failed push() leaves ENQ moved", check: "pushAtomicsThrows", reason: /changed nothing/, edits: [["if (h[160 + ((p & mask) << 1)] === p) h[32] = p;", ""]] },
+  { id: "enqAlwaysPutBack", broken: "a failed push() puts ENQ back that it never moved", check: "pushAtomicsThrows", reason: /changed nothing/, edits: [["if (h[160 + ((p & mask) << 1)] === p) h[32] = p;", "h[32] = p;"]] },
+  { id: "unpublishedSlotKept", broken: "a failed push() keeps its slot", check: "pushAtomicsThrows", reason: /exactly its capacity/, edits: [["cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++;\n          throw x;", "cur[s] = -1;\n          throw x;"]] },
+  { id: "unpublishedTicketKept", broken: "a failed push() leaves its ticket registered", check: "pushAtomicsThrows", reason: /no ticket registered/, edits: [["cur[s] = -1; list[(fh + nfree) & mask] = s; nfree++;\n          throw x;", "list[(fh + nfree) & mask] = s; nfree++;\n          throw x;"]] },
+  { id: "publishedInverted", broken: "the published test is inverted", check: "pushAtomicsThrows", reason: /a published job counts/, edits: [["if (inRing[s] !== 1) {", "if (inRing[s] === 1) {"]] },
+  { id: "secondWakeGone", broken: "no second wake-up behind a throw", check: "wakeRetried", reason: /woken by the push/, edits: [["Atomics.notify(h, 64);\n        } catch (y)", "} catch (y)"]] },
+  { id: "secondWakeOne", broken: "the second wake-up wakes one sleeper", check: "wakeRetriedAll", reason: /all sleepers are woken/, edits: [["Atomics.notify(h, 64);\n        } catch (y)", "Atomics.notify(h, 64, 1);\n        } catch (y)"]] },
+  { id: "wakeNotOwed", broken: "a second failure leaves nothing owed", check: "owedWakeFull", reason: /EPOCH moved/, edits: [["catch (y) { wakeOwed = true; gate = -2; }", "catch (y) { gate = -2; }"]] },
+  { id: "owedGateOpen", broken: "the wake is owed but the gate stays 0", check: "owedWakeFull", reason: /EPOCH moved/, edits: [["catch (y) { wakeOwed = true; gate = -2; }", "catch (y) { wakeOwed = true; }"]] },
+  { id: "owedNotPaid", broken: "serve() does not pay the wake", check: "owedWakeFull", reason: /EPOCH moved/, edits: [["if (wakeOwed) { try { rouse(i32); wakeOwed = false; } catch (x) { /* still owed */ } }", ""]] },
+  { id: "gateOpenedOwed", broken: "a round opens the gate although the wake is owed", check: "owedWakeStays", reason: /still owed/, edits: [["if (gate !== -2 || wakeOwed) return;", "if (gate !== -2) return;"]] },
+  { id: "reapWritesFirst", broken: "reap() takes the slot off its list before the load", check: "reapThrows", reason: /exactly its capacity/, edits: [["if (Atomics.load(i32, TW + s * SW) < 0) { waits[k] = waits[--nheld];", "waits[k] = waits[--nheld];\n      if (Atomics.load(i32, TW + s * SW) >= 0) { waits[nheld++] = waits[k]; waits[k] = s; k++; continue; }\n      if (true) {"]] },
+  { id: "reapFreeFn", broken: "reap() gives the slot back in a function of its own", check: "booksCallNothing", reason: /books: reap/, edits: [["inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; } else k++;", "inRing[s] = 0; (() => { list[(fh + nfree) & mask] = s; nfree++; })(); } else k++;"]] },
+  { id: "settleFreeFn", broken: "settle() gives the slot back in a function of its own", check: "booksCallNothing", reason: /books: settle/, edits: [["      else { inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; }", "      else { inRing[s] = 0; (() => { list[(fh + nfree) & mask] = s; nfree++; })(); }"]] },
+  { id: "refusedAfterSrcFn", broken: "a push() refused after src gives the slot back in a function of its own", check: "booksCallNothing", reason: /refused after src/, edits: [["if (r !== 0) { list[(fh + nfree) & mask] = s; nfree++; return r; }", "if (r !== 0) { (() => { list[(fh + nfree) & mask] = s; nfree++; })(); return r; }"]] },
+  { id: "settleCurFirst", broken: "settle() clears cur before its load", check: "settleThrows", reason: /called again/, edits: [["      if (inRing[s] === 1 && Atomics.load(i32", "      cur[s] = -1;\n      if (inRing[s] === 1 && Atomics.load(i32"], ["cur[s] = -1; npend--;\n      return true;", "npend--;\n      return true;"]] },
+  { id: "settleCountFirst", broken: "settle() counts down before its load", check: "settleThrows", reason: /changed nothing/, edits: [["      if (inRing[s] === 1 && Atomics.load(i32", "      npend--;\n      if (inRing[s] === 1 && Atomics.load(i32"], ["cur[s] = -1; npend--;\n      return true;", "cur[s] = -1;\n      return true;"]] },
 ];
 
 // harness.mjs replaces globalThis.URL with a mock, so the path is built without it.
