@@ -141,7 +141,11 @@ C.optionValidation = (M) => {
     { mode: "bogus" }, { mode: null }, { mode: 1 }, Object.create({ mode: "auto" }),
     { id: -1 }, { id: 2 ** 30 }, { id: 1.5 }, { id: "0" }, { id: NaN }, { id: null }];
   bad.forEach((o, i) => assert.throws(() => M.mpmc(L, o), ERR, "bad options #" + i + " " + String(JSON.stringify(o))));
-  assert.throws(() => M.mpmc(L, { mode: "transfer" }), (e) => ERR(e) && /transfer/.test(e.message), "mode transfer throws and says so");
+  {
+    const q = M.mpmc(L, { mode: "transfer" });
+    assert.equal(q.mode, "transfer", "mode transfer is built");
+    q.dispose();
+  }
   for (const o of [undefined, {}, { mode: "auto" }, { mode: "shared" }, { id: 0 }, { id: 2 ** 30 - 1 }, { maxReissues: 0 }, { maxReissues: undefined }]) {
     const q = M.mpmc(L, o);
     assert.equal(q.mode, "shared", "mode");
@@ -151,9 +155,13 @@ C.optionValidation = (M) => {
 
 C.noSharedMemory = (M) => {
   const L = { capacity: 4, words: 1 };
+  // "shared" asked for throws; "auto", the default, gives "transfer" (AM3).
   const check = (what) => {
-    for (const o of [undefined, { mode: "auto" }, { mode: "shared" }]) {
-      assert.throws(() => M.mpmc(L, o), (e) => ERR(e) && /SharedArrayBuffer|isolat/.test(e.message), what + " " + JSON.stringify(o));
+    assert.throws(() => M.mpmc(L, { mode: "shared" }), (e) => ERR(e) && /SharedArrayBuffer|isolat/.test(e.message), what + " shared");
+    for (const o of [undefined, { mode: "auto" }]) {
+      const q = M.mpmc(L, o);
+      assert.equal(q.mode, "transfer", what + " " + JSON.stringify(o));
+      q.dispose();
     }
   };
   const sabD = Object.getOwnPropertyDescriptor(globalThis, "SharedArrayBuffer");
@@ -1159,8 +1167,8 @@ const TESTS = {
   geometry: "A1 geometry {2,1,i32} and {8,3,f64} (D-MP1-1)",
   header: "A1 header words and seq seeds (Memory, C-6)",
   layoutValidation: "A1 layout validation (Surface)",
-  optionValidation: "A1 option validation: unknown keys, transfer (Surface, PICK)",
-  noSharedMemory: "A1 shared / auto without SharedArrayBuffer or isolation throw (Surface)",
+  optionValidation: "A1 option validation: unknown keys; transfer is a mode (Surface)",
+  noSharedMemory: "A1 without SharedArrayBuffer or isolation shared throws and auto gives transfer (Surface, AM3)",
   freshGetters: "A1 getters of a new queue: ticket -1, reissued 0 (Surface, Tickets)",
   mainFirst: "A2 main first: one gen (Messages, D-MP1-2)",
   workerFirst: "A2 worker first: one gen (C-32)",

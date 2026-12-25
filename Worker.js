@@ -1820,10 +1820,10 @@ function defineMailboxCodes(fn) {
 
 // ---------------------------------------------------------------------------
 // mpmc(): the pull-mode queue. Main pushes jobs, any free worker of the set
-// takes the next one, main settles each job once. This build has both ends, on
-// shared memory: mpmc() on main, ctx.mpmc() in a worker (makeMpmcWorker), and the
-// recovery after a worker's death. The fallback without shared memory is not in it
-// yet.
+// takes the next one, main settles each job once. Main's end is mpmc(), a worker's is
+// ctx.mpmc() (makeMpmcWorker). Two modes: "shared", which this text describes first,
+// and "transfer" without shared memory, below. Main chooses, the worker's end learns it
+// from the first message.
 //
 // The ring is Dmitry Vyukov's bounded MPMC queue (one sequence number per cell,
 // one CAS per operation, full is an answer and not a wait):
@@ -1882,6 +1882,20 @@ function defineMailboxCodes(fn) {
 //   main -> worker: lw:mq:join { id } (asks for the hellos), lw:mq:gen { id, k, w,
 //   g, sab } (the memory of generation g), lw:mq:end { id, k } (over for good).
 // Either side can be first: the one that comes second finds the other.
+//
+// Mode "transfer": no ring, no generation, no Atomics. The jobs wait on main, and main
+// posts each one, with a copy of its payload, to an end that wants jobs and has a free
+// place (mpmcTransfer). A loss changes nothing for the others: main has every job until
+// it is settled, and posts those of the lost end again. hello, no, left, join and end are
+// as above. The others:
+//   main -> worker: lw:mq:gen { id, k, w, g: 0, mode: "transfer", cap, words, type }
+//   (cap, words and type as in words 129 to 131), lw:mq:job { id, k, w, t, n, p } (t the
+//   ticket, p an array of n elements).
+//   worker -> main, all { id, k, w }: lw:mq:want + { n } (send jobs, I have n places in
+//   all), lw:mq:stop (send no more), lw:mq:done + { n } (n places are free again),
+//   lw:mq:back + { t } (job t did not start here).
+// The end that is told w answers with it: a message with another w is about jobs that
+// main has given to somebody else since, and is ignored.
 // ---------------------------------------------------------------------------
 
 // The option checks of both ends and the geometry above, from one text. It MUST be
@@ -1953,7 +1967,8 @@ function mpmcShape(layout, options, keys) {
 // The worker's end of mpmc(). Serialized into the runtime via .toString(), so it
 // MUST be self-contained: only its arguments and worker globals. `shape` is
 // mpmcShape. One such end serves one queue of main; the memory comes in a lw:mq:gen
-// message, before that (and for good after an end) `i32` is null.
+// message, before that (and for good after an end) `i32` is null. In mode "transfer" the
+// message brings no memory: see the last part.
 //
 // Held jobs. A job that onJob did not finish keeps one of `inflight` places. A place
 // has TWO memories: the payload view of the generation the job was first claimed
@@ -1982,6 +1997,13 @@ function mpmcShape(layout, options, keys) {
 // its own by a wait on a private word that it notifies itself. EPOCH cannot serve
 // for that: the notify could reach another worker, and this one would then sleep
 // beside a job.
+//
+// Without shared memory. The first drain() or watch() says "want" and main sends jobs,
+// never more than `inflight` that are not done. They wait in a box for a pass or a
+// drain(): onJob does not run inside a message. A drain() never says "stop", or each job
+// would arrive after it and go back. unwatch() and a throw of onJob say it, and send back
+// what has not started; the job that threw stays, with its place. An end that is driven by
+// drain() and stops calling it keeps what is in its box, and main cannot tell.
 // ---------------------------------------------------------------------------
 function makeMpmcWorker(ctx, layout, options, shape) {
   var P = "lite-worker: mpmc";
@@ -2028,11 +2050,24 @@ function makeMpmcWorker(ctx, layout, options, shape) {
   var watching = false, due = false, full = false, used = 0, wv = null, owed = null;
   var turning = false, cell = null, own = false, now = Promise.resolve();
 
+  // --- without shared memory -------------------------------------------------
+  // xfer: main said mode "transfer", so it posts the jobs. box: those that came and have
+  // not started, first in, first out. wanting: this end takes jobs. asked: what main has
+  // heard of that. The other things main has to hear are `freed` places, `back` (a job on
+  // its way back) and a box while nothing is wanted.
+  var xfer = false, box = [], wanting = false, asked = false, freed = 0, back = null, sending = false;
+
   function drop(i) {
     tix[i] = -1; views[i] = null; marks[i] = null; nheld--;
     if (thrown === i) thrown = -1;
   }
   function finish(i) {
+    if (xfer) {
+      // No call between these: main counts the place as filled until it hears of `freed`.
+      tix[i] = -1; views[i] = null; nheld--; freed++;
+      if (i === thrown) thrown = -1;
+      return;
+    }
     Atomics.store(marks[i], TW + (tix[i] & mask) * SW, -who[i]);
     drop(i);
   }
@@ -2068,6 +2103,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     if (r === undefined) { finish(i); return; }
     // Not known to be over: the place and the slot stay taken, or the slot would be
     // used again under a handler that still reads it.
+    thrown = -1;
     watching = false;
     throw new Error(P + " onJob must return undefined (finished) or true (still running); an async handler returns true and calls done(ticket) later");
   }
@@ -2094,8 +2130,62 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     return 1;
   }
 
-  // Hand on a wake that nothing came of.
+  // step() without shared memory: 0, 1 or 3. The job counts as thrown until run() came
+  // back, so it comes again also when that call itself failed (the stack limit).
+  function take() {
+    var i = thrown, ok = false;
+    if (i === -1) {
+      if (nheld === inflight) return 3;
+      if (box.length === 0) return 0;
+      for (i = 0; tix[i] !== -1;) i++;     // before the shift(): a loop can throw too
+      var d = box.shift();
+      tix[i] = d.t; views[i] = d.p; lens[i] = d.n; nheld++;
+      thrown = i;
+    }
+    try { run(i); thrown = -1; ok = true; }
+    finally {
+      if (!ok) { watching = false; wanting = false; }
+      try { flush(); } catch (x) { queue(); }   // the error of onJob goes first
+    }
+    return 1;
+  }
+
+  // Tell main what it has not heard. All of it is state and not a list of messages: a
+  // post() that throws leaves it as it was, and the next call goes on from there. The stop
+  // goes first, or main would fill the places that the others free.
+  function flush() {
+    if (sending) return;                  // called inside one of these posts: the loop goes on
+    sending = true;
+    try {
+      while (!over) {
+        if (asked && !wanting) { ctx.post("lw:mq:stop", { id: id, k: k, w: wid }); asked = false; }
+        else if (freed !== 0) { var n = freed; ctx.post("lw:mq:done", { id: id, k: k, w: wid, n: n }); freed -= n; }
+        else if (back !== null) { ctx.post("lw:mq:back", { id: id, k: k, w: wid, t: back.t }); back = null; }
+        else if (!wanting && box.length !== 0) back = box.shift();
+        // The number of all places: main counts the free ones.
+        else if (wanting && !asked) { ctx.post("lw:mq:want", { id: id, k: k, w: wid, n: inflight }); asked = true; }
+        else break;
+      }
+    } finally { sending = false; }
+  }
+  function want() {
+    if (over) return;
+    wanting = true;
+    try { flush(); } catch (x) { if (!asked) wanting = false; throw x; }
+  }
+  // A job. It never runs in here. One that was on its way when this end said stop goes
+  // back at once. queue() can throw, so it comes before the job is taken.
+  function onWork(d) {
+    if (!xfer || over || !d || d.id !== id || d.k !== k || d.w !== wid || !int1(d.t + 1) || !d.p || d.p.length !== d.n) return;
+    queue();
+    box[box.length] = d;
+    try { flush(); } catch (x) { /* that pass tries again */ }
+  }
+
+  // Hand on what this end does not use: a wake that nothing came of; without shared
+  // memory the jobs that have not started.
   function pay() {
+    if (xfer) { wanting = false; flush(); return; }
     var h = owed;
     if (h === null) return;
     owed = null;
@@ -2136,6 +2226,13 @@ function makeMpmcWorker(ctx, layout, options, shape) {
 
   function pass() {
     var later = false, s;
+    if (xfer) {
+      // No budget: the box grows by messages only, and they come between two passes.
+      try { if (watching) want(); else flush(); } catch (x) { /* the next call or message */ }
+      while (watching && (s = take()) === 1);
+      full = s === 3;
+      return;
+    }
     full = false;
     try {
       while (watching && i32 !== null) {
@@ -2147,7 +2244,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
       }
     } finally { if (!later) pay(); }      // also before a throw leaves
   }
-  function queue() { if (!due) { due = true; now.then(soon); } }
+  function queue() { if (!due) { now.then(soon); due = true; } }   // then() can throw
   function soon() { due = false; if (!turning) pass(); }
 
   // The next pass in a task of its own. An engine that wakes at once (Firefox) runs
@@ -2182,6 +2279,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
   function leave() {
     over = true; watching = false; full = false;
     i32 = null; pv = null;
+    box = []; back = null; wanting = false;
     for (var i = 0; i < inflight; i++) if (tix[i] !== -1) drop(i);
     pay();
   }
@@ -2192,7 +2290,15 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     if (!d || d.id !== id || d.k !== k) return;
     var b = d.sab, g = d.g, w = d.w, why = "", len = -1, h = null;
     if (over) why = "ended";
-    else {
+    else if (d.mode === "transfer") {
+      if (d.cap !== cap) why = "capacity";
+      else if (d.words !== G.words) why = "words";
+      else if (d.type !== G.tcode) why = "type";
+      else if (i32 !== null || !int1(w)) {
+        if (xfer && w === wid) return;    // the same message again
+        why = "gen";
+      }
+    } else {
       // Only a real SharedArrayBuffer has this getter's brand. Not there, or no Atomics: refused.
       try { if (typeof Atomics !== "undefined") len = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength").get.call(b); } catch (x) { len = -1; }
       if (len < 0) why = "memory";
@@ -2202,7 +2308,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
         if (Atomics.load(h, 129) !== cap) why = "capacity";
         else if (Atomics.load(h, 130) !== G.words) why = "words";
         else if (Atomics.load(h, 131) !== G.tcode) why = "type";
-        else if (!int1(g) || !int1(w) || Atomics.load(h, 132) !== g) why = "gen";
+        else if (xfer || !int1(g) || !int1(w) || Atomics.load(h, 132) !== g) why = "gen";
         else if (i32 !== null && g <= gen) {
           if (g === gen && w === wid && Atomics.load(i32, 128) === 0) return;   // the same message again
           why = "gen";
@@ -2212,6 +2318,14 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     if (why !== "") {
       if (!over) leave();
       ctx.post("lw:mq:no", { id: id, k: k, why: why });
+      return;
+    }
+    if (d.mode === "transfer") {
+      // queue() can throw, so it comes first: "attached" without a pass would ask for nothing.
+      queue();
+      // i32 only says "attached" now. onJob gets the array that came with the job, from 0.
+      xfer = true; wid = w; i32 = tix; PE = 0; P0 = 0;
+      try { if (watching) want(); } catch (x) { /* that pass tries again */ }
       return;
     }
     pv = G.tcode === 1 ? new Float64Array(b, G.table, cap * PE) : new Int32Array(b, G.table, cap * PE);
@@ -2235,6 +2349,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     hear("lw:mq:join", onJoin);
     hear("lw:mq:gen", onGen);
     hear("lw:mq:end", onEnd);
+    hear("lw:mq:job", onWork);
     ctx.post("lw:mq:hello", { id: id, k: k });
   } catch (x) {
     gone = true; leave(); hush();
@@ -2246,7 +2361,8 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     get watching() { return watching; },
 
     // The job `ticket`, for which onJob returned true, is over: its slot can be used
-    // again. Anything that is not held here has no effect.
+    // again. Anything that is not held here has no effect; but without shared memory a
+    // call that threw can be made again, and posts what is owed.
     done: function (ticket) {
       for (var i = 0, n = nheld; n > 0; i++) {
         if (tix[i] === -1) continue;
@@ -2254,18 +2370,20 @@ function makeMpmcWorker(ctx, layout, options, shape) {
         if (tix[i] !== ticket) continue;
         finish(i);
         if (full && watching) { full = false; queue(); }
-        return;
+        break;
       }
+      if (xfer) flush();
     },
 
     // Take jobs on the caller's stack: up to max, until the ring is empty or no place
     // is free. A job whose onJob threw comes first. Returns the calls of onJob.
     drain: function (max) {
-      var most = max === undefined ? cap : max, c = 0;
+      var most = max === undefined ? cap : max, c = 0, next = xfer ? take : step;
       if (!Number.isInteger(most) || most < 1) throw new Error(P + " drain(max) needs an integer >= 1");
       if (running) return 0;
+      if (xfer) want();
       while (c < most && i32 !== null) {
-        var s = step();
+        var s = next();
         if (s === 1) c++;
         else if (s !== 2) break;
       }
@@ -2276,6 +2394,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
       if (over || wake === "manual" || typeof Atomics === "undefined" || typeof Atomics.waitAsync !== "function") return false;
       watching = true;
       queue();
+      if (xfer) want();
       return true;
     },
     // A wait that is outstanding cannot be taken back: watch() goes on with it.
@@ -3073,31 +3192,42 @@ defineMailboxCodes(mailbox);
 /**
  * Build main's end of a pull-mode queue: main pushes jobs, whichever joined
  * worker is free takes the next one (its end is `ctx.mpmc(layout, options)`).
- * NOT FINISHED: this build has no fallback without shared memory (mode "transfer"
- * throws).
  *
  * `layout` is `{ capacity, words, type? }`: capacity = the jobs that may be
  * unsettled at once, a power of two in [2, 65536]; words = the longest payload of
  * one job in elements, an integer >= 1; type "i32" (default) or "f64". The shared
  * memory is at most 2^30 bytes, and main keeps every payload a second time in
- * memory of its own. `options` is `{ mode?, id?, maxReissues? }`: mode "auto"
- * (default) or "shared", both need SharedArrayBuffer and cross-origin isolation; id an
- * integer in [0, 2^30 - 1], default 0, the same on the worker's end; maxReissues see
- * below.
+ * memory of its own. `options` is `{ mode?, id?, maxReissues? }`: mode "shared" needs
+ * SharedArrayBuffer and cross-origin isolation and throws without them, "transfer" needs
+ * neither, "auto" (default) is "shared" where that is possible, else "transfer", and the
+ * `mode` of the queue says which; id an integer in [0, 2^30 - 1], default 0, the same on
+ * the worker's end; maxReissues see below.
+ *
+ * What differs in mode "transfer". Each job is a message with a copy of its payload, and
+ * onJob gets that copy: use its `offset`, it is 0 there. `held` is always 0, the slot of a
+ * settled job is free at once. A worker driven by drain() has to ask first: its first
+ * drain() returns 0, the jobs come with a later one. If it stops calling, it keeps up to
+ * `inflight` jobs, also some that were pushed after that, until drain(), unwatch(),
+ * dispose() or its death (unwatch() does not free a job whose onJob threw). maxReissues
+ * also counts a job that was posted to the dead worker and had not started. A post() that
+ * throws costs no job: push() returns 0 all the same, another worker gets the job, or the
+ * next push(), join(), lost worker or message tries again; also a push() that returns 1.
  *
  * `join(handle)` lets a worker pull; `handle` is a WorkerHandle, or anything with
- * `post(type, data)` and `on(type, fn) -> off`. It throws after dispose(), on a
- * destroyed handle, and on a handle that already has a live queue with this id. If
- * it throws half way it takes back what it did. A join ends with terminate() of the
+ * `post(type, data)` and `on(type, fn) -> off`, whose post() has not delivered when it
+ * throws (a job would run twice). It throws after dispose(), on a destroyed handle, and
+ * on a handle that already has a live queue with this id. If it throws half way it takes
+ * back what it did. A join ends with terminate() of the
  * handle: after spawn(), join again.
  *
  * When a worker is lost, by terminate() of its handle or by dispose() of its end, its
  * jobs go to the others: those it had claimed are issued again (`reissued` counts them),
  * with the payload as it was pushed. So a job runs AT LEAST ONCE, and it is settled ONCE:
  * a result that comes twice gives settle() false. The queue sees no other death: where a
- * worker can end by itself (Node), call terminate() then. The lost worker's result lane
- * is yours: drain it BEFORE terminate(), each result that is still in it costs another run
- * of its job. A result that arrives later can still be settled.
+ * worker can end by itself (Node), call terminate() then. Also when that dispose() threw:
+ * main may not have heard of it. The lost worker's result lane is yours: drain it BEFORE
+ * terminate(), each result that is still in it costs another run of its job. A result that
+ * arrives later can still be settled.
  *
  * `maxReissues`, an integer >= 0, is for a job that kills its workers: after a terminate()
  * found it with the dead worker it is issued again at most that often, then it is given up:
@@ -3108,8 +3238,8 @@ defineMailboxCodes(mailbox);
  *
  * `push(src, offset, length = words)` copies `length` elements of `src` from
  * `offset`. 0 accepted (`ticket` then names the job), 1 full, 3 `length` is not an
- * integer in [0, words], 4 after dispose(). Also 1 while a recovery is owed: the memory
- * for it could not be allocated. terminate() does not throw then, the workers that are
+ * integer in [0, words], 4 after dispose(). On shared memory also 1 while a recovery is
+ * owed: the memory for it could not be allocated. terminate() does not throw then, the workers that are
  * left finish what is in the ring, the lost jobs stay `pending`, and each push(), join() or
  * terminate() tries again (join() throws the error). Full: every slot holds a job that is
  * not settled, or one a worker still reads (`pending` + `held`); for a moment also
@@ -3127,7 +3257,7 @@ defineMailboxCodes(mailbox);
  * it counts in `held`.
  *
  * `pending`: accepted and not settled, null after dispose(). `workers`: ends that
- * were sent the memory in use and have not refused it, left or been terminated. One whose
+ * were sent the memory in use (or, without one, their id) and have not refused it, left or been terminated. One whose
  * post() threw is missing here: it gets the memory at its next hello, at the next join()
  * or recovery, and, if the post() came from a recovery, at the next push(), which tries
  * each such end once and takes the job in any case. `ticket` is -1 before the first
@@ -3139,7 +3269,7 @@ defineMailboxCodes(mailbox);
  * the end. Then push() returns 4, settle() false.
  *
  * @param {{ capacity: number, words: number, type?: "i32"|"f64" }} layout
- * @param {{ mode?: "auto"|"shared", id?: number, maxReissues?: number }} [options]
+ * @param {{ mode?: "auto"|"shared"|"transfer", id?: number, maxReissues?: number }} [options]
  */
 export function mpmc(layout, options) {
   const P = "lite-worker: mpmc";
@@ -3153,12 +3283,12 @@ export function mpmc(layout, options) {
   if (most !== undefined && (!Number.isInteger(most) || most < 0)) {
     throw new Error(P + " options.maxReissues must be an integer >= 0 (undefined: no limit)");
   }
-  if (mode === "transfer") throw new Error(P + " mode 'transfer' is not available in this version (use 'auto' or 'shared')");
   const coi = typeof crossOriginIsolated === "boolean" ? crossOriginIsolated : true;
-  if (typeof SharedArrayBuffer === "undefined" || typeof Atomics === "undefined" || !coi) {
-    throw new Error(P + " needs SharedArrayBuffer" +
-      (typeof SharedArrayBuffer === "undefined" ? " (unavailable here)" : " under cross-origin isolation (COOP/COEP)") +
-      "; mode 'transfer' is not available in this version");
+  const can = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined" && coi;
+  if (mode === "transfer" || (mode === "auto" && !can)) return mpmcTransfer(G, most);
+  if (!can) {
+    throw new Error(P + " options.mode 'shared' needs SharedArrayBuffer" +
+      (typeof SharedArrayBuffer === "undefined" ? " (unavailable here)" : " under cross-origin isolation (COOP/COEP)"));
   }
   const id = G.id, cap = G.cap, words = G.words, bits = G.bits, mask = cap - 1;
   // Slot s: OWNER is Int32 word TW + s * SW of the SAB. Its payload starts at element
@@ -3387,9 +3517,6 @@ export function mpmc(layout, options) {
     e.ks.forEach((m) => { if (m.w !== 0) { ks.push(m.k); lost.set(m.w, false); m.w = 0; } });
     return ks;
   };
-  const hush = (e, errs) => {
-    while (e.off.length !== 0) { const f = e.off.pop(); try { f(); } catch (x) { errs.push(x); } }
-  };
   const tell = (e, ks, errs) => {
     ks.forEach((k) => { try { e.h.post("lw:mq:end", { id: id, k: k }); } catch (x) { errs.push(x); } });
   };
@@ -3551,19 +3678,11 @@ export function mpmc(layout, options) {
   // not count, as join() is about to try that.
   const joinable = (handle, early) => {
     if (gate === 4) throw new Error(P + " join() after dispose()");
-    if (handle instanceof WorkerHandle && handle._dead) throw new Error(P + " join(): handle destroyed; call defineWorker() again");
-    if (!handle || typeof handle.post !== "function" || typeof handle.on !== "function") {
-      throw new Error(P + " join() needs a WorkerHandle, or a transport with post()/on()");
-    }
-    // One live queue per id on a handle. The hidden registry is handle.__lwMq, a Map:
-    // queue id -> the function terminate() calls, which takes the handle out of that queue.
-    const reg = handle.__lwMq;
+    // One live queue per id on a handle.
+    const reg = mpmcCheck(handle, P + " join()");
     if (reg !== undefined && reg.has(id) && !(early && dead.some((x) => x.h === handle))) {
       throw new Error(P + (ends.some((x) => x.h === handle) ? " join(): this handle is in this queue already"
         : " join(): another live queue has id " + id + " on this handle (dispose() it first)"));
-    }
-    if (reg === undefined && !Object.isExtensible(handle)) {
-      throw new Error(P + " join() needs an extensible handle (it keeps a hidden queue-id registry)");
     }
   };
 
@@ -3575,14 +3694,7 @@ export function mpmc(layout, options) {
       if (gate !== -1) { bury(); serve(); }
       while (gate === -1) recover();
       joinable(handle, false);
-      let reg = handle.__lwMq;
-      if (reg === undefined) {
-        reg = new Map();
-        // A WorkerHandle pre-declares the slot (no late hidden class).
-        const slot = Object.getOwnPropertyDescriptor(handle, "__lwMq");
-        if (slot !== undefined && slot.writable === true) handle.__lwMq = reg;
-        else Object.defineProperty(handle, "__lwMq", { value: reg, configurable: true });
-      }
+      const reg = handle.__lwMq || mpmcRegistry(handle);
       const e = { h: handle, reg: reg, end: null, off: [], ks: [], gone: false };
       e.end = () => { kill(e); };
       reg.set(id, e.end);
@@ -3704,6 +3816,326 @@ export function mpmc(layout, options) {
       old.concat(all).forEach((e) => { hush(e, errs); });
       all.forEach((e, i) => { tell(e, ks[i], errs); });
       if (errs.length !== 0) throw errs[0];
+    }
+  };
+}
+
+// Both modes: take the listeners of an entry off. Each off() is called once. It is foreign
+// code: one that throws stops nothing.
+function hush(e, errs) {
+  while (e.off.length !== 0) { const f = e.off.pop(); try { f(); } catch (x) { errs.push(x); } }
+}
+// For join(), in both modes. The hidden registry is handle.__lwMq, a Map: queue id ->
+// the function terminate() calls, which takes the handle out of that queue. This checks
+// the handle and returns its registry, or undefined.
+function mpmcCheck(handle, M) {
+  if (handle instanceof WorkerHandle && handle._dead) throw new Error(M + ": handle destroyed; call defineWorker() again");
+  if (!handle || typeof handle.post !== "function" || typeof handle.on !== "function") {
+    throw new Error(M + " needs a WorkerHandle, or a transport with post()/on()");
+  }
+  if (handle.__lwMq === undefined && !Object.isExtensible(handle)) {
+    throw new Error(M + " needs an extensible handle (it keeps a hidden queue-id registry)");
+  }
+  return handle.__lwMq;
+}
+function mpmcRegistry(handle) {
+  const reg = new Map();
+  // A WorkerHandle pre-declares the slot (no late hidden class).
+  const slot = Object.getOwnPropertyDescriptor(handle, "__lwMq");
+  if (slot !== undefined && slot.writable === true) handle.__lwMq = reg;
+  else Object.defineProperty(handle, "__lwMq", { value: reg, configurable: true });
+  return reg;
+}
+
+// ---------------------------------------------------------------------------
+// Main's end of mpmc() without shared memory, mode "transfer". Not serialized. G is
+// what mpmcShape() returned, `most` is options.maxReissues.
+//
+// Main keeps each job until it is settled, in a table no worker sees, and posts it to
+// an end that wants jobs and has a free place. MAIN counts the places: a job takes one
+// when it is posted, `done` or `back` frees it. The end cannot say how many are free:
+// it does not see a job that is on its way. A message with a worker id that main has
+// let go is about places nobody counts any more.
+//
+// Slot s: OWNER is Int32 word s * SW (the id the job was posted to, else 0), LENGTH the
+// next word, the payload starts at element s * PE + P0. The jobs that wait are a doubly
+// linked list of slots. Index CAP is both its ends: next[CAP] is the first, prev[CAP]
+// the last. So neither putting in at the back nor taking out needs a branch.
+//
+// Any call can throw (the stack limit), one of our own functions at its entry too. So
+// where a job, a slot, a place or an end changes hands, the writes that belong together
+// stand there in full, with no call between them. What follows from them is stir(): it
+// may fail, and the next push(), join(), message or loss tries again. A post() comes
+// after the state it tells about, as the other end can answer inside it.
+// ---------------------------------------------------------------------------
+function mpmcTransfer(G, most) {
+  const M = "lite-worker: mpmc join()";
+  const id = G.id, CAP = G.cap, low = CAP - 1, SW = G.stride >> 2, PE = G.stride / G.elt, P0 = 8 / G.elt;
+  const f64 = G.tcode === 1, lastUse = (1 << (30 - G.bits)) - 1;
+  let head = new Int32Array(new ArrayBuffer(CAP * G.stride));    // OWNER and LENGTH
+  let body = f64 ? new Float64Array(head.buffer) : head;         // the payloads
+  const cur = new Int32Array(CAP).fill(-1);   // slot -> the ticket of its unsettled job, else -1
+  const uses = new Int32Array(CAP);           // slot -> its use counter
+  const at = new Uint8Array(CAP);             // slot -> 1 waits, 3 given up, 4 given up and reported, else 0
+  const next = new Int32Array(CAP + 1), prev = new Int32Array(CAP + 1);
+  next[CAP] = CAP; prev[CAP] = CAP;
+  const pool = new Int32Array(CAP);           // the free slots, first in, first out: npool of them from first
+  for (let s = 0; s < CAP; s++) pool[s] = s;
+  let first = 0, npool = CAP;
+  // A terminate() has cost the job costOf[s] of slot s its worker cost[s] times.
+  const cost = new Int32Array(most === undefined ? 0 : CAP), costOf = new Int32Array(cost.length).fill(-1);
+  let some = false;                           // there may be a slot at 3
+  let over = false, count = 0, ticket = -1, dupes = 0, reissued = 0, wid = 0;
+
+  // One entry per joined handle: { h, reg, end, off, ks, gone }. gone: over, and in fallen
+  // until bury() is done with it. ks: one member per end that said hello, { k, w, on,
+  // want, n, out }: w = its worker id, 0 once it is lost; on = its lw:mq:gen: 0 not
+  // posted, 1 posted, 2 it has it (it said want); n = its places, out = the filled ones.
+  const joined = [], fallen = [];
+
+  // The end m is lost: its jobs wait again, behind all others, by slot number. Only a
+  // loss by terminate() (killed) counts against maxReissues.
+  const forget = (m, killed) => {
+    const w = m.w;
+    m.want = false;                           // no new job for it, also when this is cut short
+    for (let s = 0; w !== 0 && s < CAP; s++) {
+      if (cur[s] === -1 || head[s * SW] !== w) continue;
+      head[s * SW] = 0;
+      if (killed && most !== undefined) {
+        if (costOf[s] !== cur[s]) { costOf[s] = cur[s]; cost[s] = 0; }
+        if (cost[s] >= most) { at[s] = 3; some = true; continue; }
+        cost[s]++;
+      }
+      const z = prev[CAP]; next[z] = s; prev[s] = z; next[s] = CAP; prev[CAP] = s; at[s] = 1;
+      reissued++;
+    }
+    // Last: a loop can throw between two turns (the stack limit), and the next call goes on.
+    m.w = 0;
+  };
+
+  // Post what waits: to the end with the fewest jobs out, among equals to the one that
+  // joined first. A post() can change everything, so each turn looks again. An end whose
+  // post() threw gets no more in this call: a broken one would keep it here for ever.
+  const dispatch = () => {
+    let bad = null;
+    while (next[CAP] !== CAP) {
+      let to = null, h = null;
+      for (let i = 0; i < joined.length; i++) {
+        for (let j = 0, ks = joined[i].ks; j < ks.length; j++) {
+          const m = ks[j];
+          if (joined[i].gone || m.w === 0 || !m.want || m.out >= m.n || (to !== null && m.out >= to.out)) continue;
+          let b = bad;
+          while (b !== null && b.m !== m) b = b.up;
+          if (b === null) { to = m; h = joined[i].h; }
+        }
+      }
+      if (to === null) return;
+      const s = next[CAP], t = cur[s], w = to.w, n = head[s * SW + 1], o = s * PE + P0;
+      let sent = false;
+      try {
+        // An array of its own: a message with a view of the table would copy all of it.
+        const p = f64 ? new Float64Array(n) : new Int32Array(n);
+        for (let k = 0; k < n; k++) p[k] = body[o + k];
+        next[CAP] = next[s]; prev[next[s]] = CAP; at[s] = 0; head[s * SW] = w; to.out++; sent = true;
+        h.post("lw:mq:job", { id: id, k: to.k, w: w, t: t, n: n, p: p });
+      } catch (x) {
+        // A post() that threw has sent nothing: the place counted for it is free again, also
+        // when a settle() inside it took the job. A job still with that end waits again.
+        if (sent && to.out > 0) to.out--;
+        if (cur[s] === t && head[s * SW] === w) {
+          head[s * SW] = 0;
+          const z = prev[CAP]; next[z] = s; prev[s] = z; next[s] = CAP; prev[CAP] = s; at[s] = 1;
+        }
+        bad = { m: to, up: bad };
+      }
+    }
+  };
+
+  const strike = (e) => { if (e.reg.get(id) === e.end) e.reg.delete(id); };
+  // Let go of the fallen entries. Each leaves the list last: cut short anywhere, the next
+  // call goes on with it. An off() can end up in here too.
+  const bury = () => {
+    while (fallen.length > 0) {
+      const e = fallen[fallen.length - 1], i = joined.indexOf(e);
+      e.ks.forEach((m) => { forget(m, false); });
+      if (i !== -1) joined.splice(i, 1);
+      strike(e);
+      hush(e, []);
+      if (fallen[fallen.length - 1] === e) fallen.length--;
+    }
+  };
+  // Whatever is still to be done, the posts last. What a post() in here changes it does
+  // itself, in a stir() of its own. A worker id goes out with the number of its end (k):
+  // an end that left before it read its own would leave it to the next one.
+  const stir = () => {
+    bury();
+    for (let i = 0; i < joined.length; i++) {
+      const e = joined[i];
+      for (let j = 0; j < e.ks.length && !e.gone; j++) {
+        const m = e.ks[j];
+        if (m.on !== 0 || m.w === 0) continue;
+        m.on = 1;
+        try {
+          e.h.post("lw:mq:gen", { id: id, k: m.k, w: m.w, g: 0, mode: "transfer", cap: CAP, words: G.words, type: G.tcode });
+        } catch (x) { if (m.on === 1) m.on = 0; }
+      }
+    }
+    dispatch();
+  };
+
+  // The handle of e was terminated: e.end, through the registry. Nothing is posted to it.
+  // A throw out of the loop: a loss is not written down. The entry is in the registry
+  // then, and the next terminate() goes on.
+  const died = (e) => {
+    if (over) return;
+    for (let i = 0; i < e.ks.length; i++) forget(e.ks[i], true);
+    if (!e.gone) { e.gone = true; fallen[fallen.length] = e; }
+    try { stir(); } catch (x) { /* nothing is lost by it */ }
+  };
+
+  // A message of an end. Its calls come before its writes: a throw has changed nothing.
+  const whole = (x) => typeof x === "number" && (x | 0) === x && x >= 1;
+  const heard = (e, type, d) => {
+    if (e.gone || !d || d.id !== id) return;
+    const ks = e.ks, n = d.n, t = d.t;
+    let i = 0;
+    while (i < ks.length && ks[i].k !== d.k) i++;
+    if (i === ks.length) {
+      // Only the first hello of an end makes a member, and stir() answers it.
+      if (type === "hello" && whole(d.k)) ks[i] = { k: d.k, w: ++wid, on: 0, want: false, n: 0, out: 0 };
+      return;
+    }
+    const m = ks[i];
+    // It says nothing after `left`: its member goes. After `no` the member stays, or the
+    // next hello of that end would make a new one.
+    if (type === "left" || type === "no") {
+      forget(m, false);
+      if (type === "left") ks.splice(i, 1);
+    }
+    if (m.w === 0 || d.w !== m.w) return;
+    if (type === "stop") m.want = false;
+    else if (type === "want") { if (whole(n) && n <= CAP) { m.want = true; m.n = n; m.on = 2; } }
+    else if (type === "done") { if (whole(n)) m.out = m.out > n ? m.out - n : 0; }
+    else if (type === "back" && typeof t === "number" && t >= 0) {
+      const s = t & low;
+      if (m.out > 0) m.out--;
+      if (cur[s] !== t || head[s * SW] !== m.w) return;     // not with that end any more
+      head[s * SW] = 0;
+      const z = prev[CAP]; next[z] = s; prev[s] = z; next[s] = CAP; prev[CAP] = s; at[s] = 1;
+    }
+  };
+
+  return {
+    join: (handle) => {
+      bury();                                 // first: it runs foreign code
+      if (over) throw new Error(M + " after dispose()");
+      const reg = mpmcCheck(handle, M) || mpmcRegistry(handle);
+      if (reg.has(id)) throw new Error(M + ": a live queue with id " + id + " has this handle already (this one, or another)");
+      const e = { h: handle, reg: reg, end: null, off: [], ks: [], gone: false };
+      e.end = () => { died(e); };
+      try {
+        reg.set(id, e.end);
+        joined[joined.length] = e;
+        // hello last: a transport can deliver inside on(), and what an end says next must
+        // find somebody listening. Every message is an occasion for stir().
+        ["left", "no", "want", "stop", "done", "back", "hello"].forEach((type) => {
+          const off = handle.on("lw:mq:" + type, (d) => { heard(e, type, d); try { stir(); } catch (x) { /* the next one */ } });
+          if (typeof off !== "function") throw new Error(M + ": on() must return an off() function");
+          e.off[e.off.length] = off;
+          if (e.gone) throw new Error(M + ": disposed or terminated meanwhile");
+        });
+        handle.post("lw:mq:join", { id: id });
+      } catch (x) {
+        // Taken back. An end that has its worker id by now is lost, and is told.
+        if (!e.gone) { e.gone = true; fallen[fallen.length] = e; }
+        try {
+          const told = e.ks.filter((m) => m.w !== 0);
+          hush(e, []);
+          bury();
+          told.forEach((m) => { try { handle.post("lw:mq:end", { id: id, k: m.k }); } catch (y) { /* x is the error */ } });
+          stir();
+        } catch (y) { /* fallen keeps the rest */ }
+        throw x;
+      }
+      try { stir(); } catch (x) { /* it has joined */ }
+    },
+
+    push: (src, offset, length) => {
+      if (over) return 4;
+      const n = length === undefined ? G.words : length;
+      if (typeof n !== "number" || (n >>> 0) !== n || n > G.words) return 3;
+      if (npool === 0) {
+        // Where every post() threw, no message will come: this push() has to try again.
+        try { stir(); } catch (x) { /* the next push() */ }
+        if (over) return 4;
+        if (npool === 0) return 1;
+      }
+      // The slot first: src may run code that pushes, settles or ends the queue.
+      const s = pool[first], o = s * PE + P0, b = body;
+      first = (first + 1) & low; npool--;
+      try { for (let k = 0; k < n; k++) b[o + k] = src[offset + k]; } catch (x) {
+        pool[(first + npool) & low] = s; npool++;
+        throw x;
+      }
+      if (over) { pool[(first + npool) & low] = s; npool++; return 4; }
+      // Accepted: no call from here to the last of these writes.
+      const t = (uses[s] << G.bits) | s, z = prev[CAP];
+      cur[s] = t; head[s * SW] = 0; head[s * SW + 1] = n;
+      next[z] = s; prev[s] = z; next[s] = CAP; prev[CAP] = s; at[s] = 1;
+      uses[s] = (uses[s] + 1) & lastUse;
+      count++; ticket = t;
+      try { stir(); } catch (x) { /* the job waits */ }
+      ticket = t;                             // a push() inside a post() has set its own
+      return 0;
+    },
+
+    // The slot is free at once. An end that has the job runs it all the same, and its
+    // place comes back with `done`.
+    settle: (t) => {
+      const s = typeof t === "number" ? t & low : 0;
+      if (cur[s] !== t || t < 0) { dupes++; return false; }
+      if (at[s] === 1) { next[prev[s]] = next[s]; prev[next[s]] = prev[s]; }
+      at[s] = 0; cur[s] = -1; count--;
+      pool[(first + npool) & low] = s; npool++;
+      return true;
+    },
+
+    takeExhausted: () => {
+      for (let s = 0; some && s < CAP; s++) if (at[s] === 3) { at[s] = 4; return cur[s]; }
+      some = false;
+      return -1;
+    },
+
+    get ticket() { return ticket; },
+    get pending() { return over ? null : count; },
+    get held() { return 0; },                 // workers read copies
+    get dupes() { return dupes; },
+    get reissued() { return reissued; },
+    get workers() {
+      let n = 0;
+      joined.forEach((e) => { e.ks.forEach((m) => { if (m.on !== 0 && m.w !== 0 && !e.gone) n++; }); });
+      return n;
+    },
+    get mode() { return "transfer"; },
+
+    // One that was cut short goes on when it is called again. An end whose post() threw is
+    // not told again.
+    dispose: () => {
+      over = true; count = 0; some = false; head = null; body = null;
+      next[CAP] = CAP; prev[CAP] = CAP;
+      for (let s = 0; s < CAP; s++) cur[s] = -1;
+      const all = fallen.concat(joined), errs = [];
+      all.forEach((e) => { e.gone = true; strike(e); });
+      all.forEach((e) => { hush(e, errs); });
+      all.forEach((e) => {
+        e.ks.forEach((m) => {
+          const w = m.w;
+          m.w = 0;
+          if (w !== 0) try { e.h.post("lw:mq:end", { id: id, k: m.k }); } catch (x) { errs[errs.length] = x; }
+        });
+      });
+      fallen.length = 0; joined.length = 0;
+      if (errs.length > 0) throw errs[0];
     }
   };
 }

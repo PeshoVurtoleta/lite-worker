@@ -1,10 +1,10 @@
 // test/torture.mjs -- node --expose-gc test/torture.mjs
 //
-// The lite-worker torture suite. Runs twenty-four tiers in order; prints exactly
+// The lite-worker torture suite. Runs twenty-five tiers in order; prints exactly
 // "ok" to stdout on success (exit 0) and a diagnostic + exit 1 on any failure.
 // Tier progress and the gate summary go to stderr so stdout stays clean.
 // Two child processes take the readings that need V8 flags (this file, entry mode
-// "retention" or "gc"). The retention readings of T3, T6, T9 and M9 are taken with no JIT;
+// "retention" or "gc"). The retention readings of T3, T6, T9, M9 and MF are taken with no JIT;
 // T3 starts that child, and their lines appear there. M9 starts the other one for its GC lane.
 //
 // Tiers: T0 (channel laws), T1 (degenerate layouts), T2 (lifecycle abuse), T3
@@ -34,7 +34,10 @@
 // the gc child; torture/mailbox-alloc.mjs), M10 (L10: bursts into a consumer that wakes by
 // watch(), into one that drains by itself, and into a watched slab lane, on one thread;
 // then a worker producer and a worker consumer under watch(); no burst may leave a
-// waiter asleep; with C10-s; torture/mb-wake.mjs), MC (the
+// waiter asleep; with C10-s; torture/mb-wake.mjs), MF (mpmc() without shared memory: what a
+// job leaves behind on main and on the worker's end, in the retention child; 64 queues from
+// join to dispose(); 4 real threads that exit, are terminated, leave or stop, each job settled
+// once; with eight controls; torture/mpmc-fallback.mjs), MC (the
 // C3 / C3c / C4 SPLICE controls with their twins) and MO (the thread-order checker:
 // two threads stepped through every order of their atomic calls and posts, up to a
 // bound on forced switches, posts that throw included, with its own controls;
@@ -75,6 +78,7 @@ import { m2Tier } from "./torture/mailbox-fan.mjs";
 import { m9Retention, m9Models, m9Gc } from "./torture/mailbox-alloc.mjs";
 import { m10Tier } from "./torture/mb-wake.mjs";
 import { moTier } from "./torture/mb-orders.mjs";
+import { mfRetention, mfTier } from "./torture/mpmc-fallback.mjs";
 
 // harness.mjs shadows the global URL with a Blob-URL mock, so resolve the entry
 // path via import.meta.resolve rather than `new URL(...)`.
@@ -141,6 +145,7 @@ const GATES = [
   ["T9 Set", "fail"],
   ["T9 12 B/op", "fail"],
   ["M9 L9", "30+2"],
+  ["MF kept", "3+3"],
 ];
 // `under` = the tier that starts it. Every child has --expose-gc too.
 const CHILDREN = {
@@ -1134,7 +1139,7 @@ async function t9() {
       [pinWhy(["--expose-gc", "--max-semi-space-size=16"]), "--max-semi-space-size=1 is not in process.execArgv"],
     ];
     for (const [mode, name, short, long, empty] of [
-      ["retention", "T6 shared", "8 of 9 gates reported, missing T6 shared", "10 of 9 gates reported, missing none",
+      ["retention", "T6 shared", "9 of 10 gates reported, missing T6 shared", "11 of 10 gates reported, missing none",
         "T6 shared reported '', not 'pass'"],
       ["gc", "M9 GC", "0 of 1 gates reported, missing M9 GC", "2 of 1 gates reported, missing none",
         "M9 GC reported '', not '18+4'"],
@@ -1519,9 +1524,16 @@ async function m9() {
   gate("M9 GC", "gc");
 }
 
+// MF: what a job keeps in the retention child, the rest here.
+async function mf() {
+  log("    MF kept: read in the retention child, its lines are under T3");
+  gate("MF kept");
+  await mfTier();
+}
+
 // ---------------------------------------------------------------------------
 // Entry modes "retention" and "gc"; any other is an error. A gate that throws gives its reason and the next one runs;
-// the exit code is 0 either way, because the report says it. A gate returns { m, rep }, or M9's count of its reports.
+// the exit code is 0 either way, because the report says it. A gate returns { m, rep }, or M9's or MF's count of its reports.
 // ---------------------------------------------------------------------------
 async function childMain(mode) {
   const runs = {
@@ -1535,6 +1547,7 @@ async function childMain(mode) {
       ["T9 Set", t9Set],
       ["T9 12 B/op", t9Twelve],
       ["M9 L9", m9Retention],
+      ["MF kept", mfRetention],
     ],
     gc: [["M9 GC", m9Gc]],
   };
@@ -1589,6 +1602,7 @@ const TIERS = [
   { name: "M2", run: m2Tier },
   { name: "M9", run: m9 },
   { name: "M10", run: m10Tier },
+  { name: "MF", run: mf },
   { name: "MC", run: mcTier },
   { name: "MO", run: moTier },
 ];
