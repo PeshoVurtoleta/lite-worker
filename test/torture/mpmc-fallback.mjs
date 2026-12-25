@@ -6,10 +6,11 @@
 //            post(): main's end against a scripted worker, the worker's end against a scripted
 //            main, both real ends together. The jobs take turns: finished at once, done()
 //            later, handed back by unwatch() and posted again, settled before they run.
-//            Each row: at most 8 B per job, and 0 major collections in a window of its own.
-//            Only major ones count: each job makes an array and a few messages, which is
-//            garbage by design, and the scavenges that take it away are no fault. What
-//            may not happen is that it lives long enough to be moved to the old space.
+//            Each row: at most 8 B per job, and in a second window with 2 KB a job at most 8 B
+//            of heap and 8 B of array data. Only what is alive after forced collections is
+//            judged. The collections V8 runs by itself are reported: when it runs a major one
+//            is its own choice (by the size of the heap, the memory of the host, what ran
+//            before in the process), and one can come in a window that keeps nothing.
 //   cycles   64 times: a queue, two workers join, jobs, one worker is terminated while it holds
 //            two of them, the other one does them, dispose(). The caller keeps both
 //            handles and one worker lives through all of it. Every queue, every end, every
@@ -30,7 +31,7 @@
 // went out. A clock only says when to ask, and ends a run that never comes to rest (a FAIL).
 //
 // Controls, edits of Worker.js, each with its exact reason:
-//   mainKeepsArrays     main keeps each array it posts: over 8 B per job, major collections;
+//   mainKeepsArrays     main keeps each array it posts: over 8 B per job in both windows, and all array data;
 //   workerKeepsJobs     the worker's end keeps each message: the same;
 //   listenerNotRemoved  main leaves one listener per handle: 2 per cycle are left;
 //   workerListenerKept  the worker's end leaves one: 1 per cycle is left, of the worker that lives;
@@ -38,13 +39,14 @@
 //   noReissue           the jobs of a lost worker are not posted again: jobs missing;
 //   leaveSilent         the worker does not say that it left: jobs missing;
 //   overInflight        main posts one job too many: over inflight.
-// threadModels() runs every other leg of the thread rows' predicate on literals.
+// keptModels() and threadModels() run every other leg of the two predicates on literals.
 //
 // What it cannot see:
 //   - garbage: how much one job allocates and drops is not judged;
 //   - in `kept`, the optimized code, and what a real postMessage() allocates outside the engine;
-//   - in the 8 B, memory outside JavaScript's heap. A larger array has its data there, but a kept
-//     one is seen by its object all the same, and the second window (2 KB a job) by the data;
+//   - how long garbage lives before it is collected, as long as it is collected in the end;
+//   - in the first window, memory outside JavaScript's heap. A larger array has its data there: the
+//     second window reads it;
 //   - a leak of 8 B per job or less;
 //   - a post() that throws, maxReissues, a wrong layout, drain() on a real thread (unit tests);
 //   - a crash: an exit is process.exit(), a clean end of the thread; and a browser.
@@ -56,6 +58,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { Worker as NodeWorker, isMainThread } from "node:worker_threads";
 import { PerformanceObserver, constants as PERF } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
 import { retention, settle, SETTLES, makeTracker, jitWhy, NOOP_CLEANUP } from "./harness.mjs";
 import { splice, importText } from "./parity-trace.mjs";
 
@@ -125,8 +128,11 @@ const onError = (h) => { h.on("error", (e) => { throw fail("MF: the worker faile
 // ---------------------------------------------------------------------------
 const LAYOUT = Object.freeze({ capacity: 16, words: 4, type: "i32" }), INFLIGHT = 2;
 const OPS = 100000, WARM = 2000, MAX_BYTES = 8, KEPT_BYTES = 12;   // the gate; the least a control may read
-// The second window: with 2 KB a job, a control that keeps them all has major collections well before its end.
+// The second window: 2 KB a job, which is outside JavaScript's heap.
 const GC_OPS = 80000, GC_LAYOUT = Object.freeze({ capacity: 16, words: 256, type: "f64" });
+// The arrays posted, per job, in bytes: one in four jobs (turn BACK) is posted twice, each time with an array of its own.
+const GC_BYTES = GC_LAYOUT.words * Float64Array.BYTES_PER_ELEMENT * 5 / 4;
+const EDGE = 2;                                                    // forced collections before each reading of memory
 const LATE_TURNS = 4, SETTLE_TURNS = 1000;
 const ONCE = 0, LATER = 1, BACK = 2, EARLY = 3;                    // the turns: job i takes i & 3
 
@@ -238,13 +244,22 @@ function bothRow(lib, tally, layout) {
 }
 const ROWS = Object.freeze({ main: mainRow, worker: workerRow, both: bothRow });
 
-/** The major and minor collections of `n` ops between two forced ones. Nothing else runs on this thread in between. */
-async function collections(op, n) {
-  const seen = { marks: 0, major: 0, minor: 0, turns: 0 };
+/**
+ * What one of `n` ops leaves alive, in bytes: heap, and data (the memory of arrays, outside the heap). Each edge is read after two
+ * forced collections, because the data of an array can be freed after the collection that found it dead; the next one waits for that.
+ * Also major and minor, the collections V8 ran by itself in between. Nothing else runs on this thread in the window.
+ */
+async function leaves(op, n) {
+  const seen = { heap: NaN, data: NaN, marks: 0, major: 0, minor: 0, turns: 0 }, at = new Float64Array(4);
+  const read = (k) => {
+    globalThis.gc(); globalThis.gc();
+    const m = process.memoryUsage();
+    at[k] = m.heapUsed; at[k + 1] = m.arrayBuffers;
+  };
   const obs = new PerformanceObserver((list) => {
     for (const { detail } of list.getEntries()) {
       if ((detail.flags & PERF.NODE_PERFORMANCE_GC_FLAGS_FORCED) !== 0) seen.marks++;
-      else if (seen.marks === 1) {
+      else if (seen.marks === EDGE) {
         if (detail.kind === PERF.NODE_PERFORMANCE_GC_MAJOR) seen.major++;
         else if (detail.kind === PERF.NODE_PERFORMANCE_GC_MINOR) seen.minor++;
       }
@@ -254,12 +269,13 @@ async function collections(op, n) {
   try {
     for (let k = 0; k < LATE_TURNS; k++) await immediate();   // entries of collections before this window
     seen.marks = seen.major = seen.minor = 0;
-    globalThis.gc();
+    read(0);
     for (let i = 0; i < n; i++) op(i);
-    globalThis.gc();
-    for (; seen.marks < 2 && seen.turns < SETTLE_TURNS; seen.turns++) await immediate();
+    read(2);
+    for (; seen.marks < 2 * EDGE && seen.turns < SETTLE_TURNS; seen.turns++) await immediate();
     for (let k = 0; k < LATE_TURNS; k++) await immediate();
   } finally { obs.disconnect(); }
+  seen.heap = (at[2] - at[0]) / n; seen.data = (at[3] - at[1]) / n;
   return seen;
 }
 
@@ -269,34 +285,70 @@ async function reading(lib, name) {
   try {
     let before = 0;
     const { m, rep, n } = retention(row.op, { ops: OPS, warmup: WARM, stabilize: true },
-      { maxBytesPerOp: MAX_BYTES, maxMajorsPerKOp: 0 }, () => { before = tally[0]; });
+      { maxBytesPerOp: MAX_BYTES }, () => { before = tally[0]; });
     Object.assign(r, { jobs: tally[0] - before - WARM, bytesPerOp: m.bytesPerOp, verdict: rep.verdict, n });
   } finally { row.close(); }
   tally[0] = 0;
   row = ROWS[name](lib, tally, GC_LAYOUT);
-  try { r.gc = await collections(row.op, GC_OPS); } finally { row.close(); }
+  try {
+    for (let i = 0; i < WARM; i++) row.op(i);
+    tally[0] = 0;
+    r.gc = await leaves(row.op, GC_OPS);
+  } finally { row.close(); }
   r.gcJobs = tally[0];
   return r;
 }
-/** One reading. The number of bytes is judged before the collections. */
+/**
+ * One reading. It judges what is alive after forced collections, never whether or when V8 collected: a major collection in a
+ * window that keeps nothing is no fault. A window that ends as far below its start as the limit lost memory that is not the
+ * jobs', which can hide what they kept: that is no reading, and it fails.
+ */
 function keptWhy(r) {
   if (r.jobs !== OPS) return "jobs " + r.jobs + " != " + OPS;
   if (r.gcJobs !== GC_OPS) return "jobs in the second window " + r.gcJobs + " != " + GC_OPS;
-  if (r.gc.marks !== 2) return "marks " + r.gc.marks + " != 2";
-  // The garbage of the window must have been collected at least once, by either kind, or 0 major ones say nothing.
-  if (r.gc.minor + r.gc.major === 0) return "no collection seen at all";
+  if (r.gc.marks !== 2 * EDGE) return "marks " + r.gc.marks + " != " + 2 * EDGE;   // each gc() was a full collection
   if (!Number.isFinite(r.bytesPerOp)) return "bytesPerOp " + r.bytesPerOp;
+  if (!(r.gc.heap >= -MAX_BYTES && r.gc.data >= -MAX_BYTES)) return "no reading in the second window: " + r.gc.heap + ", " + r.gc.data;
   const why = [];
   if (r.verdict !== "pass") why.push("verdict " + r.verdict);
-  if (r.gc.major !== 0) why.push("major GC in the window");
+  if (!(r.gc.heap <= MAX_BYTES)) why.push("heap kept in the second window");
+  if (!(r.gc.data <= MAX_BYTES)) why.push("array data kept in the second window");
   return why.join(", ");
 }
 const sayKept = (r) => "B/job=" + (r.bytesPerOp === null ? "none" : r.bytesPerOp.toFixed(2)) + " verdict=" + r.verdict + " n=" + r.n +
-  " | major=" + r.gc.major + " minor=" + r.gc.minor + " marks=" + r.gc.marks;
+  " | second window: heap=" + r.gc.heap.toFixed(2) + " data=" + r.gc.data.toFixed(2) + " major=" + r.gc.major + " minor=" + r.gc.minor + " marks=" + r.gc.marks;
+
+/** Every leg of keptWhy(), on literals. */
+function keptModels() {
+  const G = { jobs: OPS, gcJobs: GC_OPS, bytesPerOp: 0.01, verdict: "pass" }, W = { heap: 0.01, data: 0, marks: 4, major: 0, minor: 14 };
+  const row = (r, gc) => keptWhy({ ...G, ...r, gc: { ...W, ...gc } });
+  const rows = [
+    [row(), ""], [row({}, { major: 3 }), ""], [row({}, { heap: MAX_BYTES, data: MAX_BYTES }), ""], [row({}, { heap: -MAX_BYTES, data: -MAX_BYTES }), ""],
+    [row({ jobs: 1 }), "jobs 1 != " + OPS],
+    [row({ gcJobs: 1 }), "jobs in the second window 1 != " + GC_OPS],
+    [row({}, { marks: 3 }), "marks 3 != 4"],
+    [row({ bytesPerOp: null, verdict: "inconclusive" }), "bytesPerOp null"],
+    [row({}, { heap: NaN }), "no reading in the second window: NaN, 0"],
+    [row({}, { data: NaN }), "no reading in the second window: 0.01, NaN"],
+    [row({}, { heap: -8.5 }), "no reading in the second window: -8.5, 0"],
+    [row({}, { data: -8.5 }), "no reading in the second window: 0.01, -8.5"],
+    [row({ bytesPerOp: 9, verdict: "fail" }), "verdict fail"],
+    [row({}, { heap: 8.5 }), "heap kept in the second window"],
+    [row({}, { data: 8.5 }), "array data kept in the second window"],
+  ];
+  const bad = rows.filter(([got, want]) => got !== want).map(([got, want]) => "'" + got + "' is not '" + want + "'");
+  log("    MF kept, models: " + rows.length + " rows, bad=" + bad.length);
+  if (bad.length !== 0) throw fail("MF kept, models: " + bad.join("; "));
+}
 
 /** In a process with no JIT: retention() refuses any other. Returns the readings judged, "3+3". */
 export async function mfRetention() {
   if (typeof globalThis.gc !== "function") throw fail("MF kept: needs node --expose-gc (fail closed)");
+  keptModels();
+  // A major collection that V8 runs by itself makes code that is not in use older, and the old code is dropped; a forced one
+  // does not. After a few of them in a window the heap ends far below its start, by memory that is not the jobs'. So V8 keeps
+  // all code, from here to the end of the process.
+  setFlagsFromString("--no-flush-bytecode");
   const lib = await engine();
   let clean = 0, controls = 0;
   const bad = [];
@@ -310,8 +362,11 @@ export async function mfRetention() {
   for (const [id, name] of [["mainKeepsArrays", "main"], ["mainKeepsArrays", "both"], ["workerKeepsJobs", "worker"]]) {
     const r = await reading(await engine(id), name);
     log("    MF kept " + name + " with " + id + ": " + sayKept(r));
-    control(id + ", " + name, keptWhy(r), "verdict fail, major GC in the window");
+    control(id + ", " + name, keptWhy(r), "verdict fail, heap kept in the second window, array data kept in the second window");
     if (!(r.bytesPerOp >= KEPT_BYTES)) throw fail("MF control " + id + ": bytesPerOp " + r.bytesPerOp + " < " + KEPT_BYTES);
+    if (!(r.gc.heap >= KEPT_BYTES)) throw fail("MF control " + id + ": heap " + r.gc.heap + " < " + KEPT_BYTES);
+    // It keeps every array, so the data must be read in full.
+    if (!(Math.abs(r.gc.data - GC_BYTES) <= MAX_BYTES)) throw fail("MF control " + id + ": data " + r.gc.data + ", not " + GC_BYTES);
     controls++;
   }
   return clean + "+" + controls;

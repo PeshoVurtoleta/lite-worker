@@ -613,7 +613,7 @@ function op() {
   if (end.drain() !== 1) throw new Error("drain");
   if (!q.settle(q.ticket)) throw new Error("settle");
 }
-const { rep, n } = H.retention(op, { ops: 20000, warmup: 2000, stabilize: true }, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
+const { rep, n } = H.retention(op, { ops: 20000, warmup: 2000, stabilize: true }, { maxBytesPerOp: 8 });
 console.log(JSON.stringify({ verdict: rep.verdict, n, ran }));
 process.exit(0);
 `;
@@ -707,7 +707,7 @@ function op() {
   if (q.workers !== 0) throw new Error("left");
   members++;
 }
-const { rep } = H.retention(op, { ops: 6000, warmup: 1000, stabilize: true }, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
+const { rep } = H.retention(op, { ops: 6000, warmup: 1000, stabilize: true }, { maxBytesPerOp: 8 });
 console.log(JSON.stringify({ verdict: rep.verdict, members }));
 process.exit(0);
 `;
@@ -726,12 +726,14 @@ function child(M, body, flags, args = []) {
   return JSON.parse(r.stdout.trim().split("\n").pop());
 }
 const NOJIT = ["--no-opt", "--no-maglev", "--no-sparkplug"];
+// Only what is alive after forced collections is judged here. Major collections are not counted: when V8 runs one is its own
+// choice, also when nothing is kept, and the count of a window without a turn of the event loop is always 0.
 C.a5Retention = (M) => {
   const out = child(M, HEAP, NOJIT);
   assert.ok(out.ran >= 20000, "a5: the jobs ran");
-  assert.equal(out.verdict, "pass", "a5: <= 8 B kept per job, 0 major collections");
+  assert.equal(out.verdict, "pass", "a5: <= 8 B kept per job");
   const bad = child(M, HEAP, NOJIT, ["keep"]);
-  assert.notEqual(bad.verdict, "pass", "a5: control, a kept view per job must not pass");
+  assert.equal(bad.verdict, "fail", "a5: control, a kept view per job must fail");
 };
 C.a5Tracker = (M) => {
   const out = child(M, LEAK, []);
