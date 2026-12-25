@@ -1,6 +1,7 @@
 // test/torture/mailbox-alloc.mjs -- the mailbox allocation tier (decisions/0003
-// T-04, T-05 C9). Registered by test/torture.mjs; also its own worker entry
-// (workerData.mode "probe", part "l9" or "gc").
+// T-04, T-05 C9), and the GC lane of any tier (gcTier(): M9's rows, T6's and M15's).
+// Registered by test/torture.mjs; also its own worker entry (workerData.mode "probe",
+// part "l9" or "gc").
 //
 //   M9  L9, m9Retention(), in torture's retention child (no JIT): what push(),
 //       pushSlab() and drain() RETAIN, per isolate. Main and 4 workers run
@@ -14,13 +15,18 @@
 //       GC lane, m9Gc(), in torture's gc child (JIT on): what they allocate
 //       and drop. Main and worker 1 each run every branch of ROWS on one thread and
 //       count the GC events of a window `gc(); T_OPS ops; gc();`. The window is
-//       synchronous, and only the entries between its two forced GCs count. One
+//       synchronous, and only what lies between its first and its last forced GC counts. One
 //       boxed double per op and one object per op must fail it, and the same boxed
 //       double must pass L9's gate (in the retention child, isolates 0 and 1): that
 //       is what this lane is for.
 //       The child pins the new space to 1 MB (--max-semi-space-size=1): the number
 //       of scavenges is the bytes allocated over its size. V8 can grow it to 64 MB;
 //       then a whole window of boxes fits in it, and 0 events prove nothing.
+//   T6 GC  t6Gc(), in the gc child too: the frame channel in shared mode, one op =
+//       produce() + read(). It allocates nothing, so 0 minor and 0 major, on main and in
+//       worker 1. Controls: one boxed double per op ("minor"), and one gc() in the middle of
+//       the window ("major", exactly 1). The transfer mode makes a new view per frame on each
+//       side by design: no gate on its collections.
 //
 // What it cannot see:
 //   - in L9, the optimized code: the judged code is the interpreter's. The flags are
@@ -30,7 +36,9 @@
 //     fbGate(), seal(), kill();
 //   - objects the optimizing compiler removes, and what the code allocates
 //     before it is optimized (the warm-up runs until a round has 0 GC events, at
-//     most 8 rounds);
+//     most 8 rounds). On f64 the lane's own copy loops, and slabDrain()'s read of the
+//     length, make a number of 16 B per element until then: where V8 compiles very late,
+//     ok-f64 and slab-f64 are red with no fault;
 //   - garbage too small to fill the new space once in a window: under 1 MB, about
 //     0.26 B/op, reads 0;
 //   - other record sizes: W is 4 in every lane, and a slab lane's slot is 4 too;
@@ -40,7 +48,10 @@
 //     as far as FULL happens, and how often it does depends on scheduling;
 //   - a major GC inside an L9 window: measureOps reads its summary before the
 //     observer runs, so L9 does not judge it. The GC lane's major leg holds that
-//     rule;
+//     rule, and its control is T6 GC's;
+//   - in T6 GC, a read() with nothing new or before the first frame, hasNew, produce() that
+//     returns false, a frame that nobody reads, readInto(), the Float32Array frames of a
+//     stride channel, and a producer on another thread;
 //   - in L9, a leak of 8 B/op or less on average: one small object every 8th op
 //     passes;
 //   - what an L9 reading would have said when it ended below its start: there is
@@ -54,9 +65,9 @@
 
 import { Worker as NodeWorker, MessageChannel, parentPort, workerData } from "node:worker_threads";
 import { PerformanceObserver, constants as PERF } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
-import { mailbox } from "../../Worker.js";
-import { pairTyped, nodeThreadTransport, retention, pinWhy } from "./harness.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { mailbox, frameChannel } from "../../Worker.js";
+import { pairTyped, syncPair, nodeThreadTransport, retention, pinWhy } from "./harness.mjs";
 import * as L from "./mb-layout.mjs";
 import { LIMIT_MS, until } from "./mb-entry.mjs";
 
@@ -85,7 +96,8 @@ const WINDOWS = [
 ];
 
 // GC lane.
-const GC_ISOLATES = 2, T_OPS = 4000000, GC_MIN = 3;
+export const T_OPS = 4000000;
+const GC_ISOLATES = 2, GC_MIN = 3;
 // The least minor GCs of the box row, ceil(T_OPS x 16 B / 1.5 MB): a 1 MB new space reads 61 or 62, 2 MB reads 30.
 const BOX_MIN = 41;
 const WARM_OPS = 200000, WARM_MAX = 8, SETTLE_TURNS = 1000, LATE_TURNS = 4;
@@ -111,7 +123,7 @@ const idsOn = ({ __lwMb: m }) => (m ? m.producer.size + m.consumer.size : 0);
 const ranWhy = (r) => (r.ran ? "" : "ran false" + (r.err ? ": " + r.err : ""));
 
 /** One retention report. The verdict is the last leg: "verdict fail" means every run condition held. */
-function probeWhy(r) {
+export function probeWhy(r) {
   if (!r) return "no report";
   if (!r.gcFn) return "gcFn false";
   if (!r.ran) return ranWhy(r);
@@ -122,7 +134,7 @@ function probeWhy(r) {
 }
 
 /** One GC-lane report. */
-function gcWhy(r) {
+export function gcWhy(r) {
   if (!r) return "no report";
   if (!r.ran) return ranWhy(r);
   if (r.marks !== 2) return "marks " + r.marks + " != 2";
@@ -135,7 +147,7 @@ function gcWhy(r) {
 }
 
 /** One report from each of isolates 0 .. n - 1; then every isolate `why` rejects, by name. */
-function reportsWhy(list, n, why) {
+export function reportsWhy(list, n, why) {
   if (list.length !== n) return "reports " + list.length + " != " + n;
   for (let i = 0; i < n; i++) {
     const c = list.filter((r) => r.isolate === i).length;
@@ -145,24 +157,28 @@ function reportsWhy(list, n, why) {
 }
 
 /** "" when a control failed with exactly the reason it must fail with. */
-function controlWhy(got, want) {
+export function controlWhy(got, want) {
   return got === want ? "" : got === "" ? "passed its predicate (decorative)" : "failed with '" + got + "', not '" + want + "'";
 }
 
 /** C9 / C9w: only the verdict may fail, and by at least KEPT_BYTES per op. */
-const keptWhy = (r) => controlWhy(probeWhy(r), "verdict fail") ||
+export const keptWhy = (r) => controlWhy(probeWhy(r), "verdict fail") ||
   (r.bytesPerOp >= KEPT_BYTES ? "" : "bytesPerOp " + r.bytesPerOp + " < " + KEPT_BYTES);
 
 /** The box and object rows: only the minor leg may fail, and not by one stray scavenge. */
-const dropsWhy = (r) => controlWhy(gcWhy(r), "minor GC in the window") ||
+export const dropsWhy = (r) => controlWhy(gcWhy(r), "minor GC in the window") ||
   (r.minor >= GC_MIN ? "" : "minor " + r.minor + " < " + GC_MIN);
 
 /** The box row also shows the size V8 used: pinWhy() sees only the flag. */
-const boxWhy = (r) => dropsWhy(r) ||
+export const boxWhy = (r) => dropsWhy(r) ||
   (r.minor >= BOX_MIN ? "" : "minor " + r.minor + " < " + BOX_MIN + " (new space is not 1 MB)");
 
+/** The row with one gc() in its window: only the major leg may fail, and it sees that one. */
+export const majorWhy = (r) => controlWhy(gcWhy(r), "major GC in the window") ||
+  (r.major === 1 ? "" : "major " + r.major + " != 1");
+
 /** Wait for n reports in `box`. */
-async function take(box, n, limit, what, check) {
+export async function take(box, n, limit, what, check) {
   const deadline = Date.now() + limit;
   while (box.length < n) {
     if (check) check(what);
@@ -185,13 +201,13 @@ function fillSrc(type, records) {
  * itself and what it moved in `tally`; `reset` clears that before each reading, so
  * both belong to the judged one. `n` = readings taken.
  */
-function probe(isolate, window, op, tally, pre, reset) {
+export function probe(isolate, window, op, tally, pre, reset) {
   const r = { isolate, window, ran: false, gcFn: typeof globalThis.gc === "function", ops: 0, moved: 0,
     n: 0, bytesPerOp: null, verdict: "", err: "" };
   try {
     for (let i = 0; i < pre; i++) op(i);
     const { m, rep, n } = retention(op, { ops: L9_OPS, warmup: L9_WARM, stabilize: true },
-      { maxBytesPerOp: MAX_BYTES, maxMajorsPerKOp: 0 }, reset);
+      { maxBytesPerOp: MAX_BYTES }, reset);
     r.ops = tally[OPS] - L9_WARM;
     r.moved = tally[MOVED];
     r.bytesPerOp = m.bytesPerOp;
@@ -331,7 +347,7 @@ const slabOp = (x) => (i) => {
 };
 
 // op(x) returns the op; the op returns 1 when it took the branch the row is for.
-const ROWS = [
+const LANES = [
   { name: "ok-i32", type: "i32", op: okOp },
   { name: "ok-f64", type: "f64", op: okOp },
   // CAP 1: every push finds no free slot in its copy of HEAD and re-reads it.
@@ -354,14 +370,14 @@ const ROWS = [
   { name: "slab-f64", type: "f64", slotWords: SLOT_W, op: slabOp },
 ];
 
-// The controls: ok-i32 plus one allocation per op. `cell` is a generic array, so
+// The controls: a clean op plus one allocation per op. `cell` is a generic array, so
 // a double stored in it is a new heap number; a variable or an object field may
 // be updated in place.
 const cell = [{}, 0];
-const BOX = { name: "box", type: "i32", op: (x) => {
-  const ok = okOp(x);
-  return (i) => { cell[1] = i + 0.5; return ok(i); };
-} };
+const boxed = (op) => (i) => { cell[1] = i + 0.5; return op(i); };
+/** One gc() in the middle of the judged window; no warm-up reaches it. */
+const collected = (op) => (i) => { if (i === T_OPS / 2) globalThis.gc(); return op(i); };
+const BOX = { name: "box", type: "i32", op: (x) => boxed(okOp(x)) };
 const OBJECT = { name: "object", type: "i32", op: (x) => {
   const ok = okOp(x);
   return (i) => { cell[1] = { i }; return ok(i); };
@@ -374,14 +390,17 @@ async function withLane({ name, type, cap = CAP, slotWords, init, op }, body) {
   const x = { prod: null, cons: null, src: fillSrc(type, CAP), h: null };
   if (slotWords !== undefined) layout.slotWords = slotWords;
   try {
-    let sab = null;
+    // The callback reads a record through Int32 views, made once: code that is not optimized yet makes a number of 16 B
+    // for each element it reads from a Float64Array, and that would be the test's, not the lane's. `hi`: the word it reads.
+    let sab = null, rec = null, slots = null;
+    const k = type === "f64" ? 2 : 1, hi = k - 1, ints = (v) => new Int32Array(v.buffer, v.byteOffset, v.length * k);
     x.prod = mailbox(pt, layout, { role: "producer", mode: "shared" });
     x.cons = mailbox(ct, layout, { role: "consumer", mode: "shared", onRecord: slotWords === undefined ? (v, off) => {
-      if (sab === null) sab = v.buffer;
-      acc[0] = (acc[0] + v[off]) | 0;
+      if (sab === null) { sab = v.buffer; rec = ints(v); }
+      acc[0] ^= rec[off * k + hi];
     } : (v, off, len, m, at) => {
-      if (sab === null) sab = v.buffer;
-      acc[0] = (acc[0] + v[off] + len + m[at]) | 0;
+      if (sab === null) { sab = v.buffer; rec = ints(v); slots = ints(m); }
+      acc[0] ^= rec[off * k + hi] ^ len ^ slots[at * k + hi];
     } });
     await until(() => x.prod.attached && x.cons.attached, "M9 " + name + " attach");
     if ((slotWords === undefined ? pushAt : pushSlabAt)(x, 0) !== mailbox.OK || x.cons.drain() !== 1) throw fail("the first record was not delivered");
@@ -395,6 +414,31 @@ async function withLane({ name, type, cap = CAP, slotWords, init, op }, body) {
   }
 }
 
+// The rows of a GC lane, { name, use, why? }: `use(body)` builds what it needs, returns
+// `await body(op)` and cleans up; `why` is there for a control only (gcTier()).
+const laneRow = (row, why) => ({ name: row.name, use: (body) => withLane(row, body), why });
+export const M9_GC = [...LANES.map((row) => laneRow(row)), laneRow(BOX, boxWhy), laneRow(OBJECT, dropsWhy)];
+
+/** A frame channel in shared mode; make(op) is the op of the row, op = produce() + read(). */
+const frameRow = (name, make, why) => ({ name, why, use: async (body) => {
+  const [pt, ct] = syncPair(true), layout = { bytes: 8192 };
+  const prod = frameChannel(pt, layout, { role: "producer", mode: "shared" });
+  const cons = frameChannel(ct, layout, { role: "consumer", mode: "shared" });
+  // A byte channel: code that is not optimized yet makes a number of 16 B for each element it reads from a
+  // Float32Array, so this row's own check would allocate. An element of a Uint8Array is a small integer.
+  let v = 0;
+  const fill = (f) => { f[0] = v; };
+  try {
+    if (cons.mode !== "shared") throw fail("the consumer is in " + cons.mode + " mode");
+    return await body(make(() => {
+      v++;
+      const sent = prod.produce(fill), f = cons.read();
+      return sent && f !== null && f[0] === (v & 255) ? 1 : 0;
+    }));
+  } finally { prod.dispose(); cons.dispose(); }
+} });
+export const T6_GC = [frameRow("frame", (op) => op), frameRow("frame box", boxed, boxWhy), frameRow("frame major", collected, majorWhy)];
+
 /** The judged block. Nothing else can run on this thread between the two forced GCs. */
 function block(op, n, out) {
   let i = 0, hits = 0;
@@ -405,19 +449,35 @@ function block(op, n, out) {
   out.hits = hits;
 }
 
+/**
+ * What the gc entries of one window say. `marks`: its first and its last forced GC, 2 when both are there. Between them
+ * every entry counts, a forced one too: only the op can have made it. maxMs: the longest of those.
+ */
+function countGc(entries) {
+  const n = { marks: 0, minor: 0, major: 0, other: 0, maxMs: 0 }, forced = ({ detail }) => (detail.flags & FORCED) !== 0;
+  const first = entries.findIndex(forced), last = entries.findLastIndex(forced);
+  if (first < 0) return n;
+  n.marks = first === last ? 1 : 2;
+  for (const { detail, duration } of entries.slice(first + 1, last)) {
+    n[detail.kind === MINOR ? "minor" : detail.kind === MAJOR ? "major" : "other"]++;
+    n.maxMs = Math.max(n.maxMs, duration);
+  }
+  return n;
+}
+
 async function gcWindow(seen, op, n) {
-  const out = { marks: 0, ops: 0, hits: 0, minor: 0, major: 0, other: 0, turns: 0 };
-  seen.marks = seen.minor = seen.major = seen.other = 0;
+  const out = { ops: 0, hits: 0, turns: 0 };
+  seen.length = 0;
   block(op, n, out);
-  for (; seen.marks < 2 && out.turns < SETTLE_TURNS; out.turns++) await immediate();
+  for (; countGc(seen).marks < 2 && out.turns < SETTLE_TURNS; out.turns++) await immediate();
   for (let k = 0; k < LATE_TURNS; k++) await immediate();
-  return Object.assign(out, seen);
+  return Object.assign(out, countGc(seen));
 }
 
 async function gcRow(isolate, seen, row) {
   const r = { isolate, window: row.name, ran: false, warm: 0, err: "" };
   try {
-    await withLane(row, async (op) => {
+    await row.use(async (op) => {
       for (let events = 1; events !== 0 && r.warm < WARM_MAX; r.warm++) {
         const w = await gcWindow(seen, op, WARM_OPS);
         events = w.minor + w.major + w.other;
@@ -431,23 +491,21 @@ async function gcRow(isolate, seen, row) {
   return r;
 }
 
-/** Every row on this isolate, then the controls. */
-async function gcLane(isolate, report) {
-  const seen = { marks: 0, minor: 0, major: 0, other: 0 };
-  const obs = new PerformanceObserver((list) => {
-    for (const { detail } of list.getEntries()) {
-      if ((detail.flags & FORCED) !== 0) seen.marks++;
-      else if (seen.marks === 1) seen[detail.kind === MINOR ? "minor" : detail.kind === MAJOR ? "major" : "other"]++;
-    }
-  });
+/** Every row of the list on this isolate. */
+async function gcLane(isolate, rows, report) {
+  const seen = [];                             // the gc entries of one window
+  const obs = new PerformanceObserver((list) => { seen.push(...list.getEntries()); });
   obs.observe({ entryTypes: ["gc"] });
   try {
     for (let k = 0; k < LATE_TURNS; k++) await immediate();   // entries of GCs before this lane
-    for (const row of [...ROWS, BOX, OBJECT]) report(await gcRow(isolate, seen, row));
+    for (const row of rows) report(await gcRow(isolate, seen, row));
   } finally {
     obs.disconnect();
   }
 }
+
+/** The list `name` that the file `module` exports, in this thread. */
+const rowsOf = async (module, name) => (await import(pathToFileURL(module).href))[name];
 
 /** The box once more, under L9's gate, which must pass it: it keeps nothing. In the retention child, after L9. */
 function boxReading(isolate) {
@@ -503,30 +561,35 @@ function judgeBox(box) {
   return list.length;
 }
 
-/** The GC lane's reports; returns the number judged, clean rows + controls. */
-function judgeGc(box) {
-  const bad = [], per = (list, f) => list.map(f).join("/");
-  const judge = (name, why) => {
+/**
+ * A GC lane's reports: { got: "<clean>+<controls>" reports judged, gc: what the clean rows collected }. The error it
+ * throws has `gc` too, null when a clean row was not measured.
+ */
+function judgeGc(tag, rows, box) {
+  const bad = [], per = (list, f) => list.map(f).join("/"), gc = { major: 0, minor: 0, maxMs: 0 };
+  let clean = 0, controls = 0, read = true;    // read: every clean row was measured, on each isolate
+  for (const { name, why } of rows) {
     const list = ofWindow(box, name);
-    log("    M9 GC " + name + ": hits=" + per(list, (r) => r.hits) + " minor=" + per(list, (r) => r.minor) +
+    log("    " + tag + " " + name + ": hits=" + per(list, (r) => r.hits) + " minor=" + per(list, (r) => r.minor) +
       " major=" + per(list, (r) => r.major) + " other=" + per(list, (r) => r.other) + " marks=" + per(list, (r) => r.marks) +
       " warm=" + per(list, (r) => r.warm) + " turns=" + per(list, (r) => r.turns));
-    const w = reportsWhy(list, GC_ISOLATES, why);
-    if (w !== "") bad.push(name + ": " + w);
-    return list.length;
-  };
-  let clean = 0;
-  for (const { name } of ROWS) clean += judge(name, gcWhy);
-  const controls = judge(BOX.name, boxWhy) + judge(OBJECT.name, dropsWhy), judged = clean + controls;
-  // 11 rows x 2 isolates
-  if (judged !== 22 || box.length !== 22) bad.push(judged + " reports judged of " + box.length + ", not 22");
-  if (bad.length !== 0) throw fail("M9 GC " + bad.join(" | "));
-  return clean + "+" + controls;
+    const w = reportsWhy(list, GC_ISOLATES, why || gcWhy);
+    if (w !== "") bad.push((why ? "control " : "") + name + ": " + w);
+    if (why) { controls += list.length; continue; }
+    clean += list.length;
+    if (list.length !== GC_ISOLATES || list.some((r) => !r.ran || r.marks !== 2)) read = false;
+    else for (const r of list) { gc.major += r.major; gc.minor += r.minor; gc.maxMs = Math.max(gc.maxMs, r.maxMs); }
+  }
+  if (box.length !== clean + controls) bad.push(clean + controls + " reports judged of " + box.length);
+  if (bad.length !== 0) throw Object.assign(fail(tag + " " + bad.join(" | ")), { gc: read ? gc : null });
+  return { got: clean + "+" + controls, gc };
 }
 
 /** Every leg of the predicates, on literal reports. In torture's own process. */
 export async function m9Models() {
   const P = { isolate: 0, gcFn: true, ran: true, ops: 100000, moved: 102000, bytesPerOp: 0, verdict: "pass", err: "" };
+  const E = (kind, flags = 0, duration = 1) => ({ detail: { kind, flags }, duration }), F = E(MAJOR, FORCED);
+  const counted = (...list) => { const n = countGc(list); return [n.marks, n.minor, n.major, n.other, n.maxMs].join(); };
   const G = { isolate: 0, ran: true, marks: 2, ops: 4000000, hits: 4000000, minor: 0, major: 0, other: 0, err: "" };
   const five = (...ids) => ids.map((isolate) => ({ ...P, isolate }));
   const { port1, port2 } = new MessageChannel(), silent = [];
@@ -534,7 +597,13 @@ export async function m9Models() {
   let late = "";
   try { await take(silent, 1, 20, "silent port"); } catch (e) { late = e.message; } finally { port1.close(); port2.close(); }
 
-  const clean = [probeWhy(P), gcWhy(G), reportsWhy(five(0, 1, 2, 3, 4), 5, probeWhy), boxWhy({ ...G, minor: 41 })];
+  const lane = (p) => {
+    const box = [0, 1].map((isolate) => ({ ...G, maxMs: 2, ...p, isolate, window: "x" }));
+    try { judgeGc("M9 models", [{ name: "x" }], box); } catch (e) { return JSON.stringify(e.gc); }
+    return "passed";
+  };
+  const clean = [probeWhy(P), gcWhy(G), reportsWhy(five(0, 1, 2, 3, 4), 5, probeWhy), boxWhy({ ...G, minor: 41 }),
+    majorWhy({ ...G, major: 1 })];
   const controls = [
     [probeWhy(undefined), "no report"],
     [probeWhy({ ...P, gcFn: false, ran: false }), "gcFn false"],
@@ -548,7 +617,7 @@ export async function m9Models() {
     [gcWhy(undefined), "no report"],
     [gcWhy({ ...G, ran: false, marks: 0 }), "ran false"],
     [gcWhy({ ...G, marks: 0, ops: 0 }), "marks 0 != 2"],
-    [gcWhy({ ...G, marks: 3 }), "marks 3 != 2"],
+    [gcWhy({ ...G, marks: 1 }), "marks 1 != 2"],
     [gcWhy({ ...G, ops: 0, hits: 0 }), "ops 0 != 4000000"],
     [gcWhy({ ...G, hits: 3999999, minor: 1 }), "hits 3999999 != 4000000"],
     [gcWhy({ ...G, minor: 1, major: 1 }), "minor GC in the window"],
@@ -565,6 +634,18 @@ export async function m9Models() {
     [dropsWhy({ ...G, major: 1 }), "failed with 'major GC in the window', not 'minor GC in the window'"],
     [dropsWhy({ ...G, minor: 2 }), "minor 2 < 3"],
     [boxWhy({ ...G, minor: 40 }), "minor 40 < 41 (new space is not 1 MB)"],
+    [majorWhy(G), "passed its predicate (decorative)"],
+    [majorWhy({ ...G, major: 2 }), "major 2 != 1"],
+    // countGc(): marks, minor, major, other, maxMs. A GC before the first forced one or after the last is not the op's.
+    [counted(), "0,0,0,0,0"],
+    [counted(E(MAJOR), F, E(MINOR)), "1,0,0,0,0"],
+    [counted(E(MINOR), F, F, E(MAJOR)), "2,0,0,0,0"],
+    [counted(F, E(MINOR, 0, 2), E(MINOR, 0, 5), E(MAJOR, 0, 3), E(0), F), "2,2,1,1,5"],
+    [counted(F, E(MINOR), F, E(MINOR), F), "2,2,1,0,1"],
+    // What a red lane says it collected: null when a clean row was not measured, which is not 0.
+    [lane({ minor: 1 }), '{"major":0,"minor":2,"maxMs":2}'],
+    [lane({ marks: 0 }), "null"],
+    [lane({ ran: false }), "null"],
     [late, "silent port: 0 of 1 reports in 20 ms (FAIL timeout)"],
   ];
   const bad = clean.map((w, i) => (w === "" ? "" : "clean model " + i + ": " + w))
@@ -572,11 +653,14 @@ export async function m9Models() {
     .filter((w) => w !== "");
   log("    M9 models: clean=" + clean.length + " controls=" + controls.length + " bad=" + bad.length);
   if (bad.length !== 0) throw fail("M9 models: " + bad.join("; "));
-  if (clean.length !== 4 || controls.length !== 30) throw fail("M9 models: " + clean.length + " + " + controls.length + " ran, not 4 + 30");
+  if (clean.length !== 5 || controls.length !== 40) throw fail("M9 models: " + clean.length + " + " + controls.length + " ran, not 5 + 40");
 }
 
-/** The workers of one part: their reports go to `box`, and check() throws once one of them failed or ended. */
-function team(part) {
+/**
+ * Worker threads, each one `entry` with workerData { ...data, isolate, ctl, port }: their reports go to `box`, and
+ * check() throws once one of them failed or ended.
+ */
+export function team(data, entry = SELF) {
   const ctlSab = new SharedArrayBuffer(CTL_WORDS * 4), workers = [], ports = [], box = [];
   let err = null, ending = false;
   return {
@@ -584,8 +668,8 @@ function team(part) {
     check: (what) => { if (err) throw fail(what + ": " + err); },
     start(isolate) {
       const { port1, port2 } = new MessageChannel();
-      const worker = new NodeWorker(SELF,
-        { workerData: { mode: "probe", part, isolate, ctl: ctlSab, port: port2 }, transferList: [port2] });
+      const worker = new NodeWorker(entry,
+        { workerData: { ...data, isolate, ctl: ctlSab, port: port2 }, transferList: [port2] });
       worker.on("error", (e) => { if (!err) err = "worker " + isolate + " error: " + e.message; });
       worker.on("exit", () => { if (!err && !ending) err = "worker " + isolate + " exited early"; });
       port1.on("message", (r) => { box.push(r); });
@@ -604,7 +688,7 @@ function team(part) {
 /** L9 and the box reading, in the retention child. Returns the reports judged, "30+2". */
 export async function m9Retention() {
   if (!SAB_OK) throw fail("M9 L9: no SharedArrayBuffer/Atomics (fail closed)");
-  const { ctl, box, check, start, end } = team("l9"), ends = [];
+  const { ctl, box, check, start, end } = team({ mode: "probe", part: "l9" }), ends = [];
   let side = null, judged = "";
   try {
     for (let isolate = 1; isolate < ISOLATES; isolate++) {
@@ -634,28 +718,33 @@ export async function m9Retention() {
   return judged;
 }
 
-/** The GC lane, in the gc child. Returns the reports judged, "18+4". */
-export async function m9Gc() {
+/**
+ * One GC lane, in the gc child: the list `name` that the file `module` exports, on main and in one worker at the same time.
+ * Throws every bad row, or returns what judgeGc() does.
+ */
+export async function gcTier(tag, module, name) {
   const pin = pinWhy(process.execArgv);
-  if (pin !== "") throw fail("M9 GC: " + pin);
-  if (!SAB_OK) throw fail("M9 GC: no SharedArrayBuffer/Atomics (fail closed)");
-  const { ctl, box, check, start, end } = team("gc");
+  if (pin !== "") throw fail(tag + ": " + pin);
+  if (!SAB_OK) throw fail(tag + ": no SharedArrayBuffer/Atomics (fail closed)");
+  const rows = await rowsOf(module, name), { ctl, box, check, start, end } = team({ mode: "probe", part: "gc", module, name });
   try {
     start(1);
-    await until(() => Atomics.load(ctl, READY + 1) === 1, "M9 GC", check);
+    await until(() => Atomics.load(ctl, READY + 1) === 1, tag, check);
     signal(ctl, GO, 1);
-    await gcLane(0, (r) => { box.push(r); });
-    await take(box, GC_ISOLATES * (ROWS.length + 2), LIMIT_MS, "M9 GC", check);   // + box, object
-    return judgeGc(box);
+    await gcLane(0, rows, (r) => { box.push(r); });
+    await take(box, GC_ISOLATES * rows.length, LIMIT_MS, tag, check);
+    return judgeGc(tag, rows, box);
   } finally {
     await end();
   }
 }
+export const m9Gc = () => gcTier("M9 GC", SELF, "M9_GC");
+export const t6Gc = () => gcTier("T6 GC", SELF, "T6_GC");
 
 // ---------------------------------------------------------------------------
 // Worker side.
 // ---------------------------------------------------------------------------
-async function probeWorker({ part, isolate, ctl: ctlSab, port }) {
+async function probeWorker({ part, isolate, ctl: ctlSab, port, module, name }) {
   const ctl = new Int32Array(ctlSab);
   process.on("exit", () => { Atomics.compareExchange(ctl, ERR, 0, 1 + isolate); });
   const go = (k) => {
@@ -668,8 +757,9 @@ async function probeWorker({ part, isolate, ctl: ctlSab, port }) {
   };
   if (part === "gc") {
     parentPort.on("message", () => {});        // keeps this thread alive until main ends it
+    const rows = await rowsOf(module, name);
     go(1);
-    await gcLane(isolate, (r) => { port.postMessage(r); });
+    await gcLane(isolate, rows, (r) => { port.postMessage(r); });
     return;
   }
   const side = l9Side(isolate, ctl, [{ peer: 0, t: nodeThreadTransport(parentPort), type: typeOf(isolate) }]);
@@ -685,6 +775,7 @@ async function probeWorker({ part, isolate, ctl: ctlSab, port }) {
 }
 
 if (workerData?.mode === "probe") {
+  workerData.mode = "";                        // once per thread, whatever rowsOf() loads
   // Surface as the worker's 'error' event on the main thread (a FAIL there).
   probeWorker(workerData).catch((e) => { process.nextTick(() => { throw e; }); });
 }

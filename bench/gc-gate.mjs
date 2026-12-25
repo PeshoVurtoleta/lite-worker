@@ -14,6 +14,10 @@
  * `stabilize: true` forces a full GC at each steady-phase boundary, so
  * bytesPerOp reports SURVIVING allocation (retention), which is the number that
  * actually matters for a long-running frame loop.
+ *
+ * Collections are not judged here: measureOps() takes its summary before the gc
+ * entries arrive, so a limit on them cannot fail. `npm run torture` counts them for the
+ * shared mode only (T6 GC): the transferable ring allocates by design.
  */
 import { checkOps, measureOps } from "@zakkster/lite-gc-profiler";
 import { readFileSync, statSync } from "node:fs";
@@ -76,7 +80,7 @@ console.log("[1] frame channel -- transferable ring, 10k frames, both directions
   const r = measureOps(roundTrip, { ops: FRAMES, warmup: 2000, stabilize: true });
   transferRate = r.opsPerSec;
   console.log(`      ${r.bytesPerOp === null ? "n/a" : r.bytesPerOp.toFixed(2)} B retained/frame | ${(r.opsPerSec / 1000).toFixed(0)}K frames/s | source=${r.source}`);
-  gateOps("transferable ring retains < 8 B/frame in steady state", r, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
+  gateOps("transferable ring retains < 8 B/frame in steady state", r, { maxBytesPerOp: 8 });
   gate("pool never grows (free <= count after 10k frames)", () => {
     if (prod.free > prod.count) throw new Error(`free=${prod.free} > count=${prod.count}`);
   });
@@ -103,7 +107,7 @@ if (typeof SharedArrayBuffer === "undefined") {
   // per-frame allocation (a fresh view, an envelope) costs 100+ B/op, while the
   // residual here sits at the ~1 B heap-sampling noise floor in BOTH modes. The
   // resolvable difference between the two is throughput, reported below.
-  gateOps("shared mode retains < 8 B/frame in steady state", r, { maxBytesPerOp: 8, maxMajorsPerKOp: 0 });
+  gateOps("shared mode retains < 8 B/frame in steady state", r, { maxBytesPerOp: 8 });
   if (transferRate) {
     console.log(`      shared vs transferable: ${(r.opsPerSec / transferRate).toFixed(2)}x throughput, and zero postMessage traffic`);
   }

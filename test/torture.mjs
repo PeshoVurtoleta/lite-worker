@@ -1,18 +1,19 @@
 // test/torture.mjs -- node --expose-gc test/torture.mjs
 //
-// The lite-worker torture suite. Runs twenty-five tiers in order; prints exactly
+// The lite-worker torture suite. Runs thirty-one tiers in order; prints exactly
 // "ok" to stdout on success (exit 0) and a diagnostic + exit 1 on any failure.
 // Tier progress and the gate summary go to stderr so stdout stays clean.
 // Two child processes take the readings that need V8 flags (this file, entry mode
-// "retention" or "gc"). The retention readings of T3, T6, T9, M9 and MF are taken with no JIT;
-// T3 starts that child, and their lines appear there. M9 starts the other one for its GC lane.
+// "retention" or "gc"). The retention readings of T3, T6, T9, M9, MF and M15 are taken with
+// no JIT; T3 starts that child, and their lines appear there. T6 starts the other one, for T6 GC
+// and for the GC lanes of M9 and M15, and their lines appear under T6.
 //
 // Tiers: T0 (channel laws), T1 (degenerate layouts), T2 (lifecycle abuse), T3
 // (real-thread seqlock, W1), T4 (adversarial backpressure, W2), T5 (differential
-// fuzz, W1), T6 (zero-retention gate), T7 (soak + conservation + leak), T8
-// (lite-gl LAYOUT conformance, W2), T9 (controls), MP (behavioural parity of the
-// live Worker.js against the frozen 1.4.0 copy + its golden trace, with its own
-// in-process dropped++ mutant control and a retention pass -- see
+// fuzz, W1), T6 (zero-retention gate, and T6 GC: no collection in 4,000,000 frames of the
+// shared mode), T7 (soak + conservation + leak), T8 (lite-gl LAYOUT conformance, W2), T9
+// (controls), MP (behavioural parity of the live Worker.js against the frozen 1.4.0 copy +
+// its golden trace, with its own in-process dropped++ mutant control and a retention pass -- see
 // torture/parity-trace.mjs), then the mailbox tiers (decisions/0003, see
 // torture/mailbox.mjs): M1 (L1 uncontended, main + 1 real worker, 4 lanes),
 // M3 (mb-layout conformance + L3 Int32 wrap), M4 (L4 slow consumer, FULL
@@ -34,14 +35,26 @@
 // the gc child; torture/mailbox-alloc.mjs), M10 (L10: bursts into a consumer that wakes by
 // watch(), into one that drains by itself, and into a watched slab lane, on one thread;
 // then a worker producer and a worker consumer under watch(); no burst may leave a
-// waiter asleep; with C10-s; torture/mb-wake.mjs), MF (mpmc() without shared memory: what a
-// job leaves behind on main and on the worker's end, in the retention child; 64 queues from
-// join to dispose(); 4 real threads that exit, are terminated, leave or stop, each job settled
-// once; with eight controls; torture/mpmc-fallback.mjs), MC (the
-// C3 / C3c / C4 SPLICE controls with their twins) and MO (the thread-order checker:
+// waiter asleep; with C10-s; torture/mb-wake.mjs), M11 (mpmc() under a race: main and 4 real
+// threads over every wrap of the ring, recoveries against the claims, the two CAS on DEQ in
+// scripted orders; torture/mq-race.mjs), M12 (mpmc() in scripted orders: a real thread is held,
+// or ends, at one exact step of a job, a recovery or a wake-up; torture/mq-script.mjs), M13 (the
+// deaths of mpmc(): a worker lost at every step of a job, 7 soaks of 12 deaths, and nothing of
+// an old memory left after a recovery or dispose(); torture/mq-death.mjs), MF (mpmc() without
+// shared memory: what a job leaves behind on main and on the worker's end, in the retention
+// child; 64 queues from join to dispose(); 4 real threads that exit, are terminated, leave or stop, each job settled
+// once; with eight controls; torture/mpmc-fallback.mjs), M14 (mpmc() without shared memory, all
+// its rules at once: a ledger on main is compared with the queue after every message, on real
+// threads, with posts that throw, workers that leave or die and jobs given up;
+// torture/mq-fallback.mjs), M15 (mpmc() on shared memory: retention in main + 4 workers, in the
+// retention child, and no collection in 4,000,000 jobs or calls, in the gc child, each with
+// controls; torture/mq-alloc.mjs), MC (the
+// C3 / C3c / C4 SPLICE controls with their twins), MO (the thread-order checker:
 // two threads stepped through every order of their atomic calls and posts, up to a
 // bound on forced switches, posts that throw included, with its own controls;
-// torture/mb-orders.mjs, `npm run orders` for the long rows).
+// torture/mb-orders.mjs, `npm run orders` for the long rows) and MQO (every order of small mpmc()
+// scenarios, recovery included, by a walk over a rewritten copy of its text, with its own
+// controls; torture/mq-orders.mjs, its --long for the long rows).
 // No pending placeholders remain.
 //
 // Every gate ships a T9 control that MUST report failure; a gate that cannot
@@ -75,10 +88,16 @@ import { m6Tier } from "./torture/mb-stamp.mjs";
 import { m7Tier } from "./torture/mailbox-respawn.mjs";
 import { ftTier } from "./torture/frame-tear.mjs";
 import { m2Tier } from "./torture/mailbox-fan.mjs";
-import { m9Retention, m9Models, m9Gc } from "./torture/mailbox-alloc.mjs";
+import { m9Retention, m9Models, m9Gc, t6Gc } from "./torture/mailbox-alloc.mjs";
 import { m10Tier } from "./torture/mb-wake.mjs";
+import { m11Tier } from "./torture/mq-race.mjs";
+import { m12Tier } from "./torture/mq-script.mjs";
+import { m13Tier } from "./torture/mq-death.mjs";
 import { moTier } from "./torture/mb-orders.mjs";
+import { mqoTier } from "./torture/mq-orders.mjs";
 import { mfRetention, mfTier } from "./torture/mpmc-fallback.mjs";
+import { m14Tier } from "./torture/mq-fallback.mjs";
+import { m15Retention, m15Models, m15Gc } from "./torture/mq-alloc.mjs";
 
 // harness.mjs shadows the global URL with a Blob-URL mock, so resolve the entry
 // path via import.meta.resolve rather than `new URL(...)`.
@@ -94,13 +113,15 @@ const LEAK_CYCLES = 4096;
 // T6's reading, shared by its real-thread copy in T3 and two controls in T9. The window is long on purpose: a kept Set
 // allocates only when it grows, so a short window can read near 0 (LEDGER D9).
 const T6_WINDOW = { ops: 100000, warmup: 2000, stabilize: true };
-const T6_LIMITS = { maxBytesPerOp: 8, maxMajorsPerKOp: 0 };
+// No limit on collections here, nor in any other measureOps() gate: maxMajorsPerKOp reads a summary that is taken before
+// the gc entries arrive, so it always read 0 and could not fail (an op that calls gc() passed it). And V8 runs a major
+// collection when it wants to: where an op allocates, its number is only reported (MF). Where nothing is allocated, it is judged (T6 GC).
+const T6_LIMITS = { maxBytesPerOp: 8 };
 const perOp = (b) => (b === null ? "n/a" : b.toFixed(2));   // null: no reading, which is not 0
 
-// Gate metrics collected by T6/T7 for the summary line.
+// Gate metrics collected by T6/T7 for the summary line. Its gc numbers are T6 GC's.
 const metrics = {
   leakSize: 0, findings: 0, warnings: 0,
-  gcMajor: 0, gcMinor: 0, gcMaxMs: 0,
   bytesPerOp: null,                            // until T6 has passed
 };
 
@@ -129,9 +150,9 @@ function fail(msg, op) {
 
 // ---------------------------------------------------------------------------
 // The children, each this file in an entry mode (childMain(), at the end). "retention": every retention() reading
-// of this suite, with no JIT (why: retention(), harness.mjs); T3's T6 leg starts it. "gc": M9's GC lane, with the JIT
-// on and the new space pinned (why: mailbox-alloc.mjs); M9 starts it. The parent starts each one once, proves that its
-// report is complete, and each tier then throws its own gate's reason.
+// of this suite, with no JIT (why: retention(), harness.mjs); T3's T6 leg starts it. "gc": T6 GC and the GC lanes of M9
+// and M15, with the JIT on and the new space pinned (why: mailbox-alloc.mjs); T6 starts it. The parent starts each one
+// once, proves that its report is complete, and each tier then throws its own gate's reason.
 // ---------------------------------------------------------------------------
 const CHILD_MS = 240000;
 // What each child must report. Literals of their own, so that a gate missing in a child's registry is seen.
@@ -146,11 +167,12 @@ const GATES = [
   ["T9 12 B/op", "fail"],
   ["M9 L9", "30+2"],
   ["MF kept", "3+3"],
+  ["M15 L9", "10+5"],
 ];
 // `under` = the tier that starts it. Every child has --expose-gc too.
 const CHILDREN = {
   retention: { under: "T3", flags: ["--no-opt", "--no-maglev", "--no-sparkplug"], gates: GATES },
-  gc: { under: "M9", flags: ["--max-semi-space-size=1"], gates: [["M9 GC", "18+4"]] },
+  gc: { under: "T6", flags: ["--max-semi-space-size=1"], gates: [["T6 GC", "2+4"], ["M9 GC", "18+4"], ["M15 GC", "10+4"]] },
   none: { under: "T9", flags: [], gates: [] },   // T9's control: no such entry mode, so the child must exit 1
 };
 
@@ -691,8 +713,9 @@ async function t5() {
 // ---------------------------------------------------------------------------
 // T6 -- zero-retention gate, both modes, plus the structural pool invariance a
 // heap gate cannot substitute for. Both readings are taken in the retention child.
-// What it cannot see: the judged code is the interpreter's, and what an op allocates
-// and drops is not judged at all (a transfer frame makes a new view on each side).
+// T6 GC, in the gc child: the shared mode allocates nothing (torture/mailbox-alloc.mjs).
+// What it cannot see: the code judged for retention is the interpreter's, and what a frame
+// of the transfer mode allocates and drops (it makes a new view on each side, by design).
 // ---------------------------------------------------------------------------
 function t6Run(typed, mode) {
   const [pt, ct] = syncPair(typed);
@@ -769,10 +792,8 @@ async function t6() {
   log("    T6: read in the retention child, its lines are under T3");
   const g = gate("T6 transfer");
   metrics.bytesPerOp = g.bytesPerOp;
-  metrics.gcMajor = g.major;
-  metrics.gcMinor = g.minor;
-  metrics.gcMaxMs = g.maxMs;
   gate("T6 shared");
+  gate("T6 GC", "gc");
   gate("U2 moved shared");   // A8
   gate("U2 past 2^31 shared");   // W8-E1
 }
@@ -1139,9 +1160,9 @@ async function t9() {
       [pinWhy(["--expose-gc", "--max-semi-space-size=16"]), "--max-semi-space-size=1 is not in process.execArgv"],
     ];
     for (const [mode, name, short, long, empty] of [
-      ["retention", "T6 shared", "9 of 10 gates reported, missing T6 shared", "11 of 10 gates reported, missing none",
+      ["retention", "T6 shared", "10 of 11 gates reported, missing T6 shared", "12 of 11 gates reported, missing none",
         "T6 shared reported '', not 'pass'"],
-      ["gc", "M9 GC", "0 of 1 gates reported, missing M9 GC", "2 of 1 gates reported, missing none",
+      ["gc", "M9 GC", "2 of 3 gates reported, missing M9 GC", "4 of 3 gates reported, missing none",
         "M9 GC reported '', not '18+4'"],
     ]) {
       const { gates } = CHILDREN[mode], why = (r) => childWhy(r, gates);
@@ -1516,11 +1537,12 @@ async function t8() {
   if (SAB_OK) { check(POINT, true, "shared"); check(QUAD, true, "shared"); }
 }
 
-// M9: L9 in the retention child, the models here, then the GC lane in the gc child.
+// M9: L9 in the retention child, the models here, the GC lane in the gc child.
 async function m9() {
   log("    M9 L9: read in the retention child, its lines are under T3");
   gate("M9 L9");
   await m9Models();
+  log("    M9 GC: read in the gc child, its lines are under T6");
   gate("M9 GC", "gc");
 }
 
@@ -1531,9 +1553,19 @@ async function mf() {
   await mfTier();
 }
 
+// M15: what a job keeps in the retention child, the models here, what it collects in the gc child.
+async function m15() {
+  log("    M15 L9: read in the retention child, its lines are under T3");
+  gate("M15 L9");
+  m15Models();
+  log("    M15 GC: read in the gc child, its lines are under T6");
+  gate("M15 GC", "gc");
+}
+
 // ---------------------------------------------------------------------------
 // Entry modes "retention" and "gc"; any other is an error. A gate that throws gives its reason and the next one runs;
-// the exit code is 0 either way, because the report says it. A gate returns { m, rep }, or M9's or MF's count of its reports.
+// the exit code is 0 either way, because the report says it. A gate returns { m, rep }, a GC lane { got, gc },
+// or the count of its reports.
 // ---------------------------------------------------------------------------
 async function childMain(mode) {
   const runs = {
@@ -1548,8 +1580,9 @@ async function childMain(mode) {
       ["T9 12 B/op", t9Twelve],
       ["M9 L9", m9Retention],
       ["MF kept", mfRetention],
+      ["M15 L9", m15Retention],
     ],
-    gc: [["M9 GC", m9Gc]],
+    gc: [["T6 GC", t6Gc], ["M9 GC", m9Gc], ["M15 GC", m15Gc]],
   };
   if (!Object.hasOwn(runs, mode)) {          // one line, no trace: T9 asks for it on every run
     log("    child: unknown entry mode '" + mode + "'");
@@ -1557,16 +1590,15 @@ async function childMain(mode) {
   }
   const gates = [];
   for (const [name, run] of runs[mode]) {
-    const g = { name, got: "", why: "", bytesPerOp: null, major: null, minor: null, maxMs: null };
+    const g = { name, got: "", why: "", bytesPerOp: null, gc: null };
     try {
       const r = await run();
       if (typeof r === "string") g.got = r;
-      else if (r) {
-        const { major, minor, maxMs } = r.m.summary.gc;
-        Object.assign(g, { got: r.rep.verdict, bytesPerOp: r.m.bytesPerOp, major, minor, maxMs });
-      }
+      else if (r?.gc) Object.assign(g, r);
+      else if (r) Object.assign(g, { got: r.rep.verdict, bytesPerOp: r.m.bytesPerOp });
     } catch (e) {
       g.why = e.message || "threw " + e;
+      g.gc = e.gc ?? null;
     }
     gates.push(g);
   }
@@ -1602,9 +1634,15 @@ const TIERS = [
   { name: "M2", run: m2Tier },
   { name: "M9", run: m9 },
   { name: "M10", run: m10Tier },
+  { name: "M11", run: m11Tier },
+  { name: "M12", run: m12Tier },
+  { name: "M13", run: m13Tier },
   { name: "MF", run: mf },
+  { name: "M14", run: m14Tier },
+  { name: "M15", run: m15 },
   { name: "MC", run: mcTier },
   { name: "MO", run: moTier },
+  { name: "MQO", run: mqoTier },
 ];
 
 if (process.argv[2] !== undefined) await childMain(process.argv[2]);   // it exits
@@ -1633,11 +1671,13 @@ if (!failed) {
   if (left.length !== 0) { log("  FAIL: no tier asked for " + left.join(", ")); failed = true; }
 }
 
+// The gc numbers: the clean rows of T6 GC, also when they are why it failed; "n/a" when it was not read.
+const t6Read = reports.gc?.find((g) => g.name === "T6 GC")?.gc;
 log(
   "GATE leak=size " + metrics.leakSize + "/0 findings=" + metrics.findings +
   " warnings=" + metrics.warnings +
-  " | gc major=" + metrics.gcMajor + " minor=" + metrics.gcMinor +
-  " maxMs=" + metrics.gcMaxMs.toFixed(2) +
+  " | gc major=" + (t6Read?.major ?? "n/a") + " minor=" + (t6Read?.minor ?? "n/a") +
+  " maxMs=" + perOp(t6Read?.maxMs ?? null) +
   " | alloc=" + perOp(metrics.bytesPerOp) + " B/op"
 );
 

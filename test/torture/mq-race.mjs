@@ -1,7 +1,7 @@
 // test/torture/mq-race.mjs -- M11, mpmc() under a race: many claims at once, and main's
 // take-back against the claims. Worker.js by its text, real threads through mq-lib.mjs.
 //
-// `npm run torture` does not run this tier yet. By hand: node test/torture/mq-race.mjs
+// By hand: node test/torture/mq-race.mjs
 //
 //   layout   the mirror that every seed and every probe stands on, against real queues.
 //   L6       main pushes to 4 threads, capacity 4, 30,000 jobs from each of 3 ring starts:

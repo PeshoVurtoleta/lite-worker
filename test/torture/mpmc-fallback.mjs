@@ -91,7 +91,7 @@ function control(id, got, want) {
 }
 
 /** h.spawn() with make(source) in place of `new Worker(url)`. The handle and the source are the real ones. */
-function spawnOn(h, make) {
+export function spawnOn(h, make) {
   const W = globalThis.Worker;
   globalThis.Worker = function () { return make(h._source); };
   try { h.spawn(); } finally { globalThis.Worker = W; }

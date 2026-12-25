@@ -3,7 +3,7 @@
 // through mq-lib.mjs, the retention rows over the in-process mock of harness.mjs (a Crew
 // keeps every memory by itself, so it cannot judge that).
 //
-// `npm run torture` does not run this tier yet. By hand: node --expose-gc test/torture/mq-death.mjs
+// By hand: node --expose-gc test/torture/mq-death.mjs
 //
 //   points   5 steps, one death each, inflight 1, the other worker at rest, the result lane
 //            read before terminate(): right after the claim (OWNER is still 0), right after
