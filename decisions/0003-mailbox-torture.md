@@ -66,12 +66,14 @@ needs it is blocked and M3 must say so.
 - **D3.** The slab bitmap layout is documented (C6-s, `slabRestOk`).
   Superseded for SPSC lanes 2026-12-15 (B5a, Q-S1): the slab layout documented is the one of "M3 decisions" D3 below,
   with no bitmap. `slabRestOk` and C6-s are kept for M5's bitmap, if M5 builds one.
+  (2026-12-25, Amendment M5: M5 built none. `slabRestOk`, C6-s and C6-r are void.)
 - **D4.** `Atomics.waitAsync` is looked up at construction or later, never at
   module load, so L10's arm counter can wrap it. (Built, B5b, 2026-12-15: `watch()`
   returns false when it was missing at construction or is missing at the call, and
   each arm reads the live property. Unit tests "B5b A8", controls noCtorCheck,
   noLiveCheck and cachedWait.)
 - **D5.** The MPMC layout is documented at M5.
+  (2026-12-25, Amendment M5: documented in decisions/0002, "Amendment M5".)
 
 ## T-01 -- Files (planned; none created in M2)
 
@@ -115,7 +117,7 @@ needs it is blocked and M3 must say so.
 - `test/torture/mb-firing.mjs` (2026-12-13, a24d22d): the G4 runner (T-06) for
   C1-r and C2-r, and since 2026-12-15 (B6b) C10-r. NOT part of `npm run torture`.
   It refuses C6-r (void for an SPSC slab lane, which has no free bits; kept for M5)
-  with exit 64. Before every set it
+  with exit 64. (2026-12-25, Amendment M5: void for M5 too, there is no bitmap.) Before every set it
   checks itself: the fault forced by hand on one thread, canned reports, a
   silent, a crashed and a hung child, and the correct build in the mutant's
   slot.
@@ -142,7 +144,7 @@ the verdict.
 | L3 | mailbox.mjs, mb-layout.mjs | main + 1 worker | `oracleOk` + TAIL < 0 |
 | L4 | mailbox.mjs | main only | `fullAcctOk`, 0 exhaustion |
 | L5 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs; reverse also mailbox-respawn.mjs (ThreadWorker, withHandle) | main + 1 worker (reverse: one thread per case on a real WorkerHandle) | K (d3: K + 1) delivered (B4, 2026-12-13); d4 on the slab lane L5S: K (B6a, 2026-12-15); reverse `l5rWhy`: j + 1 callbacks, HEAD at start + j, FULL until terminate(), RETIRED after it (2026-12-15) |
-| L6 | mb-stamp.mjs (its own worker entry, mode `stamp`), mb-entry.mjs | main + 1 worker (M5: 4+4) | stamp, in every callback (tier M6, B6a, 2026-12-15; `slabRestOk` is M5's) |
+| L6 | mb-stamp.mjs (its own worker entry, mode `stamp`), mb-entry.mjs | main + 1 worker (M5: 4+4) | stamp, in every callback (tier M6, B6a, 2026-12-15; `slabRestOk` is M5's). (2026-12-25, Amendment M5: `slabRestOk` is void; the MPMC L6 is in tier M11, main pushing to 4 workers) |
 | L7 | mailbox-respawn.mjs, mb-entry.mjs, mb-layout.mjs | main + 3 generations x 1 worker on ONE WorkerHandle; retention: 4096 cycles, in-process mock Worker | per-drain oracle per generation, REST accepted === delivered by the sealed drain, then 0; byes by end; RETIRED after the end; late messages reach no handler (tier M7, 2026-12-15) |
 | L8 | mailbox-death.mjs, mb-entry.mjs, mb-layout.mjs | main + 1 worker | `oracleOk`, `windowBad`, `handshakeWhy` (B4, 2026-12-13) |
 | L9 | mailbox-alloc.mjs | main + 4 workers | one judged reading of 100,000 ops <= 8 B/op, per isolate, on a fixed lane (windows 1-3) and a slab lane (windows 4-6: pushSlab() of len 0..4, slot 4) (T-04) |
@@ -204,7 +206,10 @@ process of torture.mjs (T-04).
   bitmap word)"), 1 producer worker, main consuming. Each slot is stamped with its
   record id and checked all-equal (the T3 shape, `runHostile()` in `test/torture.mjs`).
   `slabRestOk` (popcount at rest) has nothing to count on an SPSC lane and is kept for M5's bitmap, if M5
-  builds one. M5 adds the MPMC CAP 4 queue with 4 x 4 threads. Built here (B5a): the thread legs of
+  builds one. M5 adds the MPMC CAP 4 queue with 4 x 4 threads.
+  (2026-12-25, Amendment M5: no bitmap, so `slabRestOk` is void. The MPMC queue of capacity 4 is
+  built with one pusher, main, and 4 workers: tier M11, `test/torture/mq-race.mjs`, own command.)
+  Built here (B5a): the thread legs of
   test/mailbox-slab-copy.test.js "B5a A1" (36 cells, a producer on a thread); the L6 tier lane is tier M6
   (B6a, 2026-12-15, test/torture/mb-stamp.mjs): id 18, CAP 32, words 2, slotWords 16, i32; record k carries k in every
   word, len 1 + k % 16. A: 32,768 records free-running. B: the worker fills to FULL, main holds the first
@@ -320,6 +325,8 @@ process of torture.mjs (T-04).
   has K = 5, not wrapped, by counts.
 - MPMC (M5): CAS TAIL then exit; a consumer that CASes HEAD then exits. The
   layout is D5.
+  (2026-12-25, Amendment M5: main is the only pusher, so there is no producer death. Workers die
+  at five steps of a job in tier M13, `test/torture/mq-death.mjs`, own command.)
 - Built (B4, 2026-12-13) as tier M5, forward direction first. The worker keeps
   the SAB of its own outgoing `lw:mb:sab` in a local variable (it wraps its
   transport's `post`); there is no `self.__mbTap`. The raw record holds the
@@ -460,11 +467,11 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C3 | SPLICE | `(a-b)\|0` replaced by `<`, run on L3's schedule, single thread (B3-L, 2026-12-13: the push compares are `>>> 0` on A_CACHE and A_WRAP; the `<` mutant is cut from A_WRAP, the HEAD re-read; A_CACHE has C3c) | `oracleOk` (wrap) | DETERMINISTIC |
 | C3c | SPLICE (B3-L, 2026-12-13) | A_CACHE made `if (((t - i32[34]) \| 0) === cap) {`: the HEAD re-read happens only when the copy is exactly CAP behind, so a copy that lags by more (word 34 = 0 beside a TAIL near 2^31) never reloads and an unread record is overwritten | `oracleOk` | DETERMINISTIC |
 | C4 | SPLICE | the FULL return removed | `fullAcctOk` | DETERMINISTIC |
-| C5-s | MODEL (M5) | racy MPMC claim interleaving | `oracleOk` (exactly-once results) | DETERMINISTIC |
-| C5-r | SPLICE (M5) | load + store claim in L6, 4 x 4 | `oracleOk` dup / missing | after G4 |
-| C6-s | MODEL | writer loads the bitmap word, the real drain frees a slot, the writer stores word\|bit; popcount ends at 1 | `slabRestOk` | DETERMINISTIC. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. |
-| C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. Their place on the slab lane: two splices, headFirst (HEAD stored before the callback) and sealFrees (the seal moves HEAD up to TAIL). headFirst: tier MO row sSteady1, control sHeadFirst; sealFrees: test/mailbox-slab.test.js "A2 row 2". L6's stamp check on them: tier M6 (B6a, 2026-12-15), the consumer on main spliced, N 2,048: headFirst fails on the stamp with the held record bad and hold code 0 ("stamp: record 2048 carries id 2080" in 6 of 6 runs; the phase-A race never fired); sealFrees fails with exactly "stamp: record 2080 carries id 2112", seal codes 0,0,0,0. |
-| C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC |
+| C5-s | MODEL (M5) | racy MPMC claim interleaving | `oracleOk` (exactly-once results) | DETERMINISTIC. (2026-12-25, Amendment M5: stands as `claimLoadStore`, a scripted order on an edited `Worker.js`, tier M11; own command) |
+| C5-r | SPLICE (M5) | load + store claim in L6, 4 x 4 | `oracleOk` dup / missing | after G4. (2026-12-25, Amendment M5: rate NOT measured; open) |
+| C6-s | MODEL | writer loads the bitmap word, the real drain frees a slot, the writer stores word\|bit; popcount ends at 1 | `slabRestOk` | DETERMINISTIC. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. (2026-12-25, Amendment M5: void, there is no bitmap) |
+| C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. Their place on the slab lane: two splices, headFirst (HEAD stored before the callback) and sealFrees (the seal moves HEAD up to TAIL). headFirst: tier MO row sSteady1, control sHeadFirst; sealFrees: test/mailbox-slab.test.js "A2 row 2". L6's stamp check on them: tier M6 (B6a, 2026-12-15), the consumer on main spliced, N 2,048: headFirst fails on the stamp with the held record bad and hold code 0 ("stamp: record 2048 carries id 2080" in 6 of 6 runs; the phase-A race never fired); sealFrees fails with exactly "stamp: record 2080 carries id 2112", seal codes 0,0,0,0. (2026-12-25, Amendment M5: C6-r is void, there is no bitmap) |
+| C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC. (2026-12-25, Amendment M5: stands as `noDedupe` in tier M12, rows "live window" and "two deaths"; own command) |
 | C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, the W-10 control in `t9()` | mode === "transfer" | DETERMINISTIC |
 | C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `t9Read()`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
 | C10-s | MODEL | writer reads ARMED before the real consumer arms, stores TAIL and skips notify; the stranded probe returns 1. Positive half: re-load after the TAIL store; probe returns 0 (built in tier M10, 2026-12-15: stale 1, reload 0, and `early`, ARMED read before the store but after the arm, 0; without a probe 0 / 1 / 1 of 1 delivered after 64 turns, and a notify by the test then delivers the stale one) | `wakeOk` | DETERMINISTIC |
@@ -492,7 +499,8 @@ and C10 each have -s and -r twins. C3, C3c, C4, C7, C8, C9, C11 have no
 real-thread twin.
 
 C5-r and C6-r are L6's contention witnesses (`RESEARCH.md` 4.4): a scripted
-twin cannot replace them. (B5a, 2026-12-15: C6-r is void for an SPSC slab lane; M5 may need it.) Precedent, not a firing rate: `RESEARCH.md` 7.2's
+twin cannot replace them. (B5a, 2026-12-15: C6-r is void for an SPSC slab lane; M5 may need it.)
+(2026-12-25, Amendment M5: C6-r is void, M5 has no bitmap.) Precedent, not a firing rate: `RESEARCH.md` 7.2's
 racy control (3 producers x 500 k) delivered 228, with 38 violations and
 1,499,772 missing (Apple M4 Pro, Node v26.8.2, load ~2.6-2.9, one run,
 PRELIMINARY).
@@ -529,6 +537,7 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   2.34 and 2.40), `Worker.js` 81ce2778, runner 7819ed79. Both fired 100/100 on
   the mutant and 0/100 on the correct build, 0 INVALID: DETERMINISTIC. The
   guess above was wrong for C2-r. C5-r and C6-r are still not measured.
+  (2026-12-25, Amendment M5: C5-r is still not measured; C6-r is void.)
   (History: push() changed after that build, B3-L. Cite the next measurement.)
 - Measured again 2026-12-15, after the "retired" outcome (2026-12-14) and on the
   engine of cbc2f4b: C1-r and C2-r, N = 100, 3e5 ops, one set each on a private copy
@@ -1234,6 +1243,21 @@ tests in test/mailbox.test.js have those: "PR-1 A16", "PR-1b A23", "PR-1b A26"; 
 re-entrant fuzz is a review script, not in the repo); more than two threads, two
 transports. (The slab is walked since B5a and waiting since B5b, 2026-12-15, on the
 rows named above.)
+
+## Wave 10 note (2026-12-25): the tiers of mpmc()
+
+"Own command" below: `npm run torture` does not run it on 2026-12-25 (a later unit moves them).
+
+| Tier, file | Holds | Started by | Cannot see |
+|---|---|---|---|
+| MF, test/torture/mpmc-fallback.mjs | mode "transfer": what a job keeps, 64 queue cycles, 4 threads with deaths | `npm run torture` | garbage rate, optimized code in `kept`, a leak of 8 B per job or less, a browser |
+| M11, test/torture/mq-race.mjs | many claims at once; take-back against claims | own command | a race this host's timing never makes, weak memory, a dying worker that holds a job |
+| M12, test/torture/mq-script.mjs | one scripted interleaving per row, on real threads | own command | orders that no row scripts |
+| M13, test/torture/mq-death.mjs | a death at each step of a job, leave, soak, old memories and dispose() | own command, with `--expose-gc` | a death between two plain writes, a browser, maxReissues, a recovery that fails |
+| MQO, test/torture/mq-orders.mjs | the orders of small scenarios over the real text, recovery included | own command | mode "transfer"; `bound` rows stop at that many forced switches |
+| model, test/tools/mq-model.mjs | the design as a model, all states | own command | a slip in the text of Worker.js; mode "transfer" |
+
+Each file's header says the whole of it. C5-r has no measured rate; C6 is void (no bitmap).
 
 ## Open items (the plan is silent; not decided here)
 

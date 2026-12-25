@@ -28,6 +28,8 @@ decisions/0002 M-11. The license check at the source (E2) passed on 2026-10-18
 (maintainer, at 1024cores.net; that site has lapsed since, use the archived page).
 Single-producer lanes credit Leslie Lamport's SPSC ring (1983) and Paul
 Adenot's `ringbuf.js`.
+(2026-12-25, Amendment M5: `mpmc()` is built and unreleased. The source header of `Worker.js`
+names him and carries his notice; README, llms.txt and CHANGELOG come with its docs unit.)
 
 ## Settled
 
@@ -40,6 +42,8 @@ them is `decisions/0002-mailbox.md` (M-01 to M-12).
   set, separate from `createWorkerSet` (never-steals law stays). Answers pool
   S-D4 (pool's own session). `../Research/SUMMARY.md` section 5 still holds:
   never MPMC for N workers -> main.
+  (2026-12-25, Amendment M5: `mpmc()` and `ctx.mpmc()` are public, so "consumed only by" is
+  superseded; the pool's set is the first planned consumer.)
 - **M-D3** `Atomics.waitAsync` feature-detected on main, per-frame drain
   otherwise; both paths gated. **M-D3a** A worker never blocks in
   `Atomics.wait`; without waitAsync its drain is caller-driven (no library
@@ -124,6 +128,7 @@ From `RESEARCH.md` section 3:
   (`../Research/SUMMARY.md` section 5). Recovery (decisions/0002 M-10): retire
   the generation (queue + slab), re-issue unsettled jobs, dedupe results by
   job id: exactly-once results, at-least-once execution.
+  (2026-12-25, Amendment M5: the generation is one SAB, not queue + slab.)
 - **Fixed records** of W words, **Int32 or Float64 per lane** (8-byte
   aligned). FULL is a returned result, never a silent drop or an unbounded
   buffer.
@@ -131,6 +136,7 @@ From `RESEARCH.md` section 3:
   the slot is the record's ring position, with no bitmap (decisions/0002, amended
   2026-12-15). MPMC (M5) decides about a bitmap slab (`sab-alloc.mjs` shape) on its
   own. TLSF stays on hold.
+  (2026-12-25, Amendment M5: decided, no bitmap and no slab.)
 - **Transfer fallback stays lossless and bounded**, negotiated like
   `frameChannel` (its mode negotiation and real-SAB-only guard) behind a fail-closed
   `lw:mb:*` handshake (decisions/0001, W-10); FULL is kept by a credit window
@@ -166,8 +172,11 @@ From `RESEARCH.md` section 3:
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 (`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
 `test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
-`test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`; 890 tests),
-`npm run torture` (`node --expose-gc test/torture.mjs`, 24 tiers) and `npm run import-audit`
+`test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`, `test/mpmc.test.js`,
+`test/mpmc-worker.test.js`, `test/mpmc-recovery.test.js`, `test/mpmc-fallback.test.js`,
+`test/mpmc-fallback-mutants.test.js`; 1,496 tests at bf69be2: the count of the gate logs of 2026-12-25, run at
+ff0a7fd; bf69be2 adds no test),
+`npm run torture` (`node --expose-gc test/torture.mjs`, 25 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
 
@@ -203,8 +212,9 @@ M-12; design in decisions/0003:
   (`test/tools/import-audit.mjs`) must read CLEAN on `Worker.js`, with a
   must-fail control on every run (a copy with one added global write reads
   DIRTY). Node 24 / 26 / 27 only; NO-VERDICT is a FAIL.
-- Size: `npm run gate`, a script of its own, fails when `Worker.js` is over 160 KiB
-  as shipped (maintainer, 2026-12-21; it was 128 KiB from 2026-12-15, and 40 KiB before the mailbox). Hosted
+- Size: `npm run gate`, a script of its own, fails when `Worker.js` is over 224 KiB (229,376 bytes)
+  as shipped (maintainer, 2026-12-25; it was 208 KiB from 2026-12-22, 160 KiB from 2026-12-21,
+  128 KiB from 2026-12-15, and 40 KiB before the mailbox). Hosted
   CI does not run it (LEDGER C3 says why).
 
 STATISTICAL tier: none. No timing claim is gated (maintainer, 2026-12-16, Q-T1). Measured
@@ -213,6 +223,7 @@ once per release under `quiet-lock.mjs`, and REPORTED:
 - Interleaved A/B against `postMessage`, K rounds, with the host's state.
 - C5-r / C6-r (M5; firing rates, not timing; not measured yet): if they miss 100/100 after
   tuning, K = 5, HOST exit 2.
+  (2026-12-25, Amendment M5: C6-r is void, there is no bitmap; C5-r is not measured.)
 - CPU time reported next to messages/s.
 - A browser run as well as Node.
 
@@ -250,6 +261,10 @@ in a later minor.
 6. **M5:** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for
    the opt-in lite-worker-pool pull-mode set (M-D2a; the pool builds that set
    in its own session).
+   (2026-12-25, Amendment M5: built on `main`, unreleased. Left: docs, browser rows, audit,
+   release.)
+7. After M5, an engine unit of its own: `mailbox()` positions wrap at 2^30 (LEDGER F39).
+   Beside it a small one: `produce()` inside a `fill()` of its own `frameChannel` (LEDGER F42).
 
 ## Doc errata found during the research
 

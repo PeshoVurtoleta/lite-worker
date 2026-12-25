@@ -34,6 +34,8 @@ Track M adds a lossless, bounded, allocation-free mailbox. The research is
 - **M-D1** placement in lite-worker (M-01).
 - **M-D2** SPSC lanes AND Vyukov MPMC; **M-D2a** MPMC only for a NEW opt-in
   pool pull-mode set (M-02).
+  (2026-12-25, Amendment M5: `mpmc()` is a public export; the pool set is its first planned
+  consumer.)
 - **M-D3** waitAsync feature-detected on main, per-frame drain otherwise;
   **M-D3a** caller-driven drain in a worker without waitAsync (M-07).
 - **M-D4** first consumer: lite-worker-pool `createWorkerSet`, both
@@ -43,6 +45,7 @@ Track M adds a lossless, bounded, allocation-free mailbox. The research is
   per lane (M-06).
   Amended 2026-12-15 (B5a, wave 4; Q-S1, ruled 2026-12-13): an SPSC lane has no bitmap.
   The slot of a record is its ring position. M5 (MPMC) decides about a bitmap on its own.
+  (2026-12-25, Amendment M5: decided, no bitmap and no slab.)
 - **M-D6** the transfer fallback keeps FULL via a credit window (M-08).
 - **E1** the `Worker.js` line of `llms.txt` listed `WorkerHandle` as a runtime export; it is
   declared only in `Worker.d.ts`, not exported at runtime. Fixed now under CHANGELOG `[Unreleased]`; no
@@ -74,6 +77,8 @@ names that package as the home of a SAB SPSC ring).
   results come back on the per-worker SPSC lanes.
 - `createWorkerSet` keeps its never-steals law (`WorkerPool.js:390-392`):
   work never moves between per-worker lanes.
+- (2026-12-25, Amendment M5: the "Consumer" cell and "1..N" producers of the MPMC row are
+  superseded: `mpmc()` is a public export, and main is its only pusher.)
 - MPMC ships ONE body: Vyukov's exact protocol, CAS on both ends. A single
   producer pays one uncontended CAS; that keeps one copy of the hot bytes and
   exact credit to the published algorithm. No SPMC / MPSC special case.
@@ -215,6 +220,9 @@ the design question for M5, where N consumers free: the producer is the only all
 SPSC "return" lane would need N of them, and a CAS fails only when a free cleared a bit in that word
 since the load.
 
+(2026-12-25, Amendment M5: that question is closed. The payload of `mpmc()` lies in its job
+table: no bitmap, no slab.)
+
 - **Granularity (M-D5c, settled 2026-10-18).** One slab per (producer, lane).
   Main gets one slab per main -> worker lane: a dead worker's slab retires
   with its lane, and no zombie `Atomics.and` from a browser `terminate()`
@@ -223,7 +231,9 @@ since the load.
 - **Slots.** (Replaced 2026-12-15, B5a.) Slot size is fixed per slab: `slotWords` elements, exactly.
   One slot per ring position, so exhaustion cannot happen while FULL is checked first (code 2 is
   reserved). SPSC only; M5 decides about a bitmap.
+  (2026-12-25, Amendment M5: M5 decided: none.)
 - TLSF stays on hold. The contended-lane control (C6) applies to M5; its SPSC part is void (M-12 C6).
+  (2026-12-25, Amendment M5: C6 is void for M5 too: there is no bitmap.)
 
 ## M-07 -- Wake-up (M-D3, M-D3a, G2)
 
@@ -402,6 +412,10 @@ caller-visible settlements and REPORTS re-executions; raw queue counts are
 not the oracle. Owner granularity (a per-claim owner column vs coarse
 per-generation) is decided at M5, measured by the re-execution count.
 
+(2026-12-25, Amendment M5: the generation is ONE SAB; step 3 is the caller's, before
+`terminate()`; the handshake is `lw:mq:gen`, not `lw:mb:gen`. Owner granularity is decided: one
+OWNER word per job, set per claim. See the amendment.)
+
 ## M-11 -- Credit + license (E2)
 
 - **Algorithm.** The MPMC is Dmitry Vyukov's bounded MPMC queue (per-cell
@@ -419,6 +433,7 @@ per-generation) is decided at M5, measured by the re-execution count.
   his notice goes in the source header and a README NOTICE section. Either
   way the source header, README, llms.txt and the CHANGELOG entry that
   introduce the structure name him and link his page.
+  (2026-12-25, Amendment M5: the notice is in the source header of `Worker.js`.)
 
 ## M-12 -- M2 torture design
 
@@ -447,6 +462,8 @@ Lanes:
   timing; shipped code carries no test hooks. DETERMINISTIC.
 - **L6** contended: an MPMC tiny ring (N x N) and a 32-slot slab (every slot
   in one bitmap word, `RESEARCH.md` 4.4). DETERMINISTIC.
+  (2026-12-25, Amendment M5: the MPMC ring has one pusher, main, so it is 1 x N; there is no
+  MPMC slab. Tier M11, `test/torture/mq-race.mjs`, run by its own command.)
   (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's
   L6 is built since: tier M6, B6a, 2026-12-15.)
 - **L7** respawn: fresh generation, old-gen writes ignored, push after retire
@@ -498,12 +515,16 @@ Controls (each must make its gate fail):
   `RESEARCH.md` 7.2's racy control (3 producers x 500 k) delivered 228,
   with 38 violations and 1,499,772 missing (Apple M4 Pro, Node v26.8.2,
   load ~2.6-2.9, one run, PRELIMINARY).
+  (2026-12-25, Amendment M5: gated today by a scripted order, `claimLoadStore` in tier M11; the
+  firing rate of a real-thread C5 is not measured.)
 - **C6** plain read-modify-write instead of CAS on the slab bitmap, in L6
   (real threads, probabilistic; `sab-alloc.mjs` already has a `racy` mode).
   Tier pending M2 firing rate. (SPSC part changed by B5a, 2026-12-15, see 0003 T-02: void for a
   slab lane, kept for M5.)
+  (2026-12-25, Amendment M5: void for M5 too: `mpmc()` has no bitmap.)
 - **C7** MPMC recovery without job-id dedupe: an injected duplicate result
   must double-settle. DETERMINISTIC.
+  (2026-12-25, Amendment M5: gated by `noDedupe` in tier M12, `test/torture/mq-script.mjs`.)
 - **C8** a spoofed `lw:mb:sab` handshake (plain ArrayBuffer, matching
   layout) must leave the consumer on the fallback. DETERMINISTIC.
 - **C9** a drain that retains an allocation per message must fail L9.
@@ -525,6 +546,8 @@ rounds, a HOST verdict that exits 2).
   Built and reserved: `lw:mb:sab`, `lw:mb:hello`, `lw:mb:rec`, `lw:mb:ack`,
   `lw:mb:nak`, `lw:mb:bye` (the fields are in Amendment PR-1, "Messages", and
   Amendment B3b-2). Designed, not built: `lw:mb:gen` (M-10).
+  (2026-12-25, Amendment M5: `lw:mb:gen` is not built and not planned here; `mpmc()` has
+  `lw:mq:gen`.)
 - Every claim is tiered: correctness, parity and allocation counts are
   DETERMINISTIC; throughput is STATISTICAL (M4, once per release, quiet host)
   (2026-12-16, Q-T1: no timing gate; REPORTED only);
@@ -1232,3 +1255,154 @@ A throw on entry to `serve()` leaves the offer of the producer already served wa
 adopted as a new producer, its count set back to 0. `adopt()` now tells it from a newer one.
 `dispose()` in that state posts its bye. Scope (Q-F24-2, 2026-12-22): this and the failed views.
 Not covered: LEDGER F30 to F35. Tests W9-F24-1 to 10.
+
+## Amendment M5 (2026-12-25): mpmc(), the pull-mode queue with recovery
+
+Where this amendment and M-02, M-06, M-10, M-11 or M-12 above differ, this amendment holds.
+
+**State.** Built on `main` in five commits: c047a70 (main's end), 5cbf80d (the worker's end),
+a81ca0b (recovery), 264bf81 (the stack limit), 6c0c679 (without shared memory). `mpmc()` is
+UNRELEASED: no published version has it.
+
+**Surface.** `mpmc(layout, options)` is a public export and `ctx.mpmc(layout, options)` is the
+worker's end (maintainer, 2026-12-22). There is no `handle.mpmc()`; main attaches a handle with
+`queue.join(handle)`. M-D2a's "consumed only by the pool's pull-mode set" is superseded; that set
+stays the first planned consumer. `mailbox()` is unchanged.
+
+- Main is the only pusher (M-02): one queue per set of workers. Results come back on one SPSC
+  `mailbox()` lane per worker, which the caller builds, with the ticket in the record; the caller
+  hands the ticket to `settle()`.
+- Layout: `capacity` a power of two in [2, 65536], `words` >= 1, `type` "i32" (default) or "f64",
+  the shared memory at most 2^30 bytes. Options: `id` in [0, 2^30 - 1]; on main `mode` and
+  `maxReissues` (an integer >= 0; omitted: no limit); in the worker `onJob`, `inflight`
+  (1 .. capacity, default 1) and `wake`.
+- `push()` returns 0, 1, 3 or 4, the values of `mailbox.OK`, `FULL`, `SLOT_TOO_SMALL` and
+  `RETIRED`. `mpmc` and `ctx.mpmc` carry no constants of their own.
+- The queue's `mode` is "shared" or "transfer", fixed at construction, never "auto". The worker's
+  end has no `mode` option or property: it learns the mode from main. A worker that cannot attach
+  to the memory refuses it and is not counted in `workers`.
+- `onJob(view, offset, length, ticket)` returns `undefined` (finished) or `true` (still running,
+  `done(ticket)` later). Anything else, a Promise too, ends the watch and throws an error that
+  names `done(ticket)`; the job stays held as still running. If `done()` was called inside
+  `onJob`, the return value is ignored.
+- A throw in `onJob` ends the watch. The job stays held and comes again, first, at the next
+  `drain()` or `watch()`; the handler then sees what it wrote into the view before the throw.
+  It is no death: `maxReissues` does not count it.
+
+**Shared memory** (one SharedArrayBuffer per generation; indexes are Int32 words unless a byte is
+said). decisions/0003 D5 points here.
+
+| Part | Where | Content |
+|---|---|---|
+| header | words 0, 32, 64, 96, 128 | DEQ, ENQ, EPOCH (futex word), WAITERS, STATE (0 live, 1 sealed); 128 B apart |
+| header, cold | words 129 to 132 | CAP, WORDS, TYPE (0 i32, 1 f64), GEN (stored last, from 1) |
+| cell of position p | word 160 + 2 x (p & (CAP - 1)) | seq; the ticket in the next word |
+| job table | byte T = (640 + 8 x CAP + 127) & ~127 | one slot per stride = 8 + ((WORDS x elt + 7) & ~7) bytes, elt 4 or 8 |
+| slot | bytes + 0, + 4, + 8 | OWNER, LENGTH, payload; the whole memory is rounded up to 128 |
+
+The ring is Vyukov's: CAS on both ends, seq = p means free for the push of p, p + 1 means the
+cell holds p's ticket. Positions, seq values and EPOCH stay in [0, 2^30): a step is
+`& 0x3FFFFFFF`, a comparison `((a - b) << 2) >> 2`.
+
+**Ticket.** slot | use << log2(CAP), always below 2^30. It comes back after 2^30 / CAP uses of
+its slot (1,048,576 at capacity 1024; 16,384 at 65536). A duplicate that arrives later than that
+settles the wrong job; in shared mode a new job that gets the value a worker still holds is taken
+for that one and not run; and `maxReissues` is counted per ticket value, so a new job with the same value
+can inherit the old count (not once another job of that slot was counted in between). Accepted limit.
+
+**Payload.** It lies in the job table, in the slot the ticket names. There is no slab and no
+bitmap: M-06's open question is closed and C6 is void. Main also keeps every payload in a table
+of its own that no worker sees, and a job is issued again from there: a handler may write into
+the view it gets.
+
+**Recovery**, against M-10's five steps. It starts at the handle's `terminate()`, or when a
+worker's end says it has left (also when an end that may hold a job refuses a later memory, or a
+`join()` throws after an end got the memory). Main allocates the new memory first.
+
+1. Seal. The generation is one SharedArrayBuffer, not a queue SAB plus a slab SAB. It is never
+   reused, and main writes nothing into its job table after the seal.
+2. Take back what no worker has claimed, by claiming it.
+3. Draining the published results is the CALLER's step, before `terminate()`. The engine does not
+   read the result lane. Each result left in it can cost another execution; a late one goes
+   through `settle()`.
+4. One OWNER word per job (per-claim owner: M-10's open choice). A worker stores its id after
+   the claim and -id, the finished mark, when it no longer reads the slot. An unsettled job whose
+   owner or mark names a live worker is KEPT: written to the new table, not into the ring. Any
+   other, OWNER 0 included, is issued again. Taken-back jobs go first into the new ring, in their
+   order; issued-again ones behind them.
+5. The survivors get the new memory with `lw:mq:gen` (not `lw:mb:gen`), and nobody waits for
+   them. If the allocation fails, the old memory is not sealed and the survivors go on with its
+   ring; the recovery is owed and tried again by the next `push()` (1 while it fails), `join()`
+   (which throws the error), `terminate()` or `left`.
+
+Execution is at least once; `settle()` takes the first result of a job and counts later ones in
+`dupes`, inside the window of the ticket above.
+
+**Losses.** A worker's end that leaves (`dispose()` in the worker) is a loss: it writes no mark,
+and main recovers as for `terminate()`. `maxReissues` counts a job when a `terminate()` found its
+owner dead or 0; a take-back and a leave do not count. At the limit the job is GIVEN UP: not put
+into a ring again, still `pending`, its ticket returned once by `takeExhausted()`; a result or
+`settle(ticket)` ends it. The queue sees no death but `terminate()` and the end's `dispose()`:
+where a worker can end by itself, call `terminate()`. A join ends at `terminate()`: join again
+after `spawn()`.
+
+**Transport contract.** A `post()` that throws must have delivered nothing. A `left` whose
+`post()` throws (the worker end's `dispose()` throws then) does not reach main, which learns of
+the loss only by `terminate()`.
+
+**Wake-up** (shared). Main publishes, then loads WAITERS; if it is not 0 it bumps EPOCH and
+notifies one. A worker adds 1 to WAITERS, reads EPOCH, looks at the ring and at STATE again and
+waits with `waitAsync`. A bump is one load and ONE `compareExchange` to the next value below
+2^30, with no retry (a failed CAS means somebody else has moved EPOCH). No `Atomics.add`: it
+does not wrap at 2^30, and past 2^30 the value it returns is a heap number on an engine with
+31-bit small integers. A wake that comes to nothing is passed on to another sleeper (the baton).
+A pass of `watch()` gives the thread back after 128 looks at the ring: jobs, not time. `watch()`
+is false, in both modes, with `wake: "manual"` and without `Atomics.waitAsync`, and the caller
+drives `drain()`.
+
+**Without shared memory** (mode "transfer"). Main keeps the jobs, posts each with a copy of its
+payload to an end that wants jobs and has a free place, and MAIN counts the places. The end says
+`want`, `stop`, `done` and `back`. What differs from shared mode:
+
+- `held` is always 0; the view is a copy per job and `offset` is 0; a lost worker's jobs go to
+  the back of main's queue.
+- A first `drain()` normally returns 0: it says it wants jobs.
+- A hand-driven end that stops calling keeps up to `inflight` jobs until `drain()`,
+  `unwatch()`, `dispose()` or its death; a job whose `onJob` threw stays until `drain()`,
+  `watch()`, `dispose()` or its death.
+- `maxReissues` also counts a job that was posted and not started.
+- `push()` tries waiting jobs again also when it returns 1.
+- A `done`, `stop` or `back` whose `post()` threw is still owed. It goes out at the next
+  `done()`, `drain()`, `unwatch()` or successful `watch()`, before any job runs: call again.
+
+**Main's `dispose()`.** Unsettled jobs are given up: `push()` returns 4, `settle()` false,
+`pending` null, `held` 0, `join()` throws, and main tells the ends in the workers, which are then
+over for good (`attached` and `watching` false).
+
+**Messages.** `lw:mq:*` is reserved. Worker to main: `lw:mq:hello`, `lw:mq:no`, `lw:mq:left`,
+`lw:mq:want`, `lw:mq:stop`, `lw:mq:done`, `lw:mq:back`. Main to worker: `lw:mq:join`,
+`lw:mq:gen`, `lw:mq:end`, `lw:mq:job`.
+
+**Credit and license** (M-11). The ring is Dmitry Vyukov's bounded MPMC queue. `put()` is a
+statement by statement counterpart of his `enqueue()`, the claim step of his `dequeue()`, so
+his BSD notice is in the source header of `Worker.js`. The README NOTICE section, and the credit
+in README, llms.txt and CHANGELOG, come with the docs of `mpmc()`.
+
+**Rulings** (maintainer).
+
+- 2026-12-22: the ticket limit is accepted and documented; `maxReissues` exists and is off by
+  default; main keeps a copy of each payload; tickets stay below 2^30; an async `onJob` gets a
+  clear error; a handler that writes and then throws is a documented limit; `mpmc()` and
+  `ctx.mpmc()` are public.
+- 2026-12-23: ring positions wrap at 2^30; the license notice is taken from the archived page.
+- 2026-12-25: the `Worker.js` size limit is 224 KiB (229,376 bytes).
+
+**Not covered.**
+
+- Weak memory: a model (`test/tools/mq-model.mjs`) and an order walk
+  (`test/torture/mq-orders.mjs`) assume sequential consistency and report a plain access that no
+  Atomics pair orders. Nothing weaker is walked, and no hardware run is built to provoke a
+  reordering.
+- The stack limit: open in shared mode (LEDGER F44); engines other than V8 not looked at.
+- Browsers with two real ends (planned).
+- Several pushers: main is the only one, so no test on the public build can fail its ENQ CAS.

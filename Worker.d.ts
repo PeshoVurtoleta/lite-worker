@@ -134,6 +134,13 @@ export interface WorkerContext {
    */
   readonly mailbox: ContextMailbox;
 
+  /**
+   * Build the worker's end of a pull-mode queue of main: this worker takes jobs
+   * when it is free. Main's end is the {@link mpmc} export, with the same layout
+   * and `id`. There are no code constants here.
+   */
+  readonly mpmc: ContextMpmc;
+
   /** Terminate this worker from the inside (`self.close()`). */
   close(): void;
 }
@@ -246,7 +253,8 @@ export interface WorkerHandle {
    * {@link WorkerHandle.spawn} again to restart. If it throws (the Worker's own terminate(),
    * say), call it again: the next call does what this one did not reach. Of the canvas
    * two things stay: a listener whose own removal threw, and the listeners of an adoption
-   * that an adoptCanvas() inside the call that threw had replaced.
+   * that an adoptCanvas() inside the call that threw had replaced. The jobs of this
+   * worker in a joined {@link mpmc} queue go to the others; after spawn(), join again.
    */
   terminate(): this;
   /**
@@ -361,6 +369,10 @@ export interface ProducerFrameChannel extends FrameChannelBase {
    * simply superseded in place. Either way nothing queues. In shared mode it returns `false`
    * only after dispose(), or with `mode: "shared"` once a `mode: "transfer"` consumer has refused the
    * memory, until some consumer has taken it.
+   *
+   * Do not call `produce()` of the same channel inside `fill`, directly or through a
+   * callback: in shared mode a consumer can then read a frame that is a mix of the
+   * two, and `torn` does not count it.
    */
   produce(fill: (view: Float32Array | Uint8Array, buffer: ArrayBuffer | SharedArrayBuffer) => void): boolean;
   /**
@@ -757,6 +769,212 @@ export declare const mailbox: MailboxCodes & {
   (transport: MailboxTransport, layout: MailboxSlabLayout & { type?: undefined }, options: MailboxSlabConsumerOptions<"i32">): MailboxConsumer;
   (transport: MailboxTransport, layout: MailboxSlabLayout, options: MailboxSlabConsumerOptions): MailboxConsumer;
 };
+
+/** Layout of an {@link mpmc} queue. Both ends must pass the same one. */
+export interface MpmcLayout {
+  /** Jobs that may be unsettled at once: a power of two in [2, 65536]. */
+  capacity: number;
+  /**
+   * Longest payload of one job, in elements, an integer >= 1. The job table, on
+   * shared memory the whole SharedArrayBuffer, is at most 2^30 bytes.
+   */
+  words: number;
+  /** Element type. Default `"i32"`; an i32 queue stores ToInt32 of each value, unchecked. */
+  type?: MailboxType;
+}
+
+/** Options for main's end, {@link mpmc}. */
+export interface MpmcOptions {
+  /**
+   *  - `"auto"` (default) -- `"shared"` where that is possible, else `"transfer"`.
+   *  - `"shared"` -- throws without SharedArrayBuffer and cross-origin isolation.
+   *  - `"transfer"` -- each job is a message with a copy of its payload.
+   *
+   * The worker's end has no such option: it learns the mode from main.
+   */
+  mode?: "auto" | "shared" | "transfer";
+  /** Queue id, an integer in [0, 2^30 - 1]. Default 0. The worker's end uses the same one. */
+  id?: number;
+  /**
+   * For a job that kills its workers, an integer >= 0; left out: no limit. After a
+   * terminate() found the job with the dead worker it is issued again at most this
+   * often, then it is given up: it runs no more and stays `pending` until
+   * settle(). See {@link MpmcQueue.takeExhausted}. An end that left by its own
+   * dispose() does not count. The count is kept per ticket value: a new job that
+   * gets the same value can inherit it. On shared memory a terminate() can also count
+   * against a job that another worker had only just claimed; in mode `"transfer"`
+   * it also counts a job that was posted to the dead worker and had not started.
+   */
+  maxReissues?: number;
+}
+
+/** Main's end of a pull-mode queue. See {@link mpmc}. */
+export interface MpmcQueue {
+  /**
+   * Let a worker pull. `handle` is a {@link WorkerHandle}, or anything with
+   * `post()` and `on() -> off` whose post() has delivered nothing when it throws.
+   * Throws after dispose(), on a destroyed handle, and on a handle that already
+   * has a live queue with this id. A join ends with terminate() of the handle:
+   * after spawn(), join again.
+   *
+   * The queue sees no death but terminate() and the worker end's dispose(): where a
+   * worker can end by itself, call terminate(). Drain the lost worker's result
+   * lane before terminate(). If the worker end's dispose() threw, main may not
+   * have heard of it: terminate() tells it.
+   */
+  join(handle: MailboxTransport): void;
+  /**
+   * Copy `length` elements (default `words`) of `src` from `offset` into a job.
+   *  - 0: accepted; {@link MpmcQueue.ticket} names the job.
+   *  - 1: full, push it again later. Every slot holds a job that is not settled or
+   *    counts in {@link MpmcQueue.held}; also for a moment while a worker takes a job, and,
+   *    on shared memory, while the recovery from a lost worker is owed.
+   *  - 3: `length` is not an integer in [0, words].
+   *  - 4: after dispose().
+   *
+   * Never drops silently: a refusal is a code and leaves nothing behind. `src` and
+   * `offset` are not checked, as in {@link MailboxProducer.push}; a `src` of null
+   * throws when there is something to copy.
+   */
+  push(src: ArrayLike<number>, offset: number, length?: number): 0 | 1 | 3 | 4;
+  /**
+   * The ticket of the last accepted push, -1 before the first. A ticket is below
+   * 2^30, and the value comes back after 2^30 / capacity uses of its slot
+   * (1,048,576 at capacity 1024, 16,384 at 65536): see {@link MpmcQueue.settle}.
+   */
+  readonly ticket: number;
+  /**
+   * Accept the result of a job. True once per accepted job; anything else is false
+   * and counted in `dupes`. A duplicate that arrives after the ticket value has
+   * come back (see `ticket`) settles the wrong job.
+   */
+  settle(ticket: number): boolean;
+  /** Jobs accepted and not settled; null after dispose(). `null` is not zero. */
+  readonly pending: number | null;
+  /**
+   * Slots of settled jobs that push() cannot use yet: a worker still reads the job,
+   * or has not taken it from the ring (it then still runs). One that never falls: no
+   * worker takes jobs, or one did not call {@link MpmcWorker.done}. Always 0 in mode
+   * `"transfer"`.
+   */
+  readonly held: number;
+  /** settle() calls that returned false. */
+  readonly dupes: number;
+  /** Jobs issued again because their worker was lost. */
+  readonly reissued: number;
+  /**
+   * Worker ends that were sent the shared memory (in mode `"transfer"`, their id)
+   * and have not refused it, left or been terminated. One whose post() threw is
+   * missing until a later try reaches it. An end with another layout refuses: it is
+   * not counted, and its `attached` stays false.
+   */
+  readonly workers: number;
+  /** What this queue uses, fixed at construction. */
+  readonly mode: "shared" | "transfer";
+  /**
+   * The ticket of a job that `maxReissues` has given up, once each, else -1.
+   * settle(ticket) ends it; until then it keeps its slot.
+   */
+  takeExhausted(): number;
+  /**
+   * End the queue for good: jobs that are not settled are given up, every worker's
+   * end is told and is over, the handles are free for another queue. Then push()
+   * returns 4, settle() false and join() throws. A listener's removal or a post()
+   * that throws stops none of it; the first error is thrown at the end.
+   */
+  dispose(): void;
+}
+
+/** Options for the worker's end, `ctx.mpmc()`. `T` is the queue's `type`. */
+export interface MpmcWorkerOptions<T extends MailboxType = MailboxType> {
+  /** Queue id, as on main. Default 0. */
+  id?: number;
+  /** Jobs this end may hold unfinished, an integer in [1, capacity]. Default 1. */
+  inflight?: number;
+  /** `"auto"` (default): {@link MpmcWorker.watch} may be used. `"manual"`: `watch()` returns false. */
+  wake?: "auto" | "manual";
+  /**
+   * One job. The payload is `view[offset .. offset + length)`; use `offset`, it is
+   * not 0 on shared memory. It is valid until the job is finished. Return nothing:
+   * finished. Return `true`: still running, call {@link MpmcWorker.done} with
+   * `ticket` later. Any other value, a Promise too (an `async` function), ends the
+   * watch and throws; the job stays held as still running. After done() inside the
+   * call the return value is ignored.
+   *
+   * A throw ends the watch; the job stays held and comes again, first, at the next
+   * drain() or watch(), with what was written into the view before the throw. That
+   * is no lost worker: `maxReissues` does not count it.
+   */
+  onJob: (view: MailboxView<T>, offset: number, length: number, ticket: number) => void | true;
+}
+
+/** The worker's end of a pull-mode queue. */
+export interface MpmcWorker {
+  /** True from the moment this end has main's memory (in mode `"transfer"`, its id) until it is over. */
+  readonly attached: boolean;
+  /** True between `watch()` and whatever ended it. */
+  readonly watching: boolean;
+  /**
+   * The job `ticket`, for which onJob returned true, is finished. A ticket that is
+   * not held here has no effect. In mode `"transfer"`, when a post() threw, what
+   * main has not heard is posted by the next done(), drain() or unwatch(), or by a
+   * watch() that returns true, and nothing is lost: call again.
+   */
+  done(ticket: number): void;
+  /**
+   * Take jobs on the caller's stack: up to `max` (default capacity), until there is
+   * none here or no place is free. A job whose onJob threw comes first. Returns
+   * the calls of onJob; 0 when called inside onJob. Throws if `max` is not an
+   * integer >= 1. In mode `"transfer"` the jobs have to be asked for, so a first
+   * drain() normally returns 0; an end that stops calling keeps up to `inflight`
+   * jobs until drain(), unwatch(), dispose() or its death.
+   */
+  drain(max?: number): number;
+  /**
+   * Take jobs as they arrive. False, and nothing changes: after dispose() or the
+   * end of the queue, with `wake: "manual"`, or without `Atomics.waitAsync` (in
+   * both modes). On shared memory the thread is given back after 128 looks at the
+   * ring: jobs, not time. An error of onJob ends the watch and surfaces as an
+   * unhandled rejection.
+   */
+  watch(): boolean;
+  /**
+   * Stop watching. A job whose onJob threw stays held. In mode `"transfer"` jobs that
+   * have not started here go back to main.
+   */
+  unwatch(): void;
+  /**
+   * Leave the queue. Main counts it as a lost worker: the unsettled jobs this end
+   * took run again elsewhere, and `maxReissues` does not count that. If this
+   * throws, main may not have heard of it; then only terminate() tells it.
+   */
+  dispose(): void;
+}
+
+/** Type of {@link WorkerContext.mpmc}. */
+export interface ContextMpmc {
+  <T extends MailboxType>(layout: MpmcLayout & { type: T }, options: MpmcWorkerOptions<T>): MpmcWorker;
+  (layout: MpmcLayout & { type?: undefined }, options: MpmcWorkerOptions<"i32">): MpmcWorker;
+  (layout: MpmcLayout, options: MpmcWorkerOptions): MpmcWorker;
+}
+
+/**
+ * Build main's end of a pull-mode queue (not yet in a released version): main
+ * pushes jobs, whichever joined worker is free takes the next one. A worker's end
+ * is {@link WorkerContext.mpmc}.
+ *
+ * A job is settled once. When a worker is lost its unsettled jobs are issued
+ * again, so a job can run more than once and its result can come twice: inside
+ * the window of {@link MpmcQueue.ticket} it runs at least once, unless `maxReissues`,
+ * settle() or dispose() ends it first, no joined worker takes jobs, or the end that
+ * has it stops calling drain() or ends unseen (see {@link MpmcQueue.join}). Results come back on a
+ * {@link mailbox} lane of yours, one per worker, with the ticket in the record;
+ * pass it to {@link MpmcQueue.settle}. Message types `lw:mq:*` are reserved.
+ *
+ * The ring follows Dmitry Vyukov's bounded MPMC queue:
+ * https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
+ */
+export declare function mpmc(layout: MpmcLayout, options?: MpmcOptions): MpmcQueue;
 
 /** Options for {@link WorkerHandle.adoptCanvas}. */
 export interface AdoptCanvasOptions {
