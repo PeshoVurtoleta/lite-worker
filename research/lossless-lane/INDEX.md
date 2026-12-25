@@ -79,7 +79,7 @@ own reports are not published here. What this article uses from them, in our wor
 | A16 | 1 | Firefox: batches 1.45 .. 1.48 | `../../bench/results/mailbox-ab.md:729` | bench 6e2f80b2 | REPORTED |
 | A17 | 1 | an unbounded arm's rate includes the time after its producer stopped, which favours postMessage | `../../bench/results/mailbox-ab.md:1047` | bench 6e2f80b2 | REPORTED |
 | A18 | 3 | every accepted record once and in order (real workers, both browsers) | `release-gate/browser.log:83` | 1.6.0 ff9a4777 | DETERMINISTIC |
-| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:560` | 082daed | REPORTED |
+| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:561` | 082daed | REPORTED |
 | A20 | 3 | E1: a wrong position inside the valid range: 7 and 8 never delivered, no code says so | `probes/limits/limit-e1-ff9a4777.log:3` | 1.6.0 ff9a4777 | REPORTED |
 | A21 | 3 | E1, the same on the build after it | `probes/limits/limit-e1-64dc30e0.log:3` | 64dc30e0 | REPORTED |
 | A22 | 3 | E1, control: a value outside the range ends the lane (code 4, RETIRED) | `probes/limits/limit-e1-ff9a4777.log:5` | 1.6.0 ff9a4777 | REPORTED |
@@ -213,4 +213,4 @@ own reports are not published here. What this article uses from them, in our wor
 | A150 | 6 | Firefox, round 3, b-ref, at once: 49973514 records delivered, longest frame 146.9 ms | `probes/browser-wake/wake3d-firefox.txt:17` | prototypes, one session | REPORTED, PRELIMINARY |
 | A151 | 6 | Firefox, round 3, c, a task of its own: 31543673 records delivered, longest frame 66.6 ms | `probes/browser-wake/wake3d-firefox.txt:18` | prototypes, one session | REPORTED, PRELIMINARY |
 | A152 | 10 | no sabcom write timed out in the speed tests: 0 invalid runs (one of nine such logs) | `bench-logs/out/s1-node-1.txt:25` | bench 6e2f80b2 | REPORTED |
-| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2099` | prototype, the same at 9ce3052 | REPORTED |
+| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2141` | prototype, the same at 9ce3052 | REPORTED |

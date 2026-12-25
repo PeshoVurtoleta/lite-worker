@@ -54,6 +54,7 @@ E23, F36 and the last limits of B41 come from the prerelease audit of 1.6.1 (`.h
 F37 and F38 come from two rows that audit only read (U3, U5) and wave 10 lane T10's probes of 2026-12-23; the same lane corrected D39's title and the numbers and places of A8, A19, A22, B7, B28, C8, D32, D38 and E9.
 C30, D43 and D44 come from wave 10 lane U1 (c047a70 and its review), the 1.6.1 runs of B28 and those of D44 from lane D10; the corrections of A33 and B28 and the logs named in C13 and C26 from lanes AR3 and AR4 (`.handoff/research-review/`); folded in by lane D10 (2026-12-23).
 A35, C31, C32 and D45 come from the hand-backs of wave 10 lanes U2 (5cbf80d and its review) and DEP, F39 and the update of D43 from lane D11's probe, the correction of C10 from lane AR4; folded in by lane D11 (2026-12-23).
+B42, C33, C34, D46, D47 and F40 to F42 come from the hand-backs of wave 10 lanes U3 (a81ca0b and its review) and WM; folded in by lane MQ (2026-12-24).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -1102,6 +1103,15 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 **Source.** `.handoff/lanes-w9/E2/BRIEF-destroy.md`, `PLAN-destroy.md`, `NOTES-destroy.md`, `probe/out/`, `probe/c2/`, `probe/e2b/`, `NOTES-e2b.md`, `review-destroy/`, `review-e2b/`; `.handoff/research-review/RV1/UNIT-9a-destroy.md`.
 **Reopen only if:** a W9-E2 test fails, or a second destroy() that returns leaves a worker, a call or a lane open (E19's producer aside).
 
+### B42. mpmc(): a recovery was committed but its posts were not, and nobody could see it
+
+**Found.** 2026-12-23, M5 unit U3 (recovery after a worker's death), by the main session before the review. Near the stack limit terminate() came back normally, the recovery was committed, the `lw:mq:gen` post to the survivor had thrown, and push() went on accepting jobs that no worker could take. No released version had it.
+**Cause.** The commit was atomic, the announcement was not part of it and nothing remembered it. The contract said so: it was the contract that was wrong, not the code written from it.
+**Evidence.** 2026-12-23, Node v26.8.2, correctness only, one run a build (`.handoff/m5/U3/probes/main/stack2.mjs`, `stack2.txt`): f0ab1084 left the queue silently stuck in 74 of 2,100 calls, 19b2b140 in 0. The landed build, 9ec45e31, with another probe: 0 of 1,200 (`.handoff/m5/U3/review-r1/r2/stack2-r.mjs`, `stack2-26.txt`; 300 of these runs join another worker first, which would repair a lost post, see C33).
+**Verdict.** FIXED before the commit (a81ca0b, Worker.js 9ec45e31): a post that threw, or a round of posts cut short, is OWED (gate -2, set in the commit) until a round has reached everybody; push() repeats it. An atomic commit still needs its announcement owed.
+**Source.** `.handoff/m5/U3/CONTRACT-U3.md`, section 6; `.handoff/m5/U3/NEXT-U3.md`; `test/mpmc-recovery.test.js`.
+**Reopen only if:** stack2.mjs reads a silently stuck call, or a new post is added after the commit that nothing owes.
+
 ---
 
 ## C. Gates given teeth
@@ -1509,6 +1519,22 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 **Verdict.** Law 5. Before a consumer's suite counts as evidence for a version, run it once on an engine that throws; it must fail.
 **Source.** `.handoff/lanes-w10/DEP/NEXT-DEP.md`.
 **Reopen only if:** those suites fail on the throwing engine: then they do start lite-worker, and their pass counts.
+
+### C33. Two green stack-limit tests, each blind because it repaired before it looked
+
+**Trap.** Both tests of the recovery near the stack limit passed on an engine that had the fault. The first joined a new worker before it looked: join() sends lost posts again, so a lost post was repaired before the check (B42). The second always called terminate() twice: the second call recorded the loss that the first one had swallowed.
+**Evidence.** 2026-12-23, Node v26.8.2, correctness only, M5 unit U3. Behind the first: 74 of 2,100 stack depths (B42). Behind the second: on 19b2b140 terminate() returned normally at 13 of 1,800 depths with the loss not recorded and the dead worker's jobs never run (4 + 5 + 4 with 1, 2 and 3 ends on the dead handle; `.handoff/m5/U3/review-r1/stack-r.txt`, `stack-r.mjs`). On 9ec45e31 it throws there (`r2/stack-26.txt`: 0).
+**Verdict.** Look first; do only the steps the caller would really take, and repeat a call only if the first one reported a failure. The check does so since a81ca0b: a second terminate() only after a throw, then pushes alone (`test/mpmc-recovery.test.js`, "7 terminate() near the stack limit").
+**Source.** `.handoff/m5/U3/NEXT-U3.md`; `.handoff/m5/U3/review-r1/`.
+**Reopen only if:** that check joins or calls terminate() again before it has read the state.
+
+### C34. An order walk without clocks would pass a ticket read after its cell is released
+
+**Trap.** A claim of `mpmc()` that gives its cell back and only then reads the ticket is wrong: main may write the next job's ticket into that cell. Its verdicts on wrong values do not show it. With one worker every order passes, and with two it showed only as a data race, never as a wrong ticket in the rows that ran.
+**Evidence.** 2026-12-23, wave 10 lane WM, the walk over the real text of 5cbf80d (e3c2b791) with happens-before clocks, Node v26.8.2 (`.handoff/lanes-w10/WM/walk/`), the variant `ticketAfterRelease`. An earlier pass over 22 rows, without the row `lap2`, let it survive (`muts1.txt`). In the final pass it is red at `lap2` (two workers, a second lap of the ring): "main writes ticket 0, unordered with a plain read by W1", after 62 ends, 1,036 states (`muts-final.txt`); that pass stops at the first red row.
+**Verdict.** An interleaving check needs a race check beside it, or a test that writes between the two steps. The unit tests hold this rule that second way: `test/mpmc-worker.test.js` check 29, "the ticket is read before the cell is released", with the variant of the same name. The walk is a lane tool, not a gate; the engine is right.
+**Source.** `.handoff/lanes-w10/WM/NEXT-WM.md`.
+**Reopen only if:** check 29 passes the variant.
 
 ---
 
@@ -2071,6 +2097,22 @@ The variants that bump with a load and a store are red: main's two in `test/mpmc
 **Verdict.** The counter wraps at 2^30 since 5cbf80d (unreleased). Look at every word that only grows, not only at positions. Laws 3 and 5.
 **Source.** `.handoff/m5/SPEC.md` C-7, A10.
 **Reopen only if:** a run shows a lost wake with the single compareExchange.
+
+### D46. A reviewer's fix that was right for its finding still left a double entry
+
+**Trap.** Round 1 of the review of the recovery found that terminate() could return without the loss recorded (C33) and gave a literal fix. Law 7: by the lane's note that fix alone could put one registry entry into the list of the dead twice.
+**Evidence.** 2026-12-23, Node v26.8.2, correctness only. A probe throws at the k-th call of a built-in inside the registry's end function (`.handoff/m5/U3/probes/killfault.mjs`): on e3c6cdf1, a build of that fix round that was not frozen, 8 of 52 runs are bad, among them "in dead 2x"; on 19b2b140 20 of 52; on 9ec45e31, the fix as landed, 0 of 48 (`probes/run-9ec45e31.txt`, one run each).
+**Verdict.** FIXED before the commit (a81ca0b): the take-out from the live list comes first and no call stands behind it, so it is all or nothing. Run a fix against faults of its own, even a literal one.
+**Source.** `.handoff/m5/U3/NEXT-U3.md`; `test/mpmc-recovery.test.js`, "7 a terminate() that throws leaves the entry whole".
+**Reopen only if:** killfault.mjs reads a bad run.
+
+### D47. A thread test whose events come from a poll is flaky on a right engine
+
+**Trap.** The real-thread test of the recovery (20 deaths, 2,000 jobs) triggered a death only when the test polled. On a slow or loaded event loop the jobs ran out before the 20th death, and the test failed on an engine with no fault.
+**Evidence.** 2026-12-23, Node v26.8.2, review round 3 of U3. The lane reports 2 failures in 48 runs; one failure text is kept, 19 deaths of 20 (`.handoff/m5/U3/review-r1/r3/f-three-8.txt`). With the poll slowed from 1 ms to 25 ms the old test failed 5 of 5 and the fixed one passed 5 of 5 (`r3/slow.log`, `slow.sh`).
+**Verdict.** The event that the test counts triggers the next death: the result handler calls it in the task that settles every 90th job (`r3/threads-fix.diff`, in a81ca0b). A test drives its events from the events, not from a poll.
+**Source.** `.handoff/m5/U3/NEXT-U3.md`; `test/mpmc-recovery.test.js`, "12 real threads".
+**Reopen only if:** that test fails on a right engine.
 
 ---
 
@@ -2770,3 +2812,31 @@ Node v26.8.2, push(), drain() and both, low and past 2^30: 0; control 61. No bro
 **Gate of a fix.** the probe reads 0 in every row but the control (its harness must wrap the positions it writes where the build does), and a lane with 1.6.1 at one end keeps its records across 2^30.
 **Source.** `.handoff/lanes-w10/D11/probe/`.
 **Reopen only if:** a record is lost across 2^30, or a run in Chromium shows no such garbage.
+
+### F40. mpmc(): a push() that hits the stack limit after it has registered the ticket throws and loses its slot
+
+**Found.** 2026-12-23, M5 unit U3, at the stack limit. Older than the unit: 5cbf80d does it too. A push() that throws should leave nothing behind. mpmc() is unreleased.
+**Evidence.** 2026-12-23, Node v26.8.2, one run a build, a queue with a sleeping worker, depths 0 to 399 (`.handoff/m5/U3/probes/pushlimit.mjs`): 2 of 398 depths lose a slot; with no sleeper 0. The same on e3c2b791 (5cbf80d), f0ab1084 and 19b2b140 (`probes/run-19b2b140.txt`). Not run on 9ec45e31; by the lane's note push() is byte-equal to that of 19b2b140.
+**State.** OPEN. Engine a81ca0b (Worker.js 9ec45e31). RULED 2026-12-23 "Fix both in U4": U4 closes it, with F41.
+**Gate of a fix.** a push() that throws leaves nothing behind, or the job counts as accepted; the hot path keeps <= 8 B a job.
+**Source.** `.handoff/m5/U3/NEXT-U3.md`, section Next, task 0b (i).
+**Reopen only if:** (open).
+
+### F41. mpmc(): a burial that the stack limit cuts short leaves a handle that can never join again
+
+**Found.** 2026-12-23, review round 2 of M5 unit U3. An entry popped from the list of the dead whose nested burial hits the limit stays in the registry and in no list. join() of that handle then says that another live queue has its id. mpmc() is unreleased.
+**Evidence.** 2026-12-23, the reviewer's simulator on 9ec45e31 with faults in the burial, 4,000 runs from seed 700001, one run: 27 bad (`.handoff/m5/U3/review-r1/r2/sim-bury.txt`); with the reviewer's candidate on a copy, 0 bad (`sim-buryfix.txt`).
+**State.** OPEN. Engine a81ca0b (Worker.js 9ec45e31). RULED 2026-12-23 "Fix both in U4": U4 closes it, with F40.
+**Gate of a fix.** a check that is red on 9ec45e31.
+**Candidate, to be checked as hard as the finding (law 7).** `{ const e = dead.pop(); unreg(e); hush(e, []); }` in the loop of bury().
+**Source.** `.handoff/m5/U3/NEXT-U3.md`, section Next, task 0b (ii); `sim-r.mjs` beside the logs.
+**Reopen only if:** (open).
+
+### F42. frameChannel (by reading, not run): a fill() that calls produce() on its own channel writes into a published frame
+
+**Found.** 2026-12-23, wave 10 lane WM, while it modelled the seqlock. By reading only: nothing was run.
+**By reading.** In shared mode the inner produce() gets the same slot as the outer one, publishes it, and returns into the outer fill(), which goes on writing into the published slot. The seqlock cannot see that, so a reader could take a torn frame.
+**State.** OPEN, not measured. A docs line or a fix is not decided.
+**Gate of a fix.** first a test that shows it.
+**Source.** `.handoff/lanes-w10/WM/seqlock/RESULT.md`; `.handoff/lanes-w10/WM/NEXT-WM.md`.
+**Reopen only if:** (open).
