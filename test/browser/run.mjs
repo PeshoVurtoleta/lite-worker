@@ -7,10 +7,17 @@
 // checked nothing, a control that is missing, a hang, a splice whose text is no longer in Worker.js exactly once.
 // Seen with canvas: an adopted canvas and its control in the worker (loops, listeners, visibility, errors, teardown); a hidden
 // tab only as the page says it (document.hidden and a visibilitychange event, set by the row).
+// Seen with mpmc(): "auto" on both pages and "transfer" by name, three workers or fewer, watch() and drain() by hand, terminate() and a
+// new worker on the same handle, a worker that runs on after terminate() (a rule in Chromium; in Firefox it mostly stops at once, so
+// that is a note there and the control for it does not run), tickets on both sides of their wrap.
 // Not seen here: Safari, a window on a screen, a tab the browser itself hides, what is drawn on a canvas, how fast anything
 // is; a mailbox consumer that comes after its producer (so not the switch from messages to shared memory), mailbox ends that
 // differ, a mailbox end replaced while the other stays, onFrame, hasNew and the counters, whether a frame is moved or copied,
-// what the old one of two consumers reads; two threads that meet inside one push() or one frame copy other than by chance (test/torture.mjs does that).
+// what the old one of two consumers reads; two threads that meet inside one push() or one frame copy other than by chance (test/torture.mjs does that);
+// with mpmc(): dispose() or a refusal of a worker's end, a throw of onJob, maxReissues, a recovery that fails, a second queue on a handle,
+// type "f64", push() codes 3 and 4, a worker lost between two steps of taking a job, a page that is slow to answer, which waiting job an
+// end gets, main's count of an end's places after `done` and `back`, a wake that is handed on (test/torture/mq-*.mjs and
+// test/mpmc-*.test.js have those that can be made on purpose).
 //
 //   LW_PLAYWRIGHT  absolute path of another playwright-core index.mjs (its browsers must be installed)
 //   LW_ENGINE      another Worker.js, to show on an old build that a row fails there
@@ -25,7 +32,7 @@ import { rows } from "./rows.mjs";
 import { controls, judge, splice } from "./controls.mjs";
 
 // By hand, so that a row that drops out of rows.mjs, or a control that drops out of controls.mjs, is seen.
-const ROWS = { isolated: 25, plain: 24 }, CONTROLS = { isolated: 36, plain: 29 };
+const ROWS = { isolated: 30, plain: 28 }, CONTROLS = { chromium: { isolated: 72, plain: 60 }, firefox: { isolated: 71, plain: 60 } };
 const BROWSERS = ["chromium", "firefox"], PAGES = ["isolated", "plain"];
 const ISOLATION = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
 
@@ -57,13 +64,13 @@ function serve(headers) {
 }
 
 // One row on one engine, in a page of its own. Returns { problems, notes, hung }.
-async function runRow(context, url, page, row, file) {
+async function runRow(context, name, url, page, row, file) {
   const p = await context.newPage(), outside = [];
   p.on("pageerror", (e) => outside.push("page error: " + (e && e.message || e)));
   p.on("crash", () => outside.push("the page crashed"));
   let timer = 0;
   const hang = new Promise((r) => { timer = setTimeout(r, hangMs, "hang"); });
-  const work = p.goto(url).then(() => p.evaluate(async ([name, at]) => (await import("/rows.mjs")).runRow(name, at), [row.name, file]));
+  const work = p.goto(url).then(() => p.evaluate(async ([row, at, browser]) => (await import("/rows.mjs")).runRow(row, at, browser), [row.name, file, name]));
   let r;
   try { r = await Promise.race([work, hang]); } catch (e) { r = String(e && e.message || e).split("\n")[0]; }
   clearTimeout(timer);
@@ -85,11 +92,12 @@ function shown(problems) {
 
 // One browser, one kind of page. The lines come out together, at the end.
 async function lane(browser, name, page, url) {
-  const context = await browser.newContext(), lines = [], mine = rows.filter((r) => here(r, page)), tests = controls.filter((c) => here(c, page));
+  const context = await browser.newContext(), lines = [], mine = rows.filter((r) => here(r, page));
+  const tests = controls.filter((c) => here(c, page) && (!c.browsers || c.browsers.includes(name)));
   let ran = 0, held = 0;
   const allRows = async () => {
     for (const row of mine) {
-      const r = await runRow(context, url, page, row, "/engine.js");
+      const r = await runRow(context, name, url, page, row, "/engine.js");
       ran++;
       lines.push(r.problems.length ? fail(row.name) : "ok   " + row.name, ...shown(r.problems), ...r.notes.map((x) => "     . " + x));
       if (r.hung) return;                   // what a stuck page leaves behind can stop the next one too
@@ -99,14 +107,14 @@ async function lane(browser, name, page, url) {
     for (const c of tests) {
       const file = "/control-" + controls.indexOf(c) + ".js";
       if (!files.has(file)) continue;       // reported above
-      const r = await runRow(context, url, page, { name: c.row }, file), wrong = judge(c, r.problems);
+      const r = await runRow(context, name, url, page, { name: c.row }, file), wrong = judge(c, r.problems);
       if (wrong) lines.push(fail("control \"" + c.name + "\" (" + c.row + "): " + wrong)); else held++;
       if (r.hung) return;
     }
   };
   await Promise.all([allRows(), allControls()]);
   if (ran !== ROWS[page]) lines.push(fail(ran + " rows ran, " + ROWS[page] + " are due"));
-  if (held !== CONTROLS[page]) lines.push(fail(held + " controls failed as they should, " + CONTROLS[page] + " are due"));
+  if (held !== CONTROLS[name][page]) lines.push(fail(held + " controls failed as they should, " + CONTROLS[name][page] + " are due"));
   lines.push("controls: " + held + " of " + tests.length + " failed as they should");
   console.log("\n== " + name + " " + browser.version() + ", " + page + " page\n" + lines.join("\n"));
 }

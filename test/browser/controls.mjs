@@ -2,6 +2,8 @@
 // Not every check inside a row has one.
 //
 // { name, row, on, from, to, want }: `from` occurs exactly once in Worker.js, or the source has drifted and the run fails.
+// hunks: [[from, to], ...] instead of from and to: a splice in several places, or one place for each mode of mpmc().
+// browsers: only there can it fail (else in both).
 // want: a list of patterns. Every problem of the row matches one of them, and every pattern is matched.
 // The page and the worker run the same text, so a splice acts on both sides.
 
@@ -9,6 +11,12 @@ const READS_NOTHING = /: (?:produce\(\) refused \d of 8; )?wrote \d+, read nothi
 const REFUSED = /produce\(\) refused \d of 8; wrote \d+, read/;
 const ASK_AGAIN = { from: "        if (known === count) return;\n        mark =", to: "        return;\n        mark =" };
 const OFFER_AGAIN = { from: "        transport.post(\"lw:fc:sab\", meta);\n      });", to: "      });" };
+
+const RUN = "onJob(views[i], (t & mask) * PE + P0, lens[i], t);";
+const FINISHED_TWICE = { from: "if (r === undefined) { finish(i);", to: "if (r === undefined) { " + RUN + " finish(i);" };
+// In a recovery on shared memory: right before a job of a lost worker goes into the new ring.
+const LOST = "if (most !== undefined && (lost.has(w) ? lost.get(w) : killed)) {", WORKERS = "get workers() {\n      let n = 0;\n      ";
+const WAITS_AGAIN = "const z = prev[CAP]; next[z] = s; prev[s] = z; next[s] = CAP; prev[CAP] = s; at[s] = 1;";
 
 export const controls = [
   // frames: a frame arrives, whole, on the agreed path
@@ -63,6 +71,66 @@ export const controls = [
   { name: "a frameChannel does not throw", row: "mode \"shared\" throws without isolation", on: "plain", from: "if (wanted === \"shared\" && !canShare) {", to: "if (false) {", want: [/frameChannel producer, in the \w+: did not throw$/, /frameChannel consumer, in the \w+: did not throw$/] },
   { name: "a mailbox does not throw", row: "mode \"shared\" throws without isolation", on: "plain", from: "if (mode === \"shared\" && !canShare) {", to: "if (false) {", want: [/mailbox produce, in the \w+: did not throw$/, /mailbox consume, in the \w+: did not throw$/] },
 
+  { name: "mpmc() does not throw", row: "mode \"shared\" throws without isolation", on: "plain", from: "(mode === \"auto\" && !can)", to: "!can", want: [/^mpmc, in the page: did not throw$/] },
+  { name: "mpmc() goes on until it needs the memory", row: "mode \"shared\" throws without isolation", on: "plain", from: "if (!can) {", to: "if (false) {", want: [/^mpmc, in the page: threw .*SharedArrayBuffer/] },
+
+  // mpmc: a splice in run() or in the arguments of an end acts in both modes; else "isolated" is shared memory and "plain" the messages.
+  { name: "a job is lost", row: "mpmc: every job once", on: "isolated", from: "if (!put(s)) {", to: "if (last !== 40 && !put(s)) {", want: [/the stream: stopped at \d+ of 500/] },
+  { name: "a job is lost", row: "mpmc: every job once", on: "plain", from: "box[box.length] = d;", to: "if (d.t !== 40) box[box.length] = d;", want: [/the stream: stopped at \d+ of 500/] },
+  { name: "a finished job runs twice", row: "mpmc: every job once", on: "both", ...FINISHED_TWICE, want: [/job \d+ ran 2 times, not 1 /, /dupes is [1-9]\d*, not 0$/] },
+  { name: "the payload of the next slot", row: "mpmc: every job once", on: "isolated", from: "r = onJob(views[i], (t & mask) * PE + P0, lens[i], t);", to: "r = onJob(views[i], ((t + 1) & mask) * PE + P0, lens[i], t);", want: [/the payload of job \d+ is damaged/] },
+  { name: "a wrong payload in the message", row: "mpmc: every job once", on: "plain", from: "p[k] = body[o + k];", to: "p[k] = body[o];", want: [/the payload of job \d+ is damaged$/] },
+  { name: "a wrong length", row: "mpmc: every job once", on: "isolated", from: "h[TW + a + 1] = n;\n        Atomics.store(", to: "h[TW + a + 1] = n >> 1;\n        Atomics.store(", want: [/job \d+ came with length [0-2]$/] },
+  { name: "\"auto\" never shares", row: "mpmc: every job once", on: "isolated", from: "(mode === \"auto\" && !can)", to: "mode === \"auto\"", want: [/^auto on the isolated page: mode is transfer, not shared$/] },
+  { name: "\"transfer\" is not heard", row: "mpmc: every job once", on: "isolated", from: "if (mode === \"transfer\" || (mode", to: "if ((mode", want: [/^transfer on the isolated page: mode is shared, not transfer$/] },
+  { name: "the wrong mode is told", row: "mpmc: every job once", on: "plain", from: "get mode() { return \"transfer\"; }", to: "get mode() { return \"shared\"; }", want: [/^auto on the plain page: mode is shared, not transfer$/] },
+  { name: "no wake-up", row: "mpmc: every job once", on: "isolated", from: "if (Atomics.load(h, 96) !== 0) {", to: "if (false) {", want: [/three workers with 2 places: stopped at 0 of 6/] },
+  { name: "a message starts no pass", row: "mpmc: every job once", on: "plain", from: "queue();\n    box[", to: "box[", want: [/three workers with 2 places: stopped at 0 of 6/] },
+  { name: "watch() always says no", row: "mpmc: every job once", on: "both", from: "if (over || wake === \"manual\" ||", to: "if (true ||", want: [/watch\(\) returned false, Atomics\.waitAsync is here$/] },
+  { name: "inflight is not heard", row: "mpmc: every job once", on: "both", from: "inflight = opt.inflight, wake", to: "inflight = cap, wake", want: [/three workers with inflight 2 have \d+,\d+,\d+ unfinished jobs$/] },
+  { name: "a settled slot is free before the mark", row: "mpmc: every job once", on: "isolated", from: "if (inRing[s] === 1 && Atomics.load(i32, TW + s * SW) >= 0) waits[nheld++] = s;", to: "if (false) ;", want: [/6 jobs settled and not finished, held is 0$/] },
+  { name: "later on, a settled slot is free before the mark", row: "mpmc: every job once", on: "isolated", from: "if (Atomics.load(i32, TW + s * SW) < 0) {", to: "if (last > 100 || Atomics.load(i32, TW + s * SW) < 0) {", want: [/a job changed under its worker, after its result and before done\(\)$/] },
+  { name: "settle() does not free the slot", row: "mpmc: every job once", on: "plain", from: "pool[(first + npool) & low] = s; npool++;\n      return true;", to: "return true;", want: [/6 jobs settled and not finished, 0 more went in/] },
+  { name: "FULL has another code", row: "mpmc: every job once", on: "both", hunks: [["if (nfree === 0 && reap() === 0) return 1;", "if (nfree === 0 && reap() === 0) return 3;"], ["if (npool === 0) return 1;", "if (npool === 0) return 3;"]], want: [/16 jobs went in, then push\(\) returned 3$/] },
+  { name: "pending does not go down", row: "mpmc: every job once", on: "both", hunks: [["cur[s] = -1; npend--;", "cur[s] = -1;"], ["at[s] = 0; cur[s] = -1; count--;", "at[s] = 0; cur[s] = -1;"]], want: [/all settled, pending is 500, held 0$/] },
+
+  { name: "the first drain() does not ask", row: "mpmc: an end driven by drain()", on: "both", from: "if (running) return 0;\n      if (xfer) want();", to: "if (running) return 0;", want: [/^\w+ on the \w+ page: 16 jobs, 2 places, none finishes: drain\(\) returned 0,0,0, not 0,2,0$/] },
+  { name: "\"manual\" is not heard", row: "mpmc: an end driven by drain()", on: "both", from: "wake === \"manual\" || typeof", to: "typeof", want: [/wake "manual", and watch\(\) returned true$/] },
+  { name: "drain() ends after one job", row: "mpmc: an end driven by drain()", on: "both", from: "if (s === 1) c++;", to: "if (s === 1) return 1;", want: [/none finishes: drain\(\) returned (?:1,1,0, not 2,0,0|0,1,1, not 0,2,0)$/] },
+  { name: "inflight is not heard", row: "mpmc: an end driven by drain()", on: "both", from: "inflight = opt.inflight, wake", to: "inflight = cap, wake", want: [/none finishes: drain\(\) returned (?:16,0,0|0,16,0), not/] },
+  { name: "a finished job runs twice", row: "mpmc: an end driven by drain()", on: "both", ...FINISHED_TWICE, want: [/job \d+ ran 2 times, not 1 /, /dupes is [1-9]\d*, not 0$/] },
+  { name: "a done() is not told", row: "mpmc: an end driven by drain()", on: "plain", from: "      if (xfer) flush();\n    },", to: "    },", want: [/one job finished, the next drain\(\) returned 0, not 1$/] },
+  { name: "unwatch() keeps the box", row: "mpmc: an end driven by drain()", on: "both", from: "else if (!wanting && box.length !== 0) back = box.shift();", to: "", want: [/after its unwatch\(\): stopped at 98 of 100/] },
+  { name: "an end gets more than its places", row: "mpmc: an end driven by drain()", on: "plain", from: "|| m.out >= m.n ||", to: "|| m.out > m.n ||", want: [/beside a watching worker: stopped at 97 of 98 /] },
+
+  { name: "terminate() does not tell the queue", row: "mpmc: terminate() and spawn()", on: "both", from: "if (this.__lwMq !== undefined) retireQueues(this.__lwMq);", to: "", want: [/round 1: after terminate\(\) workers is 2, not 1$/, /round 1: the dead worker had 2 jobs, reissued went up by 0$/] },
+  { name: "workers counts the first handle only", row: "mpmc: terminate() and spawn()", on: "both", hunks: [[WORKERS + "ends.", WORKERS + "ends.slice(0, 1)."], [WORKERS + "joined.", WORKERS + "joined.slice(0, 1)."]], want: [/round 1: two workers attached, workers is 1$/] },
+  { name: "a dead worker's jobs are counted, not issued", row: "mpmc: terminate() and spawn()", on: "isolated", from: LOST, to: "p.again++; continue;\n      " + LOST, want: [/round 1: after terminate\(\): stopped at 6 of 8/] },
+  { name: "a dead worker's jobs are issued twice", row: "mpmc: terminate() and spawn()", on: "isolated", from: "p.again++;", to: "p.again++; if (p.line) p.line[p.n++] = s; else enter(s);", want: [/job \d+ ran 3 times, not 2 \(and 5 more\)$/, /dupes is 6, not 0$/] },
+  { name: "a dead worker's jobs are issued, not counted", row: "mpmc: terminate() and spawn()", on: "isolated", from: "p.again++;", to: "", want: [/round 1: the dead worker had 2 jobs, reissued went up by 0$/] },
+  { name: "a living worker's jobs are issued again too", row: "mpmc: terminate() and spawn()", on: "isolated", from: "alive.has(w)) {", to: "alive.has(w) && false) {", want: [/round 1: the dead worker had 2 jobs, reissued went up by 4$/] },
+  { name: "by messages, a dead worker's jobs are counted, not issued", row: "mpmc: terminate() and spawn()", on: "both", from: WAITS_AGAIN + "\n      reissued++;", to: "reissued++;", want: [/^\w+ on the \w+ page: round 1: after terminate\(\): stopped at 6 of 8/] },
+  { name: "by messages, a dead worker's jobs are issued, not counted", row: "mpmc: terminate() and spawn()", on: "both", from: WAITS_AGAIN + "\n      reissued++;", to: WAITS_AGAIN, want: [/round 1: the dead worker had 2 jobs, reissued went up by 0$/] },
+  { name: "by messages, a living worker's jobs are issued again too", row: "mpmc: terminate() and spawn()", on: "both", from: "if (cur[s] === -1 || head[s * SW] !== w) continue;", to: "if (cur[s] === -1 || head[s * SW] === 0) continue;", want: [/round 1: the dead worker had 2 jobs, reissued went up by 4$/] },
+  { name: "a finished job runs twice", row: "mpmc: terminate() and spawn()", on: "both", ...FINISHED_TWICE, want: [/job \d+ ran \d times, not \d /, /dupes is [1-9]\d*, not 0$/] },
+  { name: "the dead worker stays in the handle", row: "mpmc: terminate() and spawn()", on: "both", hunks: [["unreg(e);\n      hush(e, []);", "hush(e, []);"], ["strike(e);\n      hush(e, []);", "hush(e, []);"]], want: [/^the row threw: .*join\(\).* this handle/] },
+
+  // The old memory goes on as the new one, made fresh in place, its STATE too: with the seal left in it the dead worker would stop by itself.
+  // Not in Firefox: its dead worker mostly runs no more, so nothing takes the wrong jobs. There only the control below shows that the row looks.
+  { name: "a recovery uses the old memory again", row: "mpmc: a dead worker's late writes", on: "isolated", browsers: ["chromium"], hunks: [
+    ["const b = new SharedArrayBuffer(G.bytes), h", "const b = gen === 0 ? new SharedArrayBuffer(G.bytes) : sab, h"],
+    ["for (let p = 0; p < cap; p++) h[160 + 2 * p] = p;", "if (gen === 0) for (let p = 0; p < cap; p++) h[160 + 2 * p] = p;"],
+    ["gen = f.gen; sab = f.sab;", "for (let i = f.i32[32]; i < cap; i++) f.i32[160 + 2 * i] = i;\n    f.i32[0] = 0; f.i32[128] = 0; gen = f.gen; sab = f.sab;"]
+  ], want: [/round \d: \d+ of 500 jobs pushed after terminate\(\) ran on the dead worker$/] },
+  { name: "a dead worker's jobs are counted, not issued", row: "mpmc: a dead worker's late writes", on: "isolated", from: LOST, to: "p.again++; continue;\n      " + LOST, want: [/round 1: after terminate\(\): stopped at 500 of 508/] },
+
+  { name: "the use counter does not wrap", row: "mpmc: a ticket value comes back", on: "isolated", from: "use[s] = (use[s] + 1) & useMask;", to: "use[s] = use[s] + 1;", want: [/^use 16384 of the last slot: the ticket is 1073807359, not 65535, and not below 2\^30$/] },
+  { name: "the use counter does not wrap", row: "mpmc: a ticket value comes back", on: "plain", from: "uses[s] = (uses[s] + 1) & lastUse;", to: "uses[s] = uses[s] + 1;", want: [/^use 16384 of the last slot: the ticket is 1073807359, not 65535, and not below 2\^30$/] },
+  { name: "settle() takes any ticket of the slot", row: "mpmc: a ticket value comes back", on: "isolated", from: "if (cur[s] !== ticket) { dupes++; return false; }", to: "if (cur[s] === -1) { dupes++; return false; }", want: [/^use 1 of the last slot: settle\(\) took the ticket of use 0$/] },
+  { name: "settle() takes any ticket of the slot", row: "mpmc: a ticket value comes back", on: "plain", from: "if (cur[s] !== t || t < 0) { dupes++; return false; }", to: "if (cur[s] === -1 || t < 0) { dupes++; return false; }", want: [/^use 1 of the last slot: settle\(\) took the ticket of use 0$/] },
+  { name: "a second settle() is true", row: "mpmc: a ticket value comes back", on: "both", hunks: [["if (cur[s] !== ticket) { dupes++; return false; }", "if (cur[s] !== ticket) { dupes++; return true; }"], ["if (cur[s] !== t || t < 0) { dupes++; return false; }", "if (cur[s] !== t || t < 0) { dupes++; return true; }"]], want: [/^use 0 of the last slot: settle\(\) twice returned true, true, and dupes is 1, not 1$/] },
+  { name: "a second settle() is not counted", row: "mpmc: a ticket value comes back", on: "both", hunks: [["if (cur[s] !== ticket) { dupes++; return false; }", "if (cur[s] !== ticket) return false;"], ["if (cur[s] !== t || t < 0) { dupes++; return false; }", "if (cur[s] !== t || t < 0) return false;"]], want: [/^use 0 of the last slot: settle\(\) twice returned true, false, and dupes is 0, not 1$/] },
+
   // canvas: each splice puts back the code the row's defect came from, but for "resume() sets no new loop start": that one is for the check "is above 0"
   { name: "rAF's time is taken as it is", row: "canvas: no frame() delta is below 0", on: "both", from: "var dt = t > loopLast ? t - loopLast : 0;", to: "var dt = t - loopLast;", want: [/ is below 0 in [1-9]\d* of \d+, lowest -/] },
   { name: "resume() sets no new loop start", row: "canvas: no frame() delta is below 0", on: "both", from: "    loopLast = now();\n", to: "", want: [/^the first delta after resume\(\), .* is above 0 in [1-9]\d* of \d+, highest /] },
@@ -77,11 +145,15 @@ export const controls = [
   { name: "a throw of the old adoption leaves the new one unwired", row: "canvas: teardown when removeEventListener throws", on: "both", from: "try { if (old && old.end) old.end(); } finally {   // old one first", to: "if (old && old.end) old.end(); {   // old one first", want: [/^a second adoptCanvas\(\) whose old adoption threw at its end: its canvas got 0 visibility messages$/] }
 ];
 
-/** The engine text with the control's splice, or null: `from` is not there exactly once. */
+/** The engine text with the control's splice, or null: a `from` is not there exactly once. */
 export function splice(engine, c) {
-  const at = engine.indexOf(c.from);
-  if (at < 0 || engine.indexOf(c.from, at + 1) >= 0) return null;
-  return engine.slice(0, at) + c.to + engine.slice(at + c.from.length);
+  let text = engine;
+  for (const [from, to] of c.hunks || [[c.from, c.to]]) {
+    const at = text.indexOf(from);
+    if (at < 0 || text.indexOf(from, at + 1) >= 0) return null;
+    text = text.slice(0, at) + to + text.slice(at + from.length);
+  }
+  return text;
 }
 
 /** "" = the row failed, and only as it should; else what is wrong with the control. */

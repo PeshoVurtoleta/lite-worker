@@ -3,20 +3,27 @@
 # a push. GitHub turns a schedule off in a public repository after 60 days without activity.
 # Three jobs: firing, frame-tear, orders.
 #
-# firing: the firing rates of the must-fail controls C1-r, C2-r and C10-r (decisions/0003 T-06 / G4), N = 100 each, on x64
-# and arm64. Tier REPORTED: a rate speaks of that runner only, and a shared runner is not a quiet host, so a "DETERMINISTIC"
-# verdict printed here does not classify a control under T-06.
+# firing: the firing rates of the must-fail controls C1-r, C2-r, C10-r and C5-r (decisions/0003 T-06 / G4), N = 100 each,
+# on x64 and arm64. Tier REPORTED: a rate speaks of that runner only, and a shared runner is not a quiet host, so a
+# "DETERMINISTIC" verdict printed here does not classify a control under T-06.
 # A firing job is red when the script failed (exit 1: self-check, source drift, a runner error, a leftover temp dir), when a
 # run was INVALID (exit 2; the log has one line per INVALID run with its reason), or when the CORRECT build fired or no
 # verdict was printed (exit 3, set below: this commit's mailbox() lost, doubled or tore a record, or (C10-r) left its
 # consumer asleep beside one, or the detector is wrong). It is never red because a control fired too seldom, or because
-# a C1-r mutant run "retired" (2026-12-14: the engine ended the lane before a record was lost; on the correct build that
-# is INVALID). Read the rate and the retired count in the job summary.
+# a mutant run "retired" (C1-r, 2026-12-14: the engine ended the lane before a record was lost; C5-r: below; on the correct
+# build that is INVALID). Read the rate and the retired count in the job summary.
 # C10-r (added 2026-12-15) needs a wake of main's event loop for every record, so a busy runner can hit the 20 s cap where
 # C2-r still runs. Slow from the start: the self-check's own full run hits it first, exit 1, "self-check swap: INVALID
 # 'cap: not done in 20000 ms'". Slow later: INVALID rows, exit 2. Both say only "not done in time": a slow runner, or a
 # writer that stopped (FULL for ever, no ack). No verdict: find out which before any re-run. Before the first hosted run
 # nobody knows its times there: read the ms of its correct rows (1.05 to 1.6 s on a quiet M4 Pro).
+#
+# C5-r (added 2026-12-25) is about mpmc(), the other three are about mailbox(). A correct build that "fired" ran a job twice
+# (exit 3; exit 1 in the self-check, "forced correct: fired" or "swap: fired"). An INVALID row of the correct build (exit 2, or
+# exit 1 in the swap) accuses mpmc() too, but for what a slow or stopped runner gives as well: "cap: not done", "stands still"
+# (2 s), "gave no answer after dispose()" (1 s), "exit 1" with "only N workers joined" (15 s). Find out which before any re-run.
+# A mutant run "retired", signal "stuck: ...", is no reason for red: its racy claim jammed the ring before a job ran twice,
+# and the memory shows it. A mutant run that stands still without that proof is INVALID.
 #
 # frame-tear: torture tier FT (readInto() against a real producer thread), 20 passes, macOS only: x64 cannot show the ARM
 # fault, and ci.yml runs FT once on both CPUs. Red: read the line. "live: torn frame" is an engine fault. "live: not enough
@@ -57,13 +64,14 @@ jobs:
     name: firing ${{ matrix.control }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # 75 (nominal): the runs of C1-r and C2-r took at most 54 s on 2026-12-15 (whole job 71 s); C10-r took 5 min 54 s on a
-    # quiet M4 Pro. If all 200 runs hit their 20 s cap: 67 min, and the job must live to print those INVALID rows
+    # quiet M4 Pro, C5-r 48 s on a busy one (2026-12-25). If all 200 runs hit their 20 s cap:
+    # 67 min, and the job must live to print those INVALID rows
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        control: [C1-r, C2-r, C10-r]
+        control: [C1-r, C2-r, C10-r, C5-r]
     steps:
       - name: checkout
         uses: actions/checkout@v7

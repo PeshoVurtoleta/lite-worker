@@ -7,7 +7,7 @@
 //                                --trace               print the steps that lead to each fault
 // Exit 0: every row is as pinned. 1: a row is not (a row with no pin: it FAILs or stops at the
 // limit), or the self-check failed. 2: usage, an unknown preset or variant included.
-// Started by hand: no npm script runs it yet.
+// `npm run model` runs the table, then that of mq-model-fallback.mjs. No test does.
 //
 // WHAT IT IS. A breadth-first walk over all states of a few workers, slots and jobs. What can go
 // wrong comes at each of these points: terminate() whenever main is idle; the end of a thread between
@@ -31,7 +31,7 @@
 // WHAT IT DOES NOT SHOW. It is a MODEL, not the text of Worker.js: a slip in the text is invisible
 // here. The real text is walked by test/torture/mq-orders.mjs. Nothing weaker than sequential
 // consistency is walked; "no race" is what makes that enough, within these rows. The fallback
-// without shared memory is not modelled (its presets come after it is built).
+// without shared memory has a model of its own, mq-model-fallback.mjs.
 // No verdict sees these rules; without them only pinned numbers of states move:
 //   - How often a job runs. A second run is allowed, so it is no fault, and nothing here shows that
 //     OWNER and the mark that a recovery carries over save one. (With maxReissues a job whose mark is
@@ -952,6 +952,8 @@ function main(args) {
   };
   // A preset or a variant that nobody put into the table is a hole in it.
   for (const v of Object.keys(VARIANTS)) if (!BROKEN.some((b) => b[0] === v)) { bad++; console.log(`FAIL variant ${v} is in no row`); }
+  for (const p of new Set([...Object.keys(PINS), ...LONG, ...OPEN, ...BROKEN.map((b) => b[1])]))
+    if (!Object.hasOwn(PRESETS, p)) { bad++; console.log(`FAIL ${p} is in the table and is no preset`); }
   const names = Object.keys(PRESETS).filter((p) => !OPEN.includes(p));
   for (const p of names) if (on.has("--long") || !LONG.includes(p)) run(p, "", hw);
   if (!hw) for (const b of BROKEN) run(b[1], b[0], b[4] === "writes");

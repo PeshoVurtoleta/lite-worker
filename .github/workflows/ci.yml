@@ -11,10 +11,11 @@
 # 1.5.2 takes node 24 / 26 / 27 only).
 # Job "browser", one leg: npm run browser (test/browser/run.mjs) on ubuntu-latest with the maintainer's node. Real workers in headless
 # Chromium and Firefox, on a page with COOP / COEP and on one without: frameChannel and mailbox in both directions, frameChannel ends
-# that are late, replaced or differ, terminate() and spawn(), an adopted canvas and its control in the worker, a hidden tab only as the
-# page says it (document.hidden and a visibilitychange event); each row also runs on a spliced engine on which it must fail. It does not
-# see Safari, a window on a screen, a tab the browser itself hides, what is drawn on a canvas, another OS or CPU, or how fast anything
-# is (more: run.mjs).
+# that are late, replaced or differ, terminate() and spawn(), mpmc() in both modes (every job once, an end driven by drain(), a worker
+# that is terminated, replaced, or runs on for a while, a ticket value that comes back), an adopted canvas and its control in the
+# worker, a hidden tab only as the page says it (document.hidden and a visibilitychange event); each row also runs on a spliced engine
+# on which it must fail. It does not see Safari, a window on a screen, a tab the browser itself hides, what is drawn on a canvas,
+# another OS or CPU, or how fast anything is (more: run.mjs).
 # The browsers are those playwright-core 1.62.1 names.
 # First green run of the 9 "test" jobs: 9ce3052, 2026-12-13 (run 49157102369). Also green: 723a789, 2026-12-14 (run 49230746533).
 # Not run here, on purpose: `npm run gate` (green since bd2134c, but its retention readings are 10,000 ops, read once: one
@@ -112,7 +113,7 @@ jobs:
   browser:
     name: browser (ubuntu-latest, node 26.8.2)
     runs-on: ubuntu-latest
-    # 20 (nominal): the rows take about a minute on the maintainer's machine; the downloads and a small runner come on top
+    # 20 (nominal): the rows take about two minutes on the maintainer's machine; the downloads and a small runner come on top
     timeout-minutes: 20
     steps:
       - name: checkout

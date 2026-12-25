@@ -1,12 +1,14 @@
 // test/torture/mb-firing.mjs -- the G4 firing-rate runner (decisions/0003 T-06).
 // NOT part of `npm run torture`. Run it under the host lock:
 //
-//   node --expose-gc test/torture/mb-firing.mjs --control C1-r|C2-r|C10-r [--runs 100] [--ops 300000] [--out file]
+//   node --expose-gc test/torture/mb-firing.mjs --control C1-r|C2-r|C10-r|C5-r [--runs 100] [--ops 300000] [--out file]
 //
 //   C1-r  two writer workers push into one lane; the correct twin gives each its own.
 //   C2-r  SPLICE: push() stores TAIL before it copies the record; one writer worker.
 //   C10-r SPLICE: push() loads ARMED above the copy and reuses it for the notify; one writer
 //         worker, bursts of 1000 gated by an ack word, a consumer that only watch() wakes.
+//   C5-r  SPLICE, mpmc(): a worker claims by load and store instead of a CAS; main pushes to 4 workers, capacity 4.
+//         mq-firing.mjs has the run, the verdict, and what it cannot see. A run ends at its first fire.
 //
 // C10-r has its own lane shape, CAP 1 and W 1024. At CAP 1 every record can strand: the next
 // push() is FULL and returns before its own notify, so it cannot heal the lost wake. The wide
@@ -32,7 +34,8 @@
 //
 // "retired" is a C1-r mutant run in which push() saw a TAIL it cannot trust and ended the lane
 // (code 4) before a record was lost. Not a fault and not a fire: the set is then REPORTED. The
-// same report on the correct build is INVALID.
+// same report on the correct build is INVALID. A C5-r mutant run has the same state, its signal
+// "stuck: ...", when its racy claim jammed the ring before a job ran twice (mq-firing.mjs).
 //
 // "0 fired" speaks only of this window on this host: how much the writers overlap is not
 // measured. selfCheck() runs first and proves that the fault and the detector both work.
@@ -50,6 +53,7 @@ import { join } from "node:path";
 import { syncPair } from "./harness.mjs";
 import { splice } from "./parity-trace.mjs";
 import { oracleOk } from "./mailbox.mjs";
+import { FORCED as C5_FORCED, LAYOUT as C5_LAYOUT, c5Builds, c5Child, c5Forced, c5Judge, c5SelfCheck, c5Sha } from "./mq-firing.mjs";
 import * as L from "./mb-layout.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -57,7 +61,7 @@ const WORKER_JS = fileURLToPath(import.meta.resolve("../../Worker.js"));
 const CAP = 16, W = 3, LAYOUT = Object.freeze({ capacity: CAP, words: W, type: "i32" });
 const CAP_MS = 20000, KILL_MS = 30000, HANG_MS = 1500, G4_RUNS = 100, G4_OPS = 300000;
 const SENTINEL = 0x5e170000, GOLDEN = 0x9E3779B1;
-const REFUSED = { "C6-r": "is void for an SPSC slab lane (no free bits), kept for M5" };
+const REFUSED = { "C6-r": "is void: a slab lane has no free bits, and mpmc() has no bitmap (its free slots are a list private to main)" };
 const READY = 0, GO = 1, DONE = 2, RELEASE = 3, ACK = 4, STOP = 5, CTL_BYTES = 64;   // ctl words
 const BURST = 1000, TICK_MS = 50, STILL_TICKS = 40, DEADLINE_MS = 2000;              // C10-r
 
@@ -140,6 +144,7 @@ const SPEC = {
       };
     },
   },
+  "C5-r": { layout: C5_LAYOUT },      // all the rest is in mq-firing.mjs
 };
 const layoutOf = (id) => SPEC[id].layout ?? LAYOUT;
 /** The C1-r fault: both writers on lane 0. */
@@ -253,6 +258,7 @@ async function fireChild(cfg) {
   if (cfg.self === "silent") return;
   if (cfg.self === "crash") throw new Error("self-check crash");
   if (cfg.self === "hang") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  if (cfg.id === "C5-r") { console.log(JSON.stringify(await c5Child(cfg, CAP_MS))); return; }
   const { id, ops, seed, path, fault } = cfg, { writers, sink } = SPEC[id];
   const { sha, mailbox } = await load(path), ctl = new Int32Array(new SharedArrayBuffer(CTL_BYTES)), S = sink(ops, seed, ctl);
   const lanes = [], threads = [], far = [];
@@ -311,6 +317,7 @@ function judge(id, got, want) {
   let r;
   try { r = JSON.parse(got.lines[0]); } catch { return bad("unreadable report line"); }
   if (r.cap !== false) return bad("cap: not done in " + CAP_MS + " ms");
+  if (id === "C5-r") return c5Judge(r, want, bad);
   const all = [r.main, ...r.far], acc = r.far.map((x) => x.accepted), stop = r.far.map((x) => x.code).join("/");
   if (new Set(all.map((x) => x.tid)).size !== want.lanes.length + 1) return bad("thread count");
   if (!all.every((x) => x.sha === want.sha)) return bad("wrong sha");
@@ -390,8 +397,10 @@ function runChild(cfg, limit = KILL_MS) {
 }
 
 /** Write the builds into `dir`; per variant its path, sha, fault flag and writer lanes. */
-function builds(id, dir) {
-  const text = readFileSync(WORKER_JS, "utf8"), engine = { path: join(dir, "engine.mjs"), sha: sha256(text), fault: false };
+async function builds(id, dir) {
+  const text = readFileSync(WORKER_JS, "utf8");
+  if (id === "C5-r") return c5Builds(text, dir);
+  const engine = { path: join(dir, "engine.mjs"), sha: sha256(text), fault: false };
   writeFileSync(engine.path, text);
   if (id === "C1-r") {
     return { anchors: null, name: "2 writers, 1 lane", correct: { ...engine, lanes: [0, 1] }, mutant: { ...engine, fault: true, lanes: [0, 0] } };
@@ -461,10 +470,13 @@ async function selfCheck(id, B, ops, seed) {
     if (j.fired !== f) throw new Error("self-check " + what + ": " + state + " with fired " + j.fired + ", not " + f);
     log("  self-check " + what + ": " + j.state + " (" + j.signal + ")");
   };
-  const { correct, mutant } = B, force = id === "C10-r" ? forcedWake : forced;
+  const read = (report, want) => judge(id, { code: 0, signal: null, lines: [JSON.stringify(report)] }, want);
+  const claims = async (_, v) => read(await c5Forced(v), { ...v, ...C5_FORCED });
+  const { correct, mutant } = B, force = id === "C10-r" ? forcedWake : id === "C5-r" ? claims : forced;
   const [faulty, sound] = { "C1-r": ["missing 1 dup 0 torn 0 stop 0/0", "missing 0 dup 0 torn 0 stop 0/0"],
     "C2-r": ["stale 2 torn 1 first 0", "stale 0 torn 0 first -1"],
-    "C10-r": ["delivered 1 of 2, rescue 1, then 2", "no rescue"] }[id];
+    "C10-r": ["delivered 1 of 2, rescue 1, then 2", "no rescue"],
+    "C5-r": ["job 0 ran 2 times, extra runs 8, runs 8+8", "runs 4+4"] }[id];
   must("forced mutant", await force(id, mutant, seed), "fired", faulty);
   must("forced correct", await force(id, correct, seed), "clean", sound);
 
@@ -535,6 +547,7 @@ async function selfCheck(id, B, ops, seed) {
     row("rescued, stop 4", "INVALID", "op count 900, delivered 900, stop 4, delivered 899 of 900, rescue 1, then 900", 900, at(), { code: 4 });
     row("clean but short", "INVALID", "op count 900, delivered 900, stop 0", 900, null);
   }
+  if (id === "C5-r") await c5SelfCheck({ must, judge: read, run: (v, n) => oneRun(id, v, n, seed), B });
   const set = (n, odd, twin = "clean") => Array.from({ length: 2 * n }, (_, i) => (i % 2 ? { build: "correct", state: i === 1 ? twin : "clean" } : { build: "mutant", state: i === 0 ? odd : "fired" }));
   for (const [n, odd, want, twin, at = G4_OPS] of [[2, "fired", "TRIAL"],
     [G4_RUNS, "fired", "TRIAL", "clean", G4_OPS - 2], [G4_RUNS, "fired", "REPORTED", "fired"], [G4_RUNS, "fired", "REPORTED", "INVALID"],
@@ -568,7 +581,7 @@ function hostNow() {
   return { date: new Date().toISOString(), load: loadavg().map((x) => +x.toFixed(2)), busyNodes: busy };
 }
 
-function usage(why) { log("mb-firing: " + why + "\nusage: --control C1-r|C2-r|C10-r [--runs 1..100] [--ops even 1000..300000] [--out file]"); return 64; }
+function usage(why) { log("mb-firing: " + why + "\nusage: --control C1-r|C2-r|C10-r|C5-r [--runs 1..100] [--ops even 1000..300000] [--out file]"); return 64; }
 
 async function cli(argv) {
   const o = { "--control": null, "--runs": String(G4_RUNS), "--ops": String(G4_OPS), "--out": null };
@@ -591,12 +604,13 @@ async function cli(argv) {
   process.stdout.once("error", (e) => { log("mb-firing: stdout: " + e.message); stop(1); });     // a closed pipe (`| head`)
   const start = hostNow(), rows = [];
   try {
-    const B = builds(id, dir);
+    const B = await builds(id, dir);
     emit({ type: "prov", control: id, ...start, host: cpus()[0]?.model ?? "unknown", cores: cpus().length || "unknown",
       cacheLine: process.platform === "darwin" ? ask("sysctl", ["-n", "hw.cachelinesize"]) : ask("getconf", ["LEVEL1_DCACHE_LINESIZE"]),
       os: process.platform + " " + release() + " " + process.arch, node: process.version, v8: process.versions.v8,
       lock: process.env.QUIET_LOCK_HOST ?? "unknown", lockWhy: process.env.QUIET_LOCK_WHY ?? "unknown",
-      runner: sha256(readFileSync(SELF)), engine: B.correct.sha, mutant: B.mutant.sha, mutantName: B.name, anchors: B.anchors,
+      runner: sha256(readFileSync(SELF)), ...(id === "C5-r" ? { part: c5Sha() } : {}),
+      engine: B.correct.sha, mutant: B.mutant.sha, mutantName: B.name, anchors: B.anchors,
       seed: base, seedFormula: "(seed + Math.imul(run, 0x9E3779B1)) | 0", N, ops,
       CAP: layoutOf(id).capacity, W: layoutOf(id).words });
     await selfCheck(id, B, ops, base);
