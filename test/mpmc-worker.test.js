@@ -5,7 +5,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -136,7 +137,7 @@ function scriptMain(t, mem, { id = 0 } = {}) {
   const s = {
     hellos: [], nos: [], lefts: [], mem,
     gen(m, k = 1, over = {}) { t.post("lw:mq:gen", Object.assign({ id, k, w: m.w, g: m.g, sab: m.sab }, over)); },
-    end(k = 1) { t.post("lw:mq:end", { id, k }); },
+    end(k = 1, w = s.mem ? s.mem.w : 1) { t.post("lw:mq:end", { id, k, w }); },
     join() { t.post("lw:mq:join", { id }); },
   };
   t.on("lw:mq:hello", (d) => { if (d.id === id) { s.hellos.push({ ...d }); if (s.mem) s.gen(s.mem, d.k); } });
@@ -288,7 +289,7 @@ C.handshake = async (M) => {
     const ks = toM.filter((p) => p.type === "lw:mq:hello").map((p) => p.data.k);
     assert.deepEqual([...new Set(ks)], [1, 2], "two ends: k counts from 1 over all queue ids");
     const gens = toW.filter((p) => p.type === "lw:mq:gen").map((p) => [p.data.id, p.data.k, p.data.w]);
-    assert.deepEqual(gens, ids[1] === ids[0] ? [[0, 1, 1], [0, 2, 2]] : [[0, 1, 1], [5, 2, 1]], "two ends: one gen per k");
+    assert.deepEqual(gens, ids[1] === ids[0] ? [[0, 1, 1], [0, 2, 2]] : [[0, 1, 1], [5, 2, 2]], "two ends: one gen per k");
     e0.dispose(); e1.dispose(); q0.dispose(); q1.dispose();
   }
 };
@@ -303,8 +304,8 @@ C.messages = (M) => {
     // Another id, another k, a wrong shape: ignored.
     x.main.gen(x.mem, 2, { g: 9 });
     x.a.post("lw:mq:gen", { id: 3, k: 1, w: 7, g: 9, sab: x.mem.sab });
-    x.a.post("lw:mq:end", { id: 3, k: 1 });
-    x.a.post("lw:mq:end", { id: 0, k: 2 });
+    x.a.post("lw:mq:end", { id: 3, k: 1, w: 100 });
+    x.a.post("lw:mq:end", { id: 0, k: 2, w: 100 });
     for (const type of ["lw:mq:gen", "lw:mq:end", "lw:mq:join"]) { x.a.post(type, null); x.a.post(type, 5); }
     assert.equal(posts.length, 0, "foreign data: no answer");
     assert.equal(x.end.attached, true, "foreign data: still attached");
@@ -1122,11 +1123,18 @@ console.log(JSON.stringify({ asleep, left, control, kept: kept.length }));
 process.exit(0);
 `;
 
+let spawnSeq = 0;
 C.retention = (M) => {
   const script = CHILD.replace("ENDOF", () => endOf.toString());
-  const r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", script],
-    { cwd: ROOT, input: M.text, encoding: "utf8", timeout: 25000 });
-  assert.equal(r.status, 0, "retention: the child failed: " + r.stderr);
+  // A file, not a pipe: a piped input over 64 KiB hangs now and then.
+  const f = join(tmpdir(), "lw-mqw-" + process.pid + "-" + (spawnSeq++) + ".txt");
+  writeFileSync(f, M.text);
+  const fd = openSync(f, "r");
+  let r;
+  try { r = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", script],
+    { cwd: ROOT, encoding: "utf8", stdio: [fd, "pipe", "pipe"], timeout: 25000 });
+  } finally { closeSync(fd); unlinkSync(f); }
+  assert.equal(r.status, 0, "retention: the child failed (" + (r.error ? r.error.code : r.signal || r.status) + "): " + String(r.stderr || ""));
   const out = JSON.parse(r.stdout.trim().split("\n").pop());
   assert.equal(out.asleep, 51, "retention: every end was asleep");
   assert.equal(out.control, 3, "retention: control, three held objects stay tracked");
@@ -1373,7 +1381,7 @@ C.genWhileWatching = async (M) => {
 };
 
 C.disposeThrows = (M) => {
-  for (const [name, badOffs, badPost, want] of [
+  for (let [name, badOffs, badPost, want] of [
     ["one off()", ["lw:mq:end"], false, /off lw:mq:end failed/],
     ["off() and left", ["lw:mq:end"], true, /off lw:mq:end failed/],
     ["two off()", ["lw:mq:end", "lw:mq:join"], false, /off lw:mq:end failed/],      // taken off last first
@@ -1398,9 +1406,78 @@ C.disposeThrows = (M) => {
     assert.equal(end.watch(), false);
     assert.equal(end.drain(), 0);
     const n = posted.length;
+    // X3: a left whose post() threw is posted again, until one post() came back.
+    badPost = false;
     end.dispose();
-    assert.equal(posted.length, n, "dispose throws, " + name + ": a second dispose() does nothing");
+    const again = want.source === "left failed" || name === "off() and left" ? ["lw:mq:left"] : [];
+    assert.deepEqual(posted.slice(n), again, "dispose throws, " + name + ": the second dispose() posts what is missing");
+    end.dispose();
+    assert.equal(posted.length, n + again.length, "dispose throws, " + name + ": a third dispose() posts nothing");
   }
+};
+
+// body() with the next Atomics[name] on `sab` that matches `index` throwing before it does anything.
+function cutOnce(name, sab, index, body) {
+  const real = Atomics[name];
+  let fired = false;
+  const restore = () => { Atomics[name] = real; };
+  Atomics[name] = function (a, i, ...rest) {
+    if (!fired && a.buffer === sab && i === index) { fired = true; restore(); throw new RangeError("cut"); }
+    return real.call(Atomics, a, i, ...rest);
+  };
+  return body(() => fired, restore);
+}
+// W2: a cut ends the watch, in a pass and in drain() (C-14).
+C.cutEndsWatch = async (M) => {
+  const x = setup(M);
+  const c = catching();
+  try {
+    x.end.watch();
+    await until(() => x.mem.waiters() === 1, "cut pass: asleep");
+    await cutOnce("compareExchange", x.mem.sab, DEQ, async (fired, restore) => {
+      try {
+        x.mem.push(1);
+        await until(() => c.got.length === 1, "cut pass: the cut comes out of the pass");
+      } finally { restore(); }
+      assert.ok(fired(), "cut pass: the cut fired");
+    });
+    assert.equal(x.end.watching, false, "cut pass: not watching");
+  } finally { c.off(); x.end.dispose(); }
+  const y = setup(M);
+  y.end.watch();
+  await until(() => y.mem.waiters() === 1, "cut drain: asleep");
+  y.mem.publish(1);
+  // The first store on the cell of position 0 is the release of the claim.
+  cutOnce("store", y.mem.sab, CELLS, (fired, restore) => {
+    try { assert.throws(() => y.end.drain(), /cut/); } finally { restore(); }
+    assert.ok(fired(), "cut drain: the cut fired");
+  });
+  assert.equal(y.end.watching, false, "cut drain: not watching");
+  y.end.dispose();
+};
+// A wake that ended in no claim is handed on; a hand-over that was cut short is made again by unwatch().
+C.cutHandOver = async (M) => {
+  const x = setup(M, { onJob: () => true });
+  const c = catching(), real = Atomics.notify;
+  let notified = 0, fail = 0;
+  try {
+    x.end.watch();
+    await until(() => x.mem.waiters() === 1, "cut hand-over: asleep");
+    x.mem.publish(0);
+    assert.equal(x.end.drain(1), 1, "cut hand-over: the only place is taken");
+    Atomics.add(x.mem.i32, WAITERS, 1);        // another end asleep
+    Atomics.notify = function (a, i, n) {
+      if (a.buffer !== x.mem.sab) return real.call(Atomics, a, i, n);
+      // The first notify is the scripted main's, the next one is the hand-over.
+      if (++fail === 2) throw new RangeError("cut");
+      if (fail > 2) notified++;
+      return real.call(Atomics, a, i, n);
+    };
+    x.mem.push(1);
+    await until(() => c.got.length === 1, "cut hand-over: the cut comes out of the pass");
+    x.end.unwatch();
+    assert.equal(notified, 1, "cut hand-over: the wake is handed on by the next call");
+  } finally { Atomics.notify = real; c.off(); x.end.dispose(); }
 };
 
 C.waitThrows = async (M) => {
@@ -1533,6 +1610,8 @@ const TESTS = {
   replacedMemory: "21 the wake of a replaced memory only leaves its WAITERS",
   genWhileWatching: "22 a gen while watching queues a pass",
   disposeThrows: "23 dispose() with an off() or a left post that throws",
+  cutEndsWatch: "U4c W2 a cut ends the watch in a pass and in drain()",
+  cutHandOver: "U4c W4 a hand-over of a wake that was cut short is made again",
   waitThrows: "24 a waitAsync that throws",
   noOff: "25 an on() that returns no off()",
   atOnceWake: "26 a turn where the private wait wakes at once",
@@ -1594,27 +1673,78 @@ C.shortJob = (M) => {
 
 // A new w for the same k is made up: main keeps the id of an end over its generations. It is forged here so that
 // the mark shows which claim's id it carries.
+// U4d T3: an attached end hears its own w or a later one, nothing else; a w that is no integer >= 1 is nothing.
+// An unattached end only remembers it, and the number it remembers never goes down. What this cannot see: how main
+// numbers the joins.
+C.endNamesJoin = (M) => {
+  const x = setup(M);                                             // mem.w = 7
+  for (const w of [undefined, null, 0, -8, 7.5, "7", 2 ** 31, 6]) x.a.post("lw:mq:end", { id: 0, k: 1, w });
+  assert.equal(x.end.attached, true, "end: a missing, odd or older w is ignored");
+  x.main.end(1, 7);
+  assert.equal(x.end.attached, false, "end: its own w");
+  const y = setup(M);
+  y.main.end(1, 8);
+  assert.equal(y.end.attached, false, "end: a later w");
+  for (const [w, ok] of [[4, false], [5, false], [6, true]]) {
+    const [a, b] = syncPair(true), main = scriptMain(a, null), end = M.end(b, L4, { onJob() {} });
+    main.end(1, 5);
+    main.end(1, 2);
+    main.gen(forge(L4, { w, g: 1 }));
+    assert.equal(end.attached, ok, "unattached end that heard w 5 then 2: a gen with w " + w);
+    assert.deepEqual(main.nos.map((n) => n.why), ok ? [] : ["ended"], "w " + w + ": the word");
+    end.dispose();
+  }
+};
+
+// U4d: a gen with a lower w than the one the end has is of an earlier join and comes late: ignored, no `no`, and
+// what is held stays held. Both modes. What this cannot see: a lower w at an end that has no memory (C.endNamesJoin).
+C.olderGenOfAJoin = (M) => {
+  for (const g of [1, 3]) {
+    const x = setup(M, { onJob: () => true });                    // mem.w = 7, g = 1
+    x.mem.publish(1);
+    assert.equal(x.end.drain(), 1);
+    x.main.gen(forge(L4, { w: 5, g }));
+    assert.deepEqual([x.end.attached, x.main.nos], [true, []], "shared, older w, g " + g + ": ignored");
+    x.end.done(1);
+    assert.equal(x.mem.owner(1), -7, "shared, older w, g " + g + ": the held job is marked in its memory");
+    x.end.dispose();
+  }
+  const [a, b] = syncPair(true), main = scriptMain(a, null), done = [];
+  a.on("lw:mq:done", (d) => done.push([d.w, d.n]));
+  const end = M.end(b, L4, { onJob: () => true });
+  const gen = (w) => a.post("lw:mq:gen", { id: 0, k: 1, w, g: 0, mode: "transfer", cap: 4, words: 1, type: 0 });
+  gen(7);
+  assert.equal(end.drain(), 0, "transfer: setup: the end asks for jobs");   // one that comes unasked is sent back
+  a.post("lw:mq:job", { id: 0, k: 1, w: 7, t: 1, n: 1, p: Int32Array.of(5) });
+  assert.equal(end.drain(), 1, "transfer: setup: the job is held");
+  gen(5);
+  assert.deepEqual([end.attached, main.nos], [true, []], "transfer, older w: ignored");
+  end.done(1);
+  assert.deepEqual(done, [[7, 1]], "transfer, older w: the held job is done");
+  end.dispose();
+};
+
 C.secondClaimGoesOn = async (M) => {
   for (const by of ["drain", "watch"]) {
     const x = setup(M, { options: { inflight: 3 }, onJob: () => true });
     x.mem.publish(1);
     assert.equal(x.end.drain(), 1);
     x.mem.seal();
-    const next = forge(L4, { w: 9, g: 2 });
+    const next = forge(L4, { w: 7, g: 2 });
     x.main.gen(next);
     next.publish(1); next.publish(2);
     if (by === "drain") assert.equal(x.end.drain(), 1, "second claim, drain: it goes on to the next job");
     else { x.end.watch(); await until(() => x.calls.length === 2, "second claim, watch: it goes on to the next job"); }
     assert.deepEqual(tickets(x.calls), [1, 2]);
     x.end.done(1);
-    assert.equal(next.owner(1), -9, "second claim, " + by + ": the mark is minus the id of that claim");
+    assert.equal(next.owner(1), -7, "second claim, " + by + ": the mark is minus the id of the end");
     x.end.dispose();
   }
   const x = setup(M, { onJob: () => true });
   x.mem.publish(1);
   x.end.drain();
   x.mem.seal();
-  x.main.gen(forge(L4, { w: 9, g: 2 }));
+  x.main.gen(forge(L4, { w: 7, g: 2 }));
   x.end.done(1);
   assert.equal(x.mem.owner(1), -7, "not claimed again: the mark is minus the id of the first claim");
   x.end.dispose();
@@ -1665,7 +1795,8 @@ C.budgetOverPasses = async (M) => {
 
 C.drainInOnJob = (M) => {
   const inside = [];
-  const x = setup(M, { options: { inflight: 3 }, onJob: () => { inside.push(x.end.drain()); } });
+  let depth = 0;
+  const x = setup(M, { options: { inflight: 3 }, onJob: () => { if (depth++ === 0) inside.push(x.end.drain()); } });
   for (const t of [0, 1, 2]) x.mem.publish(t);
   assert.equal(x.end.drain(1), 1, "drain inside onJob: one job");
   assert.deepEqual(inside, [0], "drain inside onJob: 0 with places free and jobs in the ring");
@@ -1691,6 +1822,8 @@ Object.assign(TESTS, {
   claimRaced: "28 a claim that another worker wins",
   ticketBeforeRelease: "29 the ticket is read before the cell is released",
   shortJob: "30 LENGTH below words",
+  endNamesJoin: "U4d T3/T4 lw:mq:end names the join: own or later w only, and never down",
+  olderGenOfAJoin: "U4d a gen with a lower w than the end has is ignored, both modes",
   secondClaimGoesOn: "31 a second claim of a held ticket: the pull goes on, the mark's id",
   unwatchInOnJob: "32 unwatch() inside onJob",
   olderGen: "33 an older generation is refused",
@@ -1739,16 +1872,18 @@ for (const key of Object.keys(TESTS)) test(TESTS[key], T, () => C[key](LIVE));
 // check can see (C.secondGen).
 // ===========================================================================
 const LOOK = "if (((Atomics.load(h, 160 + ((p & mask) << 1)) - p - 1) << 2) >> 2 < 0) {";
-const HELD = "if (tix[i] === t) { marks[i] = i32; who[i] = wid; return 2; }";
+const HELD = "if (tix[j] === t) { marks[j] = h; who[j] = who[i]; drop(i); return true; }";
 const WOKE = "wv = null; owed = h; used = 0;";
-const REDELIVER = "if (i !== -1) { thrown = -1; run(i); return 1; }";
 const THREW = "if (!ok) { watching = false; if (tix[i] === t) thrown = i; }";
 const MARK = "Atomics.store(marks[i], TW + (tix[i] & mask) * SW, -who[i]);";
-const RESUME = "if (full && watching) { full = false; queue(); }";
+const RESUME = "if (full && watching && nheld < inflight) { queue(); full = false; }";
 const PAY = "var e = Atomics.load(h, 64);\n    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64, 1);";
 
 const MUTANTS = [
   // 1 layout
+  { id: "rethrowAll", check: "wrongGen", reason: /plain ArrayBuffer|TypeError|incompatible receiver/, edits: [["if (typeof SharedArrayBuffer !== \"undefined\" && !(x instanceof TypeError)) throw x;", "throw x;"]] },
+  { id: "lowerEndW", check: "endNamesJoin", reason: /older w is ignored|heard w 5 then 2/, edits: [["w < 1 || w < wid) return;", "w < 1) return;"]] },
+  { id: "lowerWRefused", check: "olderGenOfAJoin", reason: /older w, g 1: ignored/, edits: [["if (!over && i32 !== null && int1(w) && w < wid) return;", ""]] },
   { id: "noBrandCheck", check: "wrongGen", reason: /a plain ArrayBuffer/, edits: [["len = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, \"byteLength\").get.call(b);", "len = b.byteLength;"]] },
   { id: "noSizeCheck", check: "wrongGen", reason: /a wrong size/, edits: [["else if (len !== G.bytes) why = \"size\";", ""]] },
   { id: "noCapCheck", check: "wrongGen", reason: /wrong gen, CAP:/, edits: [["Atomics.load(h, 129) !== cap", "false"]] },
@@ -1760,24 +1895,21 @@ const MUTANTS = [
   // 2 handshake
   { id: "joinIgnored", check: "messages", reason: /join: hello again/, edits: [["function onJoin(d) { if (d && d.id === id && !over)", "function onJoin(d) { if (false)"]] },
   { id: "helloAfterEnd", check: "messages", reason: /a join gets no hello/, edits: [["function onJoin(d) { if (d && d.id === id && !over)", "function onJoin(d) { if (d && d.id === id)"]] },
-  { id: "genAfterEndUnanswered", check: "messages", reason: /a later gen gets no ended/, edits: [["if (over) why = \"ended\";", "if (over) return;"]] },
+  { id: "genAfterEndUnanswered", check: "messages", reason: /a later gen gets no ended/, edits: [["if (over || (i32 === null && int1(w) && w <= wid)) why = unsaid || \"ended\";", "if (over) return;\n    if (i32 === null && int1(w) && w <= wid) why = \"ended\";"]] },
   { id: "leftNotSent", check: "messages", reason: /posts left once/, edits: [["try { ctx.post(\"lw:mq:left\", { id: id, k: k }); }", "try { }"]] },
   // 4 order
-  { id: "ownerAfterJob", check: "order", reason: /owned before onJob/, edits: [["Atomics.store(h, TW + (t & mask) * SW, wid);\n      return t;", "return t;"], ["run(f);\n    return 1;", "run(f);\n    Atomics.store(i32, TW + (t & mask) * SW, wid);\n    return 1;"]] },
+  { id: "ownerAfterJob", check: "order", reason: /owned before onJob/, edits: [["    Atomics.store(h, o, who[i]);\n", ""], ["run(i); thrown = -1;                  // last", "var u = tix[i];\n    run(i); thrown = -1; Atomics.store(i32, TW + (u & mask) * SW, wid); // last"]] },
   { id: "noMark", check: "order", reason: /finished mark after onJob/, edits: [[MARK, ""]] },
   { id: "markBeforeJob", check: "order", reason: /owned before onJob/, edits: [["running = true;\n    try {", "running = true;\n    Atomics.store(marks[i], TW + (t & mask) * SW, -who[i]);\n    try {"]] },
   // 5 inflight
   { id: "doneNoPull", check: "doneResumes", reason: /done\(\) starts the watch again/, edits: [[RESUME, ""]] },
-  { id: "doneRunsInline", check: "doneResumes", reason: /on its own stack/, edits: [[RESUME, "if (full && watching) { full = false; pass(); }"]] },
+  { id: "doneRunsInline", check: "doneResumes", reason: /on its own stack/, edits: [[RESUME, "if (full && watching && nheld < inflight) { full = false; pass(); }"]] },
   // 6 a second generation
-  { id: "markFirst", check: "secondGen", reason: /memory of the latest claim/, edits: [[HELD, "if (tix[i] === t) { return 2; }"]] },
+  { id: "markFirst", check: "secondGen", reason: /memory of the latest claim/, edits: [[HELD, "if (tix[j] === t) { drop(i); return true; }"]] },
   { id: "markNewest", check: "secondGen", reason: /marked in its own memory/, edits: [[MARK, "Atomics.store(i32, TW + (tix[i] & mask) * SW, -who[i]);"]] },
-  { id: "keyBySlot", check: "secondGen", reason: /another ticket: it runs/, edits: [[HELD, "if (tix[i] !== -1 && (tix[i] & mask) === (t & mask)) { marks[i] = i32; who[i] = wid; return 2; }"]] },
-  { id: "twoPlaces", check: "secondGen", reason: /one place, not two/, edits: [[HELD, "if (tix[i] === t) { marks[i] = i32; who[i] = wid; for (var z = 0; z < inflight; z++) if (tix[z] === -1) { tix[z] = t; marks[z] = i32; who[z] = wid; nheld++; break; } return 2; }"]] },
-  // 7 throw
-  { id: "thrownNotKept", check: "thrown", reason: /redelivered before any claim/, edits: [[THREW, "if (!ok) { watching = false; }"]] },
-  { id: "claimBeforeRedelivery", check: "thrown", reason: /redelivered before any claim/, edits: [[REDELIVER, "if (i !== -1 && Atomics.load(i32, 0) === Atomics.load(i32, 32)) { thrown = -1; run(i); return 1; }"]] },
-  // 8 a return value
+  { id: "keyBySlot", check: "secondGen", reason: /another ticket: it runs/, edits: [["if (tix[j] === t) { marks[j] = h;", "if ((tix[j] & mask) === (t & mask)) { marks[j] = h;"]] },
+  { id: "twoPlaces", check: "secondGen", reason: /one place, not two/, edits: [["marks[j] = h; who[j] = who[i]; drop(i); return true; }", "marks[j] = h; who[j] = who[i]; thrown = -1; cellp = -1; return true; }"]] },
+  { id: "claimBeforeRedelivery", check: "thrown", reason: /redelivered before any claim/, edits: [["if (i === -1) {\n      if (n === inflight) return 3;", "if (i === -1 || (n < inflight && Atomics.load(i32, 0) !== Atomics.load(i32, 32))) {\n      if (n === inflight) return 3;"]] },
   { id: "asyncTakenAsFinished", check: "asyncJob", reason: /error names done/, edits: [["if (r === undefined) { finish(i); return; }", "finish(i); return;"]] },
   { id: "asyncRedelivered", check: "asyncJob", reason: /no redelivery/, edits: [["watching = false;\n    throw new Error(P + \" onJob must return", "watching = false; thrown = i;\n    throw new Error(P + \" onJob must return"]] },
   // 10 arm()
@@ -1790,8 +1922,7 @@ const MUTANTS = [
   { id: "batonOffDisposed", check: "batonDisposed", reason: /baton, disposed/, edits: [[WOKE, "wv = null; owed = gone ? null : h; used = 0;"]] },
   { id: "batonOffEnded", check: "batonEnded", reason: /baton, ended/, edits: [[WOKE, "wv = null; owed = over && !gone ? null : h; used = 0;"]] },
   { id: "batonOffThrownAgain", check: "batonThrownAgain", reason: /redelivery throws again/, green: ["batonUnwatched"], edits: [[THREW, "if (!ok) { watching = false; owed = null; if (tix[i] === t) thrown = i; }"]] },
-  { id: "batonOffRedeliveryHeld", check: "batonRedeliveryHeld", reason: /redelivery returns true/, edits: [[REDELIVER, "if (i !== -1) { thrown = -1; run(i); owed = null; return 1; }"]] },
-  // 12 to 14
+  { id: "batonOffRedeliveryHeld", check: "batonRedeliveryHeld", reason: /redelivery returns true/, edits: [["      owed = null;\n    }\n    if (cellp !== -1 && place()) return 2;", "      owed = null;\n    } else owed = null;\n    if (cellp !== -1 && place()) return 2;"]] },
   { id: "noRewatch", check: "rewatch", reason: /still 1 outstanding wait/, edits: [["(wv !== null || arm())", "arm()"]] },
   { id: "noBudget", check: "budget", reason: /at most 128/, edits: [["if (used === 128)", "if (used === -1)"]] },
   { id: "turnOnEpoch", check: "budget", reason: /notifies nothing on the queue/, edits: [["Atomics.waitAsync(cell, 0, 0).value.then(turned);\n      Atomics.notify(cell, 0, 1);", "Atomics.waitAsync(i32, 64, Atomics.load(i32, 64)).value.then(turned);\n      Atomics.notify(i32, 64, 1);"]] },
@@ -1799,10 +1930,9 @@ const MUTANTS = [
   // 16 the wrap
   { id: "epochNotWrapped", check: "epochWrap", reason: /epoch wrap/, edits: [["(e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64, 1);", "(e + 1) | 0);\n    Atomics.notify(h, 64, 1);"]] },
   { id: "claimNotWrapped", check: "positionWrap", reason: /position wrap/, edits: [["var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);", "var q = Atomics.compareExchange(h, 0, p, (p + 1) | 0);"]] },
-  { id: "releaseNotWrapped", check: "positionWrap", reason: /position wrap/, edits: [["Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);\n      Atomics.store(h, TW", "Atomics.store(h, c, (p + cap) | 0);\n      Atomics.store(h, TW"]] },
-  // 20 to 26
+  { id: "releaseNotWrapped", check: "positionWrap", reason: /position wrap/, edits: [["(cellp + cap) & 0x3FFFFFFF)", "(cellp + cap) | 0)"]] },
   { id: "debtDroppedAtTurn", check: "debtOverTurn", reason: /after the budget/, edits: [["later = true; turn(); break;", "later = true; owed = null; turn(); break;"]] },
-  { id: "oldWakeCountsAsNew", check: "replacedMemory", reason: /WAITERS of the new memory/, edits: [["if (wv !== h) return;", "if (wv !== h) h = i32;"]] },
+  { id: "oldWakeCountsAsNew", check: "replacedMemory", reason: /WAITERS of the new memory/, edits: [["var mine = wv === h;", "var mine = true, now2 = wv === h ? h : i32;"], ["if (mine) { wv = null; owed = h; used = 0; }", "if (mine) { wv = null; owed = now2; used = 0; }"]] },
   { id: "noQueueOnGen", check: "genWhileWatching", reason: /without drain/, edits: [["if (watching) queue();", ""]] },
   { id: "offThrowEscapes", check: "disposeThrows", reason: /the other listeners are off/, edits: [["try { f(); } catch (x) { if (err === null) err = { x: x }; }", "f();"]] },
   { id: "waitersKeptOnThrow", check: "waitThrows", reason: /WAITERS is back/, edits: [["} catch (x) { Atomics.sub(h, 96, 1); watching = false; throw x; }", "} catch (x) { watching = false; throw x; }"]] },
@@ -1818,17 +1948,19 @@ const MUTANTS = [
   { id: "claimCasLostIsEmpty", check: "claimRaced", reason: /before the compareExchange: the other's job is not run/, edits: [["if (q !== p) { p = q; continue; }\n      var t = h[c + 1];", "if (q !== p) return -1;\n      var t = h[c + 1];"]] },
   { id: "claimCasIgnored", check: "claimRaced", reason: /before the compareExchange: the other's job is not run/, edits: [["if (q !== p) { p = q; continue; }\n      var t = h[c + 1];", "var t = h[c + 1];"]] },
   { id: "claimLoadStore", check: "claimRaced", reason: /before the compareExchange: the other claim happened/, edits: [["var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);\n      if (q !== p) { p = q; continue; }\n      var t", "Atomics.store(h, 0, (p + 1) & 0x3FFFFFFF);\n      var t"]] },
-  { id: "ticketAfterRelease", check: "ticketBeforeRelease", reason: /read before the cell is given back/, edits: [["var t = h[c + 1];\n      Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);\n      Atomics.store(h, TW", "Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);\n      var t = h[c + 1];\n      Atomics.store(h, TW"]] },
-  { id: "lengthIsWords", check: "shortJob", reason: /onJob gets the LENGTH of its job/, edits: [["lens[f] = i32[TW + (t & mask) * SW + 1];", "lens[f] = G.words;"]] },
+  { id: "ticketAfterRelease", check: "ticketBeforeRelease", reason: /read before the cell is given back/, edits: [["var t = h[c + 1];", "Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);\n      var t = h[c + 1];"], ["nheld++; thrown = f; cellp = p;", "nheld++; thrown = f; cellp = -2;"]] },
+  { id: "lengthIsWords", check: "shortJob", reason: /onJob gets the LENGTH of its job/, edits: [["lens[i] = h[o + 1];", "lens[i] = G.words;"]] },
   { id: "passStopsAtSecondClaim", check: "secondClaimGoesOn", reason: /second claim, watch: it goes on/, edits: [["if (s === 0 && (wv !== null || arm())) break;", "if (s === 2) break;\n        if (s === 0 && (wv !== null || arm())) break;"]] },
   { id: "drainStopsAtSecondClaim", check: "secondClaimGoesOn", reason: /second claim, drain: it goes on/, edits: [["else if (s !== 2) break;", "else break;"]] },
-  { id: "markWithNewId", check: "secondClaimGoesOn", reason: /not claimed again: the mark is minus/, edits: [["(tix[i] & mask) * SW, -who[i]);", "(tix[i] & mask) * SW, -wid);"]] },
-  { id: "whoNotMoved", check: "secondClaimGoesOn", reason: /the mark is minus the id of that claim/, edits: [[HELD, HELD.replace("who[i] = wid; ", "")]] },
   { id: "unwatchInOnJobIgnored", check: "unwatchInOnJob", reason: /the pass claims nothing more/, edits: [["while (watching && i32 !== null) {", "for (var w0 = watching; w0 && i32 !== null;) {"]] },
-  { id: "genOlderAccepted", check: "olderGen", reason: /2 after 3 is refused/, edits: [["else if (i32 !== null && g <= gen) {", "else if (i32 !== null && g === gen) {"]] },
+  { id: "genOlderAccepted", check: "olderGen", reason: /2 after 3 is refused/, edits: [["(g <= gen || w !== wid)", "(g === gen || w !== wid)"]] },
   { id: "usedPerPass", check: "budgetOverPasses", reason: /exactly 128 jobs, then the rest, before the thread is given back/, edits: [["full = false;\n    try {\n      while", "full = false; used = 0;\n    try {\n      while"]] },
   { id: "drainReentrant", check: "drainInOnJob", reason: /0 with places free/, edits: [["if (running) return 0;", ""]] },
   { id: "sealedSpins", check: "sealedRests", reason: /no spinning/, edits: [["if (Atomics.load(h, 128) !== 0) stop = true;", "if (Atomics.load(h, 128) !== 0) stop = false;"]] },
+  { id: "cutPassWatches", check: "cutEndsWatch", reason: /cut pass: not watching/, edits: [["    } catch (x) { watching = false; throw x; }\n    finally", "    }\n    finally"], ["try { if (missed !== null) again(); if (!turning) pass(); } catch (x) { if (!due) watching = false; throw x; }", "if (missed !== null) again(); if (!turning) pass();"], ["try { if (own) defer(); else { turning = false; used = 0; pass(); } } catch (x) {\n      turning = false; if (!due) watching = false;\n      throw x;\n    }", "if (own) defer(); else { turning = false; used = 0; pass(); }"], ["try { Atomics.sub(h, 96, 1); if (mine) pass(); } catch (x) { if (mine && !due) watching = false; throw x; }", "Atomics.sub(h, 96, 1); if (mine) pass();"]] },
+  { id: "cutDrainWatches", check: "cutEndsWatch", reason: /cut drain: not watching/, edits: [["catch (x) { if (thrown !== -1) watching = false; throw x; }", "catch (x) { throw x; }"]] },
+  { id: "payClearsFirst", check: "cutHandOver", reason: /handed on by the next call/, edits: [["if (Atomics.load(h, 96) === 0) { owed = null; return; }", "owed = null;\n    if (Atomics.load(h, 96) === 0) return;"]] },
+  { id: "leftNotOwed", check: "disposeThrows", reason: /posts what is missing/, edits: [["catch (x) { gone = false;", "catch (x) {"]] },
 ];
 
 test("mutant table: unique ids, each row names a check", T, () => {

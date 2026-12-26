@@ -259,7 +259,7 @@ const boxRow = (name, anchor, ticket) => ({ name, why: boxWhy, async use(body) {
 export const MQ_GC = [
   ...LANES.map(cleanRow),
   boxRow("box in settle()", "cur[s] = -1; npend--;", "ticket"),
-  boxRow("box in claim()", "Atomics.store(h, TW + (t & mask) * SW, wid);", "t"),
+  boxRow("box in claim()", "nheld++; thrown = f; cellp = p;", "t"),
 ];
 
 /** In a process with a new space of 1 MB. Returns { got: "10+4", gc }. */

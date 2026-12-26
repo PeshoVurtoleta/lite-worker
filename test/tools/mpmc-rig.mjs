@@ -154,3 +154,113 @@ export function scriptWorker(t, layout, { id = 0, k = 1, autoHello = true } = {}
   listen("lw:mq:end", (d) => { if (d.k === k) w.ends.push({ ...d }); });
   return w;
 }
+
+// --- the cutter ---------------------------------------------------------------
+// mpmc() on shared memory and the worker's end, built from the TEXT of a Worker.js with a cut point at every call
+// (own functions, built-ins, Atomics, new), at the entry of every block-bodied arrow function and at every loop's
+// back edge. It only rewrites text. At the stack limit each of these can throw before it did anything.
+
+const KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "return", "typeof", "function", "throw", "in",
+  "of", "void"]);
+// The end of the string literal that starts at s[i].
+const quoted = (s, i) => { let j = i + 1; while (s[j] !== s[i]) { if (s[j] === "\\") j++; j++; } return j + 1; };
+const isQuote = (c) => c === '"' || c === "'" || c === "`";
+
+function uncomment(s) {
+  let out = "";
+  for (let i = 0; i < s.length;) {
+    if (isQuote(s[i])) { const j = quoted(s, i); out += s.slice(i, j); i = j; }
+    else if (s.startsWith("//", i)) { while (i < s.length && s[i] !== "\n") i++; }
+    else if (s.startsWith("/*", i)) {
+      const e = s.indexOf("*/", i) + 2;
+      out += s.slice(i, e).replace(/[^\n]/g, "");     // the line numbers stay
+      i = e;
+    } else out += s[i++];
+  }
+  return out;
+}
+
+// A point at the back edge: for (a; b; u) gets u, __p(), and while (c) becomes for (; c; __p()).
+function backEdges(s, line0, seen) {
+  let out = "", i = 0;
+  for (;;) {
+    const re = /\b(for|while) \(/g;
+    re.lastIndex = i;
+    const m = re.exec(s);
+    if (!m) return out + s.slice(i);
+    out += s.slice(i, m.index);
+    const open = m.index + m[0].length, semi = [];
+    let depth = 1, j = open;
+    for (; depth > 0; j++) {
+      if ("([{".includes(s[j])) depth++;
+      else if (")]}".includes(s[j])) depth--;
+      else if (s[j] === ";" && depth === 1) semi.push(j);
+    }
+    const line = line0 + s.slice(0, m.index).split("\n").length - 1, p = "__p('" + line + " loop')";
+    seen.loop++;
+    if (m[1] === "while") out += "for (; " + s.slice(open, j - 1) + "; " + p + ")";
+    else {
+      if (semi.length !== 2) throw new Error("cutter: for at line " + line);
+      const u = s.slice(semi[1] + 1, j - 1).trim();
+      out += "for (" + s.slice(open, semi[1] + 1) + " " + (u ? u + ", " : "") + p + ")";
+    }
+    i = j;
+  }
+}
+
+// A point in front of every call and at the entry of every "=> {".
+function callPoints(s, line0, seen) {
+  let out = "", line = line0;
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (c === "\n") line++;
+    if (isQuote(c)) { const j = quoted(s, i); out += s.slice(i, j); i = j; continue; }
+    if (s.startsWith("=> {", i)) { out += "=> { __p('" + line + " entry');"; i += 4; seen.entry++; continue; }
+    if (/[0-9]/.test(c)) { const w = /^[\w.]+/.exec(s.slice(i, i + 40))[0]; out += w; i += w.length; continue; }
+    if (!/[A-Za-z_$]/.test(c)) { out += c; i++; continue; }
+    const w = /^[\w$]+/.exec(s.slice(i, i + 80))[0], prev = out.trimEnd();
+    const before = (/([A-Za-z_$]+)$/.exec(prev) || [])[1];
+    if (s[i + w.length] === "(" && !KEYWORDS.has(w) && w !== "__p" && before !== "function" && before !== "get") {
+      seen.call++;
+      if (prev.endsWith(".") && !prev.endsWith("...")) out = prev.slice(0, -1) + "[__m('" + w + "'," + line + ")]";
+      else out += "(__p('" + line + " " + w + "()'), " + w + ")";
+    } else out += w;
+    i += w.length;
+  }
+  return out;
+}
+
+/**
+ * { mpmc, make, X, seen }. X.on = true, then X.at = k: the k-th point passed throws RangeError; X.run = m: so do
+ * the m - 1 points after it. X.n counts the points passed, X.fired the throws, X.where names the first, X.hits all of them. X.side
+ * ("main" / "worker") limits the points to one end, X.only (a function of the
+ * point's "line what") to the points it says yes to. seen: the points put into the text, by kind.
+ */
+export function cutter(text) {
+  const X = { on: false, n: 0, at: -1, run: 1, fired: 0, where: "", hits: [], side: null, only: null };
+  const seen = { call: 0, entry: 0, loop: 0 };
+  const point = (what, side) => {
+    if (!X.on || (X.side !== null && X.side !== side) || (X.only !== null && !X.only(what))) return;
+    X.n++;
+    if (X.at > 0 && X.n >= X.at && X.n < X.at + X.run) {
+      if (X.fired++ === 0) X.where = what;
+      X.hits.push(what);
+      throw new RangeError("cut " + what);
+    }
+  };
+  const cut = (head, points) => {
+    const a = text.indexOf("\n" + head) + 1;
+    if (a === 0) throw new Error("cutter: no " + head);
+    const z = text.indexOf("\n}\n", a) + 3, line0 = text.slice(0, a).split("\n").length;
+    const s = uncomment(text.slice(a, z)).replace(/^export /, "");
+    return "\n" + (points ? callPoints(backEdges(s, line0, seen), line0, seen) : s);
+  };
+  const hooks = (side) => [(what) => point(what, side), (m, line) => { point(line + " ." + m + "()", side); return m; }];
+  const shape = cut("function mpmcShape(", false);
+  const make = new Function("__p", "__m", shape + cut("function makeMpmcWorker(", true) +
+    "return function (ctx, layout, options) { return makeMpmcWorker(ctx, layout, options, mpmcShape); };")(...hooks("worker"));
+  const mpmc = new Function("__p", "__m", "class WorkerHandle {}\n" + shape + cut("function hush(e, errs)", true) +
+    cut("function mpmcCheck(", true) + cut("function mpmcRegistry(", true) + cut("function mpmcTransfer(", true) +
+    cut("export function mpmc(", true) + "return mpmc;")(...hooks("main"));
+  return { mpmc, make, X, seen };
+}

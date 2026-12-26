@@ -1,5 +1,5 @@
 // test/torture/mq-orders.mjs -- tier MQO: the orders of small mpmc() scenarios, recovery
-// included. `npm run torture` does not run it yet; it is a program of its own:
+// included. It is a program of its own:
 //
 //   node test/torture/mq-orders.mjs                      the tier: rows, controls, self-checks
 //   node test/torture/mq-orders.mjs --long               the tier, then the long rows
@@ -19,11 +19,13 @@
 // with the mode without shared memory (that mode is not walked) is cut out of Worker.js. Each
 // Atomics call in it becomes a `yield`, and each function that reaches one a generator. A name
 // that is missing from the lists in build() cannot pass in silence: `yield` is a syntax error in
-// strict code outside a generator. Main and one to three workers then run in this one thread, on
-// real SharedArrayBuffers, one step at a time. A step is one Atomics call and the plain code
-// behind it, up to the next one. The start of an operation, a message, a wake and the task a
-// worker posts to itself are events of their own. The walk is depth first over the events that
-// are possible, but for two kinds that only repeat orders (see enabled()): others before a load
+// strict code outside a generator. A call of such a function through a variable needs an edit in
+// build(): without it the text still builds, and the check "rewritten" fails. Main and one to
+// three workers then run in this one thread, on real SharedArrayBuffers, one step at a time. A
+// step is one Atomics call and the plain code behind it, up to the next one. The start of an
+// operation, a message, a wake and the task a worker posts to itself are events of their own. The
+// walk is depth first over the events that are
+// possible, but for two kinds that only repeat orders (see enabled()): others before a load
 // of GEN or of the three words before it, which never change once a memory is posted (a text that
 // writes them later gets the verdict "constant"); and most of the moments at which a terminated
 // worker may stop. The check `skipped` walks some rows with and without them. So a row without
@@ -81,7 +83,10 @@
 //    allocation that fails, a handle that is joined a second time, a worker that ends by itself
 //    before terminate(), foreign code that calls back into main (a getter in the source of a
 //    push(), a post(), an off()), a post() or an off() that throws, a refusal (lw:mq:no), the
-//    stack limit anywhere, a failure BEHIND the seal, and the mode without shared memory.
+//    stack limit anywhere (so not the catch block of push(), a wake-up that is owed, or the
+//    order of the writes in queue() and settle(); nor place(), the commit of recover() or a
+//    dispose() that is cut short: test/mpmc*.test.js have those), a failure BEHIND the seal,
+//    and the mode without shared memory.
 // 4. Browsers, real wakes and their timing, an engine that wakes inside notify(), a post() that
 //    delivers inside itself, f64, a capacity above 4, more than two words, V8's compiled code.
 // 5. What one thread does alone (return values, option checks): the unit tests own that.
@@ -234,9 +239,9 @@ const CLAIM_CAS = "var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF
 const PUT_CELL = "h[c + 1] = cur[s];\n      Atomics.store(h, c, (p + 1) & 0x3FFFFFFF);";
 const PUT_COPY = "      for (let k = 0; k < n; k++) v[o + k] = m[o + k];\n", PUT_LEN = "h[TW + a + 1] = n;\n        Atomics.store(h, TW + a, 0);";
 const PUSH_DONE = "      use[s] = (use[s] + 1) & useMask;\n";
-const REL = "Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);", CLAIM_OWNER = "\n      Atomics.store(h, TW + (t & mask) * SW, wid);";
-const ALIVE = "if (p.alive.has(w)) {", HELD_AGAIN = "if (tix[i] === t) { marks[i] = i32; who[i] = wid; return 2; }";
-const LEFT = "    lose(m, false);\n    retry();\n  };\n  // It refused", TELL_ALL = "      all.forEach((e, i) => { tell(e, ks[i], errs); });";
+const REL = "Atomics.store(h, 160 + ((cellp & mask) << 1), (cellp + cap) & 0x3FFFFFFF);";
+const ALIVE = "if (alive.has(w)) {", HELD_AGAIN = "if (tix[j] === t) { marks[j] = h; who[j] = who[i]; drop(i); return true; }";
+const LEFT = "    const had = m.w !== 0;\n    lose(m, false);\n", TELL_ALL = "        all.forEach((e) => { tell(e, errs); });";   // the indent: mode "transfer" has the same words
 
 export const CONTROLS = [
   // --- races
@@ -255,7 +260,8 @@ export const CONTROLS = [
   { id: "freeAtSettle", row: "lap", want: "race", why: "a settled slot is free although its worker has not marked it",
     edits: [["if (inRing[s] === 1 && Atomics.load(i32, TW + s * SW) >= 0) waits[nheld++] = s;\n      else {", "{"]] },
   { id: "releaseFirst", row: "lap2", want: "race", why: "a claim reads the ticket after it gave the cell back",
-    edits: [["var t = h[c + 1];\n      " + REL, REL + "\n      var t = h[c + 1];"]] },
+    edits: [["var t = h[c + 1];", "Atomics.store(h, c, (p + cap) & 0x3FFFFFFF);\n      var t = h[c + 1];"],
+      ["if (cellp >= 0) { " + REL + " cellp = -2; }", ""]] },
   { id: "ownerPlain", row: "die", want: "race", why: "the recovery reads OWNER with a plain read",
     edits: [["const ow = Atomics.load(i32, TW + s * SW), w", "const ow = i32[TW + s * SW], w"]] },
   { id: "copyShared", row: "kept", want: "race", why: "the recovery copies from the old memory, which a handler may write",
@@ -274,11 +280,11 @@ export const CONTROLS = [
   { id: "noState", row: "left", want: "twice", why: "seal() does not set STATE",
     edits: [["    Atomics.store(h, 128, 1);\n", ""]] },
   { id: "markIsFree", row: "kept", want: "twice", why: "the recovery takes a marked job of a live worker for a lost one",
-    edits: [[ALIVE, "if (ow > 0 && p.alive.has(w)) {"]] },
+    edits: [[ALIVE, "if (ow > 0 && alive.has(w)) {"]] },
   { id: "runAgain", row: "again", want: "twice", why: "a ticket that is claimed again while it is held runs again",
     edits: [[HELD_AGAIN, ""]] },
   { id: "lengthIsWords", row: "held", want: "payload", why: "onJob gets layout.words as the length",
-    edits: [["lens[f] = i32[TW + (t & mask) * SW + 1];", "lens[f] = G.words;"]] },
+    edits: [["lens[i] = h[o + 1];", "lens[i] = G.words;"]] },
   { id: "onePlaceMore", row: "held", want: "inflight", why: "a worker claims one job more than it has places",
     edits: [["var tix = new Int32Array(inflight).fill(-1);", "var tix = new Int32Array(inflight + 1).fill(-1);"],
       ["var lens = new Int32Array(inflight), who = new Int32Array(inflight);", "var lens = new Int32Array(inflight + 1), who = new Int32Array(inflight + 1);"],
@@ -303,11 +309,16 @@ export const CONTROLS = [
   { id: "notEqualKeepsWaiters", row: "arm", want: "waiters", why: "a wait that did not start stays counted",
     edits: [["    Atomics.sub(h, 96, 1);\n    return stop;", "    if (stop) Atomics.sub(h, 96, 1);\n    return stop;"]] },
   { id: "wokeCurrent", row: "dieW", mode: "stop", want: "waiters", why: "a late waker counts itself out of the new memory",
-    edits: [["function woke(h) {\n    Atomics.sub(h, 96, 1);", "function woke(h) {\n    Atomics.sub(i32 || h, 96, 1);"]] },
+    edits: [["try { Atomics.sub(h, 96, 1); if (mine) pass(); }", "try { Atomics.sub(i32 || h, 96, 1); if (mine) pass(); }"]] },
   { id: "sealedSpins", row: "endW", want: "endless", why: "arm() on a sealed memory says: look again",
     edits: [["if (Atomics.load(h, 128) !== 0) stop = true;", "if (Atomics.load(h, 128) !== 0) stop = false;"]] },
   { id: "throwKeepsWatch", row: "thr", want: "watching", why: "watch() goes on behind a job that threw",
-    edits: [["if (!ok) { watching = false; if (tix[i] === t) thrown = i; }", "if (!ok) { if (tix[i] === t) thrown = i; }"]] },
+    edits: [["if (!ok) { watching = false; if (tix[i] === t) thrown = i; }", "if (!ok) { if (tix[i] === t) thrown = i; }"],
+      ["} catch (x) { watching = false; throw x; }\n    finally", "}\n    finally"],
+      // Every caller of pass() ends the watch by itself as well: those catches go too.
+      ["try { if (missed !== null) again(); if (!turning) pass(); } catch (x) { if (!due) watching = false; throw x; }", "if (missed !== null) again(); if (!turning) pass();"],
+      ["try { if (own) defer(); else { turning = false; used = 0; pass(); } } catch (x) {\n      turning = false; if (!due) watching = false;\n      throw x;\n    }", "if (own) defer(); else { turning = false; used = 0; pass(); }"],
+      ["try { Atomics.sub(h, 96, 1); if (mine) pass(); } catch (x) { if (mine && !due) watching = false; throw x; }", "Atomics.sub(h, 96, 1); if (mine) pass();"]] },
   { id: "watchNeedsMemory", row: "shake", want: "watching", why: "watch() before the memory is there is forgotten",
     edits: [["      watching = true;\n      queue();", "      watching = i32 !== null;\n      queue();"]] },
   { id: "notEqualWaits", row: "arm", want: "threw", why: "the result of waitAsync() is used without a look at async",
@@ -321,24 +332,24 @@ export const CONTROLS = [
   { id: "pendingStays", row: "push1", want: "pending", why: "settle() does not count down",
     edits: [["cur[s] = -1; npend--;", "cur[s] = -1;"]] },
   { id: "cellNotBack", row: "lap", want: "full", why: "a claim does not open the cell for the next lap",
-    edits: [[REL + CLAIM_OWNER, "Atomics.store(h, c, p);" + CLAIM_OWNER]] },
+    edits: [[REL, "Atomics.store(h, 160 + ((cellp & mask) << 1), cellp);"]] },
   { id: "slotsLeak", row: "keptP", want: "full", why: "the commit forgets the slots whose mark is still out",
-    edits: [["list[(fh + nfree) & mask] = s; nfree++;\n    }\n    nheld = 0;", "}\n    nheld = 0;"]] },
+    edits: [["p.list[nfree + k] = waits[k]; ", ""], ["p.nfree = nfree + nheld;", "p.nfree = nfree;"]] },
   { id: "keptInRing", row: "kept", want: "held", why: "a kept job is written down as if it were in the new ring",
-    edits: [["inRing[s] = to === 1 ? 0 : 1;", "inRing[s] = 1;"]] },
+    edits: [["carry(s, ow); p.inRing[s] = 0;", "carry(s, ow); p.inRing[s] = 1;"]] },
   { id: "heldKept", row: "kept", want: "held", why: "the commit goes on waiting for marks in the old memory",
     edits: [["    nheld = 0; ntaken = 0;", "    ntaken = 0;"]] },
   { id: "markStays", row: "again", want: "held", why: "a ticket claimed again keeps its mark in the old memory",
-    edits: [[HELD_AGAIN, "if (tix[i] === t) return 2;"]] },
+    edits: [[HELD_AGAIN, "if (tix[j] === t) { drop(i); return true; }"]] },
   { id: "noOwner", row: "gen3", mode: "stop", want: "owner", why: "the new memory does not say who holds a kept job",
-    edits: [["h[TW + a] = p.who[s];", "h[TW + a] = 0;"]] },
+    edits: [["carry(s, ow);", "carry(s, 0);"]] },
   { id: "positionGrows", row: "wrap", want: "range", why: "DEQ is not wrapped at 2^30",
     edits: [[CLAIM_CAS, "var q = Atomics.compareExchange(h, 0, p, p + 1);"]] },
   { id: "fullIsTwo", row: "lap", want: "code", why: "push() on a full queue returns 2",
     edits: [["if (nfree === 0 && reap() === 0) return 1;", "if (nfree === 0 && reap() === 0) return 2;"]] },
   // --- the recovery
   { id: "zeroKept", row: "die", want: "lost", why: "a claim without a name is taken for one of a live worker",
-    edits: [[ALIVE, "if (w === 0 || p.alive.has(w)) {"]] },
+    edits: [[ALIVE, "if (w === 0 || alive.has(w)) {"]] },
   { id: "deadKept", row: "die", want: "lost", why: "a job of the dead worker is taken for a kept one",
     edits: [[ALIVE, "if (w !== 0) {"]] },
   { id: "oldOwnerStays", row: "dieUsed", want: "lost", why: "push() leaves the mark of the slot's last job in OWNER",
@@ -346,19 +357,19 @@ export const CONTROLS = [
   { id: "takenLost", row: "die", want: "lost", why: "seal() does not write down what it takes back",
     edits: [["      taken[ntaken++] = t;\n", ""]] },
   { id: "leftSilent", row: "left", want: "lost", why: "nobody recovers when a worker leaves",
-    edits: [[LEFT, "    m.w = 0;\n  };\n  // It refused"]] },
+    edits: [[LEFT, "    const had = false;\n    m.w = 0;\n"]] },
   { id: "leftCounts", row: "leftG", want: "given", why: "a worker that leaves counts against maxReissues",
     edits: [[LEFT, LEFT.replace("false", "true")]] },
   { id: "endToTheDead", row: "owedX", mode: "stop", want: "posted", why: "dispose() posts to a worker that was terminated",
-    edits: [[TELL_ALL, "      all.concat(old).forEach((e, i) => { tell(e, ks[i] || [1], errs); });"]] },
+    edits: [[TELL_ALL, "        all.forEach((e) => { e.ks.forEach((m) => { m.end = 1; }); tell(e, errs); });"]] },
   { id: "genLate", row: "kept", want: "constant", why: "the GEN of a new memory is written after its post()",
     edits: [["Atomics.store(h, 132, gen + 1);", "if (gen === 0) Atomics.store(h, 132, gen + 1);"],
       ["const retry = () => { if (gate === -1) { try { recover(); }",
         "const retry = () => { if (gate === -1) { try { recover(); Atomics.store(i32, 132, gen); }"]] },
   { id: "helloIgnored", row: "push1", want: "attached", why: "main does not answer a hello with the memory",
-    edits: [["e.ks.push(m); }\n    send(e, m);", "e.ks.push(m); }"]] },
+    edits: [["      e.ks.push(m);\n    }\n    send(e, m);", "      e.ks.push(m);\n    }"]] },
   { id: "leftCounted", row: "left", want: "workers", why: "`workers` counts an end that has left",
-    edits: [["    e.ks.splice(e.ks.indexOf(m), 1);\n", ""], ["if (m.on && m.w !== 0) n++;", "n++;"]] },
+    edits: [["    e.ks.splice(e.ks.indexOf(m), 1);\n", ""], ["if (m.g === gen && m.w !== 0 && !e.gone) n++;", "n++;"]] },
   { id: "endNotTold", row: "endD", want: "ended", why: "dispose() tells the workers nothing",
     edits: [[TELL_ALL, ""]] },
 ];
@@ -434,8 +445,8 @@ export function build(text, small) {
   const help = cut(text, "function hush(") + cut(text, "function mpmcCheck(") + cut(text, "function mpmcRegistry(") +
     "function mpmcTransfer() { throw new Error(\"MQO does not walk mode transfer\"); }\n";
   const w = toGenerators(worker,
-    ["finish", "claim", "run", "step", "take", "pay", "arm", "woke", "pass", "soon", "turn", "turned", "leave", "onEnd", "onGen", "makeMpmcWorker"],
-    ["done", "drain", "unwatch", "dispose"],
+    ["finish", "claim", "place", "run", "step", "take", "pay", "arm", "woke", "pass", "soon", "turn", "turned", "leave", "onEnd", "onGen", "again", "adopt", "makeMpmcWorker"],
+    ["done", "drain", "watch", "unwatch", "dispose"],
     [["q.value.then(function () { woke(h); })", "q.value.then(function* () { woke(h); })"],
       ["r = onJob(views[i], (t & mask) * PE + P0, lens[i], t);", "r = yield* onJob(views[i], (t & mask) * PE + P0, lens[i], t);"],
       ["s = next();", "s = yield* next();"]]);
@@ -975,7 +986,7 @@ class World {
       const onJob = (v, o, n, t) => this.onJob(T, v, o, n, t);
       T.end = yield* make(T.ctx, { capacity: row.cap, words: 2 }, { inflight: row.inflight || 1, onJob });
       T.ctx.on("lw:mq:end", () => { T.over = true; T.want = false; });
-    } else if (code === "W") { e.watch(); T.want = !T.over; }
+    } else if (code === "W") { yield* e.watch(); T.want = !T.over; }
     else if (code === "U") { T.want = false; yield* e.unwatch(); }
     else if (code === "D") yield* e.drain();
     else if (code === "d") yield* e.drain(1);

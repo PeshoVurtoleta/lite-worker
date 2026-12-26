@@ -216,7 +216,7 @@ C.workerFirst = (M) => {
   assert.equal(w.gens[0].id, 7);
   assert.equal(q.workers, 1);
   q.dispose();
-  assert.deepEqual(w.ends, [{ id: 7, k: 1 }]);
+  assert.deepEqual(w.ends, [{ id: 7, k: 1, w: 1 }]);
 };
 
 C.crossed = async (M) => {
@@ -842,7 +842,7 @@ C.disposeState = (M) => {
   assert.equal(q.pending, null, "pending after dispose()");
   assert.equal(q.workers, 0, "workers after dispose()");
   assert.throws(() => q.join(a), ERR, "join() after dispose()");
-  assert.deepEqual(w.ends, [{ id: 0, k: 1 }]);
+  assert.deepEqual(w.ends, [{ id: 0, k: 1, w: 1 }]);
   const log = tap(a);
   q.dispose();
   assert.deepEqual(log, [], "a second dispose() posts nothing");
@@ -896,18 +896,26 @@ C.disposeThrowingPost = (M) => {
   const w1 = scriptWorker(b, L, { k: 1 }), w2 = scriptWorker(b, L, { k: 2 }), x = scriptWorker(b2, L);
   q.join(a); q.join(a2);
   assert.equal(q.workers, 3);
-  let n = 0;
-  const see = (type) => { if (type === "lw:mq:end") throw new Error("end post " + (++n)); };
+  let n = 0, fail = () => true;
+  const see = (type, d) => { if (type === "lw:mq:end" && fail(d)) throw new Error("end post " + (++n)); };
   tap(a, see); tap(a2, see);
   let err = null;
   try { q.dispose(); } catch (e) { err = e; }
   assert.equal(n, 3, "a post that throws does not stop the other end posts");
   assert.equal(err && err.message, "end post 1", "dispose() rethrows the first error");
-  assert.deepEqual([listeners(a), entries(a), listeners(a2), entries(a2)], [0, 0, 0, 0]);
+  // U4d T7: the handle is free, also while a post is owed.
+  assert.deepEqual([listeners(a), entries(a), listeners(a2), entries(a2)], [0, 0, 0, 0], "a post is owed, the handle is free");
+  const ends = () => [w1.ends.length, w2.ends.length, x.ends.length];
+  // The next dispose() posts what is missing; the one to k 2 throws again.
+  let armed = 0;
+  fail = (d) => d.k === 2 && armed++ === 0;
+  assert.throws(() => q.dispose(), /end post 4/);
+  assert.deepEqual(ends(), [1, 0, 1], "a second dispose() posts the missing ones");
   q.dispose();
-  assert.equal(n, 3);
+  q.dispose();
+  assert.deepEqual(ends(), [1, 1, 1], "each end once, and never a second time");
+  assert.deepEqual([listeners(a), entries(a), listeners(a2), entries(a2)], [0, 0, 0, 0]);
   assert.equal(q.push([1], 0), 4);
-  assert.deepEqual([w1.ends.length, w2.ends.length, x.ends.length], [0, 0, 0]);
 };
 
 C.disposeTable = (M) => {
@@ -1682,14 +1690,14 @@ const MUTANTS = [
   { id: "lengthBeforeRetired", broken: "length is judged before the gate", check: "codeOrder", reason: /retired before length/, edits: [["if (gate !== 0) { const r = reopen(length); if (r !== 0) return r; }", ""], ["n > words) return 3;\n      if (nfree === 0", "n > words) return 3;\n      if (gate !== 0) { const r = reopen(length); if (r !== 0) return r; }\n      if (nfree === 0"]] },
   { id: "noWake", broken: "push() never wakes", check: "wake", reason: /a waiter: EPOCH moves/, edits: [[PUT_WAKE, ""]] },
   { id: "enqClosureCopy", broken: "main keeps its own copy of ENQ", check: "positions", reason: /seeded positions/, edits: [["let last = -1, dupes = 0, reissued = 0;", "let last = -1, dupes = 0, reissued = 0, enq = 0;"], ["let p = Atomics.load(h, 32);", "let p = enq;"], [PUT_SEQ, PUT_SEQ + "\n      enq = (p + 1) & 0x3FFFFFFF;"]] },
-  { id: "noSeal", broken: "dispose() does not seal", check: "disposeSeal", reason: /STATE 1/, edits: [["gate = 4;\n      seal();", "gate = 4;"]] },
+  { id: "noSeal", broken: "dispose() does not seal", check: "disposeSeal", reason: /STATE 1/, edits: [["if (i32 !== null) seal();", ""]] },
   { id: "sealWithoutNotify", broken: "the seal bumps EPOCH and notifies nobody", check: "disposeNotifies", reason: /all waiters notified/, edits: [["    Atomics.notify(h, 64);\n  };", "  };"]] },
-  { id: "postsBeforeTeardown", broken: "the end posts run before listeners and entries are gone", check: "disposeOrder", reason: /before the first end post/, edits: [["const all = ends.slice(), ks = all.map(unlist), errs = [];", "const all = ends.slice(), errs = [];\n      all.forEach((e) => { tell(e, e.ks.filter((m) => m.w !== 0).map((m) => m.k), errs); });\n      const ks = all.map(unlist);"], ["all.forEach((e, i) => { tell(e, ks[i], errs); });", ""]] },
-  { id: "onePostStopsAll", broken: "a throwing end post ends the loop", check: "disposeThrowingPost", reason: /does not stop the other/, edits: [["all.forEach((e, i) => { tell(e, ks[i], errs); });", "try { all.forEach((e, i) => { ks[i].forEach((k) => { e.h.post(\"lw:mq:end\", { id: id, k: k }); }); }); } catch (x) { errs.push(x); }"]] },
+  { id: "postsBeforeTeardown", broken: "the end posts run before listeners and entries are gone", check: "disposeOrder", reason: /before the first end post/, edits: [["const all = Array.from(new Set(dead.concat(ends)));", "const all = Array.from(new Set(dead.concat(ends)));\n        all.forEach((e) => { quit(e); tell(e, errs); });"]] },
+  { id: "onePostStopsAll", broken: "a throwing end post ends the loop", check: "disposeThrowingPost", reason: /does not stop the other/, edits: [["        all.forEach((e) => { tell(e, errs); });", "        try { all.forEach((e) => { e.ks.forEach((m) => { const w = m.end; if (w > 0) { m.end = 0; e.h.post(\"lw:mq:end\", { id: id, k: m.k, w: w }); } }); }); } catch (x) { errs.push(x); }"]] },
   { id: "tableOffset", broken: "the job table starts at another byte", check: "geometry", reason: /geometry/, edits: [["var table = (640 + 8 * cap + 127) & ~127", "var table = ((640 + 8 * cap + 127) & ~127) + 8"]] },
   { id: "strideNotRounded", broken: "the slot stride is not rounded to 8 bytes", check: "geometry", reason: /geometry/, edits: [["stride = 8 + Math.ceil(words * elt / 8) * 8;", "stride = 8 + words * elt;"]] },
-  { id: "genNewWid", broken: "a gen post that throws gives the k a new wid", check: "genThrows", reason: /keeps its wid/, edits: [["catch (x) { if (gen === g) { m.on = false; break; } }", "catch (x) { if (gen === g) { m.on = false; m.w = ++wid; break; } }"]] },
-  { id: "genCountedAnyway", broken: "a gen post that throws leaves the end counted", check: "genThrows", reason: /a gen that was not sent is not counted/, edits: [["catch (x) { if (gen === g) { m.on = false; break; } }", "catch (x) { if (gen === g) break; }"]] },
+  { id: "genNewWid", broken: "a gen post that throws gives the k a new wid", check: "genThrows", reason: /keeps its wid/, edits: [["{ m.g = 0; break; }", "{ m.g = 0; m.w = ++wid; break; }"]] },
+  { id: "genCountedAnyway", broken: "a gen post that throws leaves the end counted", check: "genThrows", reason: /a gen that was not sent is not counted/, edits: [["catch (x) { if (gen === g) { m.g = 0; break; } }", "catch (x) { if (gen === g) break; }"]] },
   { id: "fullRecheckAfterSrc", broken: "push() gives its slot back when src filled the queue", check: "srcFills", reason: /the outer push holds its slot/, edits: [["fh = (fh + 1) & mask; nfree--;", "fh = (fh + 1) & mask; nfree--;\n      const before = nfree;"], ["if (r !== 0) { list[(fh + nfree) & mask] = s; nfree++; return r; }", "if (r !== 0) { list[(fh + nfree) & mask] = s; nfree++; return r; }\n      if (before > 0 && nfree === 0) { list[(fh + nfree) & mask] = s; nfree++; return 1; }"]] },
   { id: "zeroKAccepted", broken: "a hello with k 0 is taken", check: "kZero", reason: /k 0 is ignored/, edits: [["d.k < 1", "d.k < 0"]] },
   { id: "terminateKeepsQueues", broken: "terminate() leaves the handle in its queues", check: "terminateEnds", reason: /terminate\(\) ends the entry/, edits: [["retireLanes(this.__lwMb);", "retireLanes(this.__lwMb);\n      this.__lwMq = undefined;"]] },
@@ -1704,10 +1712,10 @@ const MUTANTS = [
   { id: "freeListLifo", broken: "the free list is last in, first out", check: "freeListFifo", reason: /first in, first out/, edits: [["else { inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; }","else { inRing[s] = 0; fh = (fh - 1) & mask; list[fh] = s; nfree++; }"]] },
   { id: "offThrowStopsDispose", broken: "a throw out of off() escapes at once", check: "foreignCode", reason: /stops neither the teardown nor the end posts/, edits: [["try { f(); } catch (x) { errs.push(x); }","f();"]] },
   { id: "disposeInsideOnLeaks", broken: "join() does not see a dispose() inside on()", check: "foreignCode", reason: /dispose\(\) inside on\(\)/, edits: [["    if (e.gone) throw new Error(P + \" join(): the queue was disposed, or the handle terminated, meanwhile\");\n", ""]] },
-  { id: "joinThrowsNoEnd", broken: "a join() that throws does not tell an end that has the memory", check: "foreignCode", reason: /is told when join\(\) throws/, edits: [["        tell(e, ks, errs);\n        throw x;", "        throw x;"]] },
-  { id: "offNotChecked", broken: "an on() that returns no off() is accepted", check: "foreignCode", reason: /on\(\) that returns no off\(\)/, edits: [["    if (typeof off !== \"function\") throw new Error(P + \" join(): on() of the handle must return an off() function\");\n",""]] },
-  { id: "onAfterPost", broken: "the end counts as served only after the gen post", check: "helloAgain", reason: /gives no second gen/, edits: [["if (m.busy) return;", ""], ["      m.on = true;\n      if (m.n < 2) m.n++;", "      if (m.n < 2) m.n++;"], ["sab: sab }); } catch (x)", "sab: sab }); m.on = true; } catch (x)"]] },
-  { id: "lostEndRevived", broken: "a k that refused is taken again", check: "helloAgain", reason: /a k that refused is not taken again/, edits: [["    send(e, m);\n  };", "    if (m.w === 0) { m.w = ++wid; m.on = false; }\n    send(e, m);\n  };"]] },
+  { id: "joinThrowsNoEnd", broken: "a join() that throws does not tell an end that has the memory", check: "foreignCode", reason: /is told when join\(\) throws/, edits: [["try { quit(e); retry();", "try { quit(e); e.ks.forEach((m) => { m.end = 0; }); retry();"]] },
+  { id: "offNotChecked", broken: "an on() that returns no off() is accepted", check: "foreignCode", reason: /on\(\) that returns no off\(\)/, edits: [["    if (typeof f !== \"function\") throw new Error(P + \" join(): on() of the handle must return an off() function\");\n", ""]] },
+  { id: "onAfterPost", broken: "the end counts as served only after the gen post", check: "helloAgain", reason: /gives no second gen/, edits: [["if (m.busy) return;", ""], ["        m.g = g;\n        if (m.n < 2) m.n++;", "        if (m.n < 2) m.n++;"], ["sab: sab }); } catch (x)", "sab: sab }); m.g = g; } catch (x)"]] },
+  { id: "lostEndRevived", broken: "a k that refused is taken again", check: "helloAgain", reason: /a k that refused is not taken again/, edits: [["    send(e, m);\n  };", "    if (m.w === 0) { m.w = ++wid; m.g = 0; }\n    send(e, m);\n  };"]] },
   { id: "inheritedKeyAccepted", broken: "an inherited key is read", check: "keyErrors", reason: /an inherited key throws/, edits: [["if (name in o && !Object.prototype.hasOwnProperty.call(o, name)) {","if (false) {"]] },
   // The wrap at 2^30. Not here: seal()'s last line unmasked (p = (p + 1) | 0) cannot be seen: the next CAS
   // on DEQ fails on the value out of range and loads p again, so every word ends the same.
@@ -1737,7 +1745,7 @@ const MUTANTS = [
   { id: "wakeNotOwed", broken: "a second failure leaves nothing owed", check: "owedWakeFull", reason: /EPOCH moved/, edits: [["catch (y) { wakeOwed = true; gate = -2; }", "catch (y) { gate = -2; }"]] },
   { id: "owedGateOpen", broken: "the wake is owed but the gate stays 0", check: "owedWakeFull", reason: /EPOCH moved/, edits: [["catch (y) { wakeOwed = true; gate = -2; }", "catch (y) { wakeOwed = true; }"]] },
   { id: "owedNotPaid", broken: "serve() does not pay the wake", check: "owedWakeFull", reason: /EPOCH moved/, edits: [["if (wakeOwed) { try { rouse(i32); wakeOwed = false; } catch (x) { /* still owed */ } }", ""]] },
-  { id: "gateOpenedOwed", broken: "a round opens the gate although the wake is owed", check: "owedWakeStays", reason: /still owed/, edits: [["if (gate !== -2 || wakeOwed) return;", "if (gate !== -2) return;"]] },
+  { id: "gateOpenedOwed", broken: "a round opens the gate although the wake is owed", check: "owedWakeStays", reason: /still owed/, edits: [["if (gate !== -2 || wakeOwed || dead.length !== 0) return;", "if (gate !== -2 || dead.length !== 0) return;"]] },
   { id: "reapWritesFirst", broken: "reap() takes the slot off its list before the load", check: "reapThrows", reason: /exactly its capacity/, edits: [["if (Atomics.load(i32, TW + s * SW) < 0) { waits[k] = waits[--nheld];", "waits[k] = waits[--nheld];\n      if (Atomics.load(i32, TW + s * SW) >= 0) { waits[nheld++] = waits[k]; waits[k] = s; k++; continue; }\n      if (true) {"]] },
   { id: "reapFreeFn", broken: "reap() gives the slot back in a function of its own", check: "booksCallNothing", reason: /books: reap/, edits: [["inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; } else k++;", "inRing[s] = 0; (() => { list[(fh + nfree) & mask] = s; nfree++; })(); } else k++;"]] },
   { id: "settleFreeFn", broken: "settle() gives the slot back in a function of its own", check: "booksCallNothing", reason: /books: settle/, edits: [["      else { inRing[s] = 0; list[(fh + nfree) & mask] = s; nfree++; }", "      else { inRing[s] = 0; (() => { list[(fh + nfree) & mask] = s; nfree++; })(); }"]] },

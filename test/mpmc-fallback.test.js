@@ -722,7 +722,7 @@ function child(M, body, flags, args = []) {
     r = spawnSync(process.execPath, ["--expose-gc", ...flags, "--input-type=module", "-e", body.replace("ENDOF", () => endOf.toString()), ...args],
       { cwd: ROOT, encoding: "utf8", stdio: [fd, "pipe", "pipe"], timeout: 25000 });
   } finally { closeSync(fd); unlinkSync(f); }
-  assert.equal(r.status, 0, "memory: the child failed (" + (r.error ? r.error.code : r.signal || r.status) + "): " + r.stderr.split("\n").filter((l) => l.startsWith("CHILD")).join(" "));
+  assert.equal(r.status, 0, "memory: the child failed (" + (r.error ? r.error.code : r.signal || r.status) + "): " + String(r.stderr || "").split("\n").filter((l) => l.startsWith("CHILD")).join(" "));
   return JSON.parse(r.stdout.trim().split("\n").pop());
 }
 const NOJIT = ["--no-opt", "--no-maglev", "--no-sparkplug"];
@@ -791,7 +791,9 @@ C.a2CutForget = async (M0) => {
 
 C.a2CutTake = async (M0) => {
   // The search for a free place turns once when one job is held (inflight 2).
-  const M = await cutInto(M0, "for (i = 0; tix[i] !== -1;) i++;", "for (i = 0; tix[i] !== -1;) { i++; if (globalThis.__u4cut) globalThis.__u4cut(); }");
+  // step() has the same loop: the comment names the one of take().
+  const M = await cutInto(M0, "for (i = 0; tix[i] !== -1;) i++;     // before",
+    "for (i = 0; tix[i] !== -1;) { i++; if (globalThis.__u4cut) globalThis.__u4cut(); }     // before");
   const N = mkNet(M, L8), tickets = [], done = [];
   try {
     const x = await real(N, { inflight: 2, onJob: () => true });
@@ -1173,7 +1175,7 @@ C.a7GenCut = async (M) => {
   let fired = 0, threw = false;
   Promise.prototype.then = function () { fired++; throw new Error(INJECTED); };
   try { x.gen(); } catch (e) { threw = e.message === INJECTED; } finally { Promise.prototype.then = then; }
-  assert.equal(fired, 1, "gen cut: then() was reached");
+  assert.equal(fired, 2, "gen cut: then() was reached, and again for the pass that takes the gen up (U4d T8)");
   assert.equal(threw, true, "gen cut: the error comes out of the handler");
   assert.equal(x.end.attached, false, "gen cut: the end does not count as attached");
   x.gen();
@@ -1260,7 +1262,8 @@ C.a9Dispose = (M) => {
   assert.ok(trail.indexOf("off") === 0 && trail.lastIndexOf("off") < trail.indexOf("end"), "dispose: every off() before the first end: " + trail.join(" "));
   assert.equal(trail.filter((x) => x === "end").length, 2, "dispose: one end per end of a worker");
   for (const { th, base } of made) {
-    assert.deepEqual(posted(th, "end").map((m) => m.d), [{ id: 0, k: 1 }], "dispose: end");
+    // U4d T1 / T2: w counts 1, 2 over the queue, a fresh handle each, in the order of the hellos.
+    assert.deepEqual(posted(th, "end").map((m) => m.d), [{ id: 0, k: 1, w: made.findIndex((x) => x.th === th) + 1 }], "dispose: end");
     assert.equal(listening(th.h), base, "dispose: listeners off");
     assert.equal(regSize(th.h), 0, "dispose: registry entry gone");
     assert.equal(th.box.got[th.box.got.length - 1].type, "lw:mq:end", "dispose: end is the last message");
@@ -1282,6 +1285,13 @@ C.a9DisposeThrow = (M) => {
   assert.throws(() => N.q.dispose(), /injected/, "dispose: the first error is thrown at the end");
   assert.equal(posted(made[1].th, "end").length, 1, "dispose: a throwing post does not stop the others");
   assert.equal(N.q.push([1], 0), 4);
+  // X3: the next dispose() posts the one that threw, and no other.
+  const ends = () => made.map((m) => posted(m.th, "end").length);
+  assert.deepEqual(ends(), [0, 1]);
+  N.q.dispose();
+  assert.deepEqual(ends(), [1, 1], "dispose: the missing end is posted again");
+  N.q.dispose();
+  assert.deepEqual(ends(), [1, 1], "dispose: a third dispose() posts nothing");
 };
 
 C.a9Twice = (M) => {
@@ -1636,7 +1646,7 @@ C.a11Watch = async (M) => {
   await micro();
   assert.equal(x.calls.length, 1, "watch: a queued pass runs it");
   x.posts.length = 0;
-  x.send("end", { id: 0, k: 1 });
+  x.send("end", { id: 0, k: 1, w: 5 });          // U4d T3: the end of the join it has
   assert.deepEqual([x.end.attached, x.end.watching, x.end.watch(), x.end.drain(), x.posts.length], [false, false, false, 0, 0], "watch: after end");
   x.gen();
   assert.deepEqual(x.seen("no"), [{ id: 0, k: 1, why: "ended" }], "watch: a gen after end");

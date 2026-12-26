@@ -62,19 +62,19 @@ const VAR = {
 const KEEP = ["else if (!wanting && box.length !== 0) back = box.shift();", "else if (!wanting && !box.kept && box.length !== 0) back = box.shift();"], AGAIN = ["    wanting = true;\n", "    wanting = true; box.kept = false;\n"];
 const END = {
   // Two faults put back: done() of a ticket that is gone posts nothing; the end is attached before the pass is queued.
-  doneOnce: [["        break;\n      }\n      if (xfer) flush();\n", "        if (xfer) flush();\n        return;\n      }\n"]],
+  doneOnce: [["        finish(i);\n        break;\n", "        finish(i);\n        if (xfer) flush();\n        return;\n"], ["      if (xfer) flush();\n    },", "    },"]],
   attachedFirst: [["      queue();\n      // i32 only", "      // i32 only"], ["i32 = tix; PE = 0; P0 = 0;\n", "i32 = tix; PE = 0; P0 = 0;\n      queue();\n"]],
-  shiftFirst: [["      for (i = 0; tix[i] !== -1;) i++;     // before the shift(): a loop can throw too\n      var d = box.shift();\n", "      var d = box.shift();\n      for (i = 0; tix[i] !== -1;) i++;\n"]],
+  shiftFirst: [["      for (i = 0; tix[i] !== -1;) i++;     // before the shift(): a loop can throw too\n      var d = box.shift();\n", "      var d = box.shift();\n      for (i = 0; tix[i] !== -1;) i++;     // before the shift(): a loop can throw too\n"]],
   unwatchKeeps: [["if (xfer) { wanting = false; flush(); return; }", "if (xfer) { wanting = false; box.kept = true; flush(); return; }"], KEEP, AGAIN],
   lateJobKept: [["box[box.length] = d;", "box[box.length] = d; if (!wanting) box.kept = true;"], KEEP, AGAIN],
   throwKeepsInbox: [["if (!ok) { watching = false; wanting = false; }", "if (!ok) { watching = false; wanting = false; box.kept = true; }"], KEEP, AGAIN],
   throwDropsJob: [["if (!ok) { watching = false; wanting = false; }", "if (!ok) { if (thrown === i) finish(i); watching = false; wanting = false; }"]],
   leaveSilent: [["try { ctx.post(\"lw:mq:left\", { id: id, k: k }); }", "try { }"]],
-  doneOnlyWatching: [["nheld--; freed++;", "nheld--; if (watching) freed++;"]],
+  doneOnlyWatching: [["if (xfer) freed++;", "if (xfer && watching) freed++;"]],
   backUnlessWatching: [[KEEP[0], "else if (!(wanting && watching) && box.length !== 0) back = box.shift();"]],
-  wantOnceEver: [["if (xfer) want();\n      while", "if (xfer && !tix.once) { tix.once = true; want(); }\n      while"]],
+  wantOnceEver: [["if (xfer) want();\n      try {", "if (xfer && !tix.once) { tix.once = true; want(); }\n      try {"]],
   drainSaysStop: [["      return c;\n    },\n\n    watch:", "      if (xfer) pay();\n      return c;\n    },\n\n    watch:"]],
-  idNotBound: [["if (!d || d.id !== id || d.k !== k) return;\n    var b", "if (!d || d.id !== id) return;\n    var b"]],
+  idNotBound: [["if (!d || d.id !== id || d.k !== k) return;\n    // Older", "if (!d || d.id !== id) return;\n    // Older"]],
   guessesMode: [["else if (d.mode === \"transfer\") {", "else if (d.mode === \"transfer\" || d.sab === undefined) {"], ["    if (d.mode === \"transfer\") {\n      // queue()", "    if (d.mode === \"transfer\" || d.sab === undefined) {\n      // queue()"]],
   doneDebtLost: [["var n = freed; ctx.post(", "var n = freed; freed = 0; ctx.post("], ["n: n }); freed -= n; }", "n: n }); }"]],
   backDebtLost: [["{ ctx.post(\"lw:mq:back\", { id: id, k: k, w: wid, t: back.t }); back = null; }", "{ var b = back; back = null; ctx.post(\"lw:mq:back\", { id: id, k: k, w: wid, t: b.t }); }"]],
@@ -86,7 +86,7 @@ const END = {
   // From the review of the tests.
   passNoRetry: [["try { flush(); } catch (x) { queue(); }   // the error of onJob goes first","try { flush(); } catch (x) { }"]],
   passOnlyFlush: [["try { if (watching) want(); else flush(); }","try { flush(); }"]],
-  doneOfThrown: [["      if (i === thrown) thrown = -1;\n      return;","      return;"]],
+  doneOfThrown: [["    if (i === thrown) { thrown = -1; cellp = -1; }\n", ""]],
   thrownAtEntry: [["      thrown = i;\n    }\n    try { run(i);","    }\n    try { run(i);"]],
   nestedFlush: [["    if (sending) return;                  // called inside one of these posts: the loop goes on\n",""]],
   promiseAgain: [["    thrown = -1;\n    watching = false;\n    throw new Error(P + \" onJob must","    watching = false;\n    throw new Error(P + \" onJob must"]],
