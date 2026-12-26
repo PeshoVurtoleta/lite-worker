@@ -61,6 +61,8 @@ bf69be2) and T5 (8d59311); F43 and F44 from the same two, open; the run of F42 f
 of M5 (wave 9, lanes M and MP); folded in by lane D12 (2026-12-25).
 C41 to C45, D52 to D54, F45, F46 and the updates of C35, D48, F43 and F44 come from the hand-backs of wave 10 lanes T6 (73fa709), BR (0f33f44) and U4c (parked, not
 committed); folded in by lane D13 (2026-12-26).
+B45 to B48 and the closing of F43 to F46, C46 to C48, D55, E27 to E30 and the updates of C42 and D48 come from the hand-backs of wave 10 lanes U4d (2f1f4f2),
+U4e (345f313, 5dfa7a6) and D13, and from the probes of lane DQ; folded in by lane DQ (2026-12-26).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -1151,7 +1153,7 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 **Evidence.** 2026-12-24, correctness only, Node v26.8.2: a throw put in at each call of push() and settle(): 892 of 1,016 cases wrong on 9ec45e31, 0 of 952 on e4cf5a8f. The calls to Atomics of an undisturbed run are the same 177,822. On the real stack, 2026-12-23, one run a build, on 5cbf80d (e3c2b791), f0ab1084 and 19b2b140: with a sleeping worker 2 of 398 depths lost a slot, without one 0 (`.handoff/m5/U3/probes/run-19b2b140.txt`). Not run on 9ec45e31; by the lane's note its push() is byte-equal to that of 19b2b140.
 **Verdict.** RULED 2026-12-23 "Fix both in U4". FIXED in 264bf81 (Worker.js e4cf5a8f, unreleased). A push() that throws has queued nothing; one that has published returns 0, and a wake-up it could not send is owed (gate -2) and sent by the next push(), join() or lost worker. The writes that move a slot stand together with no call between them; a check reads the text for that, because no sweep of depths meets so narrow a window on every Node version.
 **Source.** `.handoff/m5/U4/CONTRACT-U4a.md`, section 1; `.handoff/m5/U4/NEXT-U4.md`, Unit U4a; `test/mpmc.test.js`, the U4a rows.
-**Reopen only if:** a push() that throws changes `pending`, `ticket` or the number of free slots. A loop can throw too: D48, F44.
+**Reopen only if:** a push() that throws changes `pending`, `ticket` or the number of free slots. A loop can throw too: D48, B46.
 
 ### B44. mpmc(): a burial cut short left a handle that could never join again (was F41)
 
@@ -1161,6 +1163,46 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 **Limit.** A listener whose own off() throws at once stays on the transport: it is foreign code that may have run half way, so it is not called again. It does nothing there. Seen from a run (30 to 154 cases a scenario in the two runs with compiler flags).
 **Source.** `.handoff/m5/U4/CONTRACT-U4a.md`, section 2; `test/mpmc-recovery.test.js`.
 **Reopen only if:** join() refuses a handle whose worker was let go.
+
+### B45. mpmc(): a worker that delivered a job again kept a wake that was meant for another job (was F43)
+
+**Found.** 2026-12-24, wave 10 lane T5, engine 9ec45e31, shared mode. A worker with a job whose handler threw was woken for a new job. It delivered the old one first and passed the wake on only when that handler had returned: until then the new job lay in the ring beside a free, sleeping worker. Nothing was lost. Real threads, 3 of 3 runs (`.handoff/m5/U5/work/B2/x1.log`).
+**Verdict.** RULED 2026-12-24 "Fix it". FIXED in 345f313 (Worker.js 839aad35, unreleased): step() passes the wake on before it completes or runs the job again. If that throws, the job and the wake both stay for the next call.
+**Evidence.** 2026-12-26, correctness only (`.handoff/m5/U4e/NEXT-U4e.md`, Numbers). Orders with handlers that keep their thread: 0 of 1,394,688 wrong, 5 of 465,664 on the engine before; the reviewer's stricter judge 0 of 1,401,088 and 0 of 2,718,208. A probe that cuts every step of a redelivery: 0 bad, 3,680 before. The trace of the Atomics calls differs only at a redelivery with a wake owed.
+**Limits.** E28, E30.
+**Source.** SPEC C-16, A17; `.handoff/m5/U5/BATON-FIX.md`; `test/mpmc-worker.test.js`; `test/torture/mq-script.mjs`, row "debt in job".
+**Reopen only if:** a job waits beside a sleeping worker while another one's handler runs for the second time.
+
+### B46. mpmc() on shared memory: a loop or a call cut short by the stack limit gave two jobs one slot, or lost one (was F44)
+
+**Found.** 2026-12-25, wave 10 lane U4, from D48: the commit of a recovery was built on "no call in it, so it cannot throw", but it was made of loops. Cut in the one that frees settled slots, the retry freed them a second time.
+**Evidence of the fault.** 2026-12-25: "TWO JOBS IN SLOT 1", and "not settled 3, workers 0" (`.handoff/m5/U4/review-1/r3b.txt`). A probe that cuts every call, callback entry and loop of the shared text, one at a time: 1,343 of 6,600 cases red on c280b291 (`.handoff/m5/U4c/cuts-before4.txt`): a join() cut short took another, healthy end off the list; a worker that leaves was forgotten; a `left` after a cut dispose() opened the queue again; a job's finished mark and its free place were written in two steps. Whether V8 cuts there by itself was not seen; it was for a loop of the same shape in mode "transfer" (D48).
+**Verdict.** FIXED in 2f1f4f2 (Worker.js 7db4f516, unreleased). plan() builds everything new beside the old, and the commit is plain writes with no call and no loop; a claim that was cut short is finished by the next call; a cut ends the watch.
+**Refused.** A guard in onGen() that called a function before it had saved the message: cut inside that call, the newer of two memories was lost. The guard was the reviewer's literal fix, and the coder found the hole before it went in (law 7). The line is written without a call now.
+**Evidence.** 2026-12-26, on 7db4f516: 0 red of 7,324 cuts; the trace of the Atomics calls is equal, 55,876 lines; 0 collections in 3 x 4,000,000 jobs (`.handoff/m5/U4d/NEXT-U4d.md`).
+**Limits.** E28, E29. V8 only.
+**Source.** SPEC C-38, A13, A15, A16; `.handoff/m5/U4d/CONTRACT-U4d-a.md`; `test/mpmc-recovery.test.js`.
+**Reopen only if:** a cut loses a job, puts two into one slot, or leaves a slot on two lists.
+
+### B47. mpmc(): a late `lw:mq:end` ended the end of a new worker (was F45)
+
+**Found.** 2026-12-25, review of wave 10 lane U4c. The message named the end it is for by the queue's id and by k, the number of the end in its thread. After terminate() and spawn() the new worker's end has the same k, so an `lw:mq:end` that was still owed to the old one ended the new one for good, and nobody was told.
+**Evidence of the fault.** 2026-12-25, main's dispose() cut at one point, then terminate(), spawn() and a new join() (`.handoff/m5/U4c/review-a/r/h1.base.txt`): on c280b291 132 of 316 cases in shared mode, 269 of 292 in "transfer". On the real stack, shared mode, warm Node 22, dispose() left the end untold in 32 of 108 cuts on c280b291 (`ds.base.warm.22.txt`). No stack limit is needed: a post() of `lw:mq:end` that terminates its own handle and then throws does it too.
+**Verdict.** FIXED in 2f1f4f2 (Worker.js 7db4f516, unreleased): the message carries the worker id w, which is counted over the handle and never given twice. A `left` or `lw:mq:end` whose post() threw is owed, and a second dispose() sends it (RULED 2026-12-25 "Send it again, both modes (Recommended)").
+**Refused.** A number per join(): two orders broke it in the plan. w counted per queue: two queues on one handle broke that. An owed state that is still set while its own post() runs: a call from inside that post() sends the message a second time; it is marked as being sent.
+**Evidence.** 2026-12-26: 0 red of 1,748 on 7db4f516 (`.handoff/m5/U4d/NEXT-U4d.md`). dispose() with one post() that throws, both ends, both modes, on 0a95f4fe: the first call throws, the second sends the message, a third sends nothing (`.handoff/m5/U8/logs/p5.txt`).
+**Seen by a caller.** An end that was not told refuses another queue with this id on that handle: join() succeeds, `workers` stays 0 for it, and the end is over (same log). The same when a join() fails after its end was connected, told or not, and join() is called again (`.handoff/m5/U8/review-a/r3.txt`; run with a transport that delivers inside on()).
+**Source.** SPEC C-37, A15, A16; `.handoff/m5/U4d/CONTRACT-U4d-a.md`.
+**Reopen only if:** an end hears an `lw:mq:end` of another join().
+
+### B48. mpmc() without shared memory: an end whose request for jobs failed twice never asked again (was F46)
+
+**Found.** 2026-12-25, by the model of wave 10 lane BR (preset `f2`), then on the engine c280b291. The post() of `lw:mq:want` threw when the end heard from main and again in the pass it had queued; the second error was swallowed. `watching` stayed true, `workers` 1, and the end got no job until watch() was called again. No job was lost (`.handoff/m5/U6/BR/C/tmp/limits.log`). The same held for `done`, `stop` and `back` in a pass.
+**Verdict.** RULED 2026-12-25 "Fix it later (Recommended)". FIXED in 5dfa7a6 (Worker.js 0a95f4fe, unreleased): a pass that could not say everything queues the next one. The fourth in a row ends the watch, and the post()'s error leaves the pass. The number 4 is the lane's.
+**Evidence.** 2026-12-26 (`.handoff/m5/U4e/NEXT-U4e.md`, Numbers; `.handoff/m5/U4e/review-c/r/`): real main, real ends, a transport that fails at random, 0 bad of 30,000 walks; on the engine before 61 bad of 114. The replay: 50,000 walks, 0 differ. Mode "shared": a trace of 92,187 entries is equal.
+**What the fourth failure does.** 2026-12-26, Node v26.8.2, Chromium 151, Firefox 153, one run each, real workers whose postMessage() throws (`.handoff/m5/U8/probes/node4.mjs`, `browser4.mjs`; `logs/node4.txt`, `browser4.txt`). Three failed passes: every job ran. Four: `watching` false, the jobs stay `pending`, `workers` stays 1, no "error" message and no onError on main. The Node thread ends (`error`, then `exit` with 1) unless it listens for unhandledRejection. In both browsers the worker lives, and watch() goes on when the transport works again. The same as for a throw in onJob under watch(), in both modes. After terminate(), spawn() and join() every job ran.
+**Source.** SPEC C-39, A18; `.handoff/m5/U4e/CONTRACT-c.md`; `test/mpmc-fallback.test.js`.
+**Reopen only if:** an end says `watching`, owes main something, has no pass to come, and nobody got an error.
 
 ---
 
@@ -1626,7 +1668,7 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 ### C39. A broken variant called harmless, until a search and a blocked handler found its order
 
 **Trap.** `unwatchKeepsDebt` (unwatch() does not pass a wake on) was called harmless by reading: at rest the wake is always paid. 6,902,272 random orders agreed. The argument had left out one moment: a wake is also owed while a handler runs a job for the second time.
-**Evidence.** 2026-12-24, wave 10 lane T5, engine 9ec45e31: with a handler that keeps its thread the variant leaves a job beside a sleeping worker in 3 of 3 runs on real threads, the engine in 0 of 3 (`.handoff/m5/U5/work/EQ/RESULT.md`). The same scene without unwatch() showed a delay in the engine itself: F43.
+**Evidence.** 2026-12-24, wave 10 lane T5, engine 9ec45e31: with a handler that keeps its thread the variant leaves a job beside a sleeping worker in 3 of 3 runs on real threads, the engine in 0 of 3 (`.handoff/m5/U5/work/EQ/RESULT.md`). The same scene without unwatch() showed a delay in the engine itself: F43, now B45.
 **Verdict.** "Harmless" is a claim and needs the list of moments it covers. The search had no handler that blocks, and a search says nothing of what it cannot build. `payNoBump` is still called equivalent, by reading and by 6,919,424 orders: a search, not a proof. Laws 2 and 5.
 **Source.** `.handoff/m5/U5/work/EQ/RESULT.md`; `test/torture/mq-script.mjs`.
 **Reopen only if:** an order makes `payNoBump` red.
@@ -1652,7 +1694,7 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 **Trap.** Tier M14 keeps a ledger of jobs, ends and places and compares the queue with it after every event. Its count of the places in use went down when the worker's `done` message arrived. An engine that sends `done` too early moves the ledger as well, and both agree.
 **Evidence.** 2026-12-25, review round 1 of M14: the variant `asyncDoneAtOnce` (a job that goes on after onJob frees its place at once) passed the tier; tier MF and four unit tests were red (`.handoff/m5/U5/T6/review/M14-out/mut1.log`, `surv.log`).
 **Verdict.** Closed in 73fa709: the worker counts its own open jobs and says when it has more than places. For each word that a verdict reads, ask who writes it. Laws 4 and 5.
-**Left.** Three edits of mode "transfer" pass MF and the unit tests: `doneSaysOne` (two places are freed, the message says one), `oneEndDies` (only the first end of a lost handle counts for maxReissues), `passFlushOnlyWatching` (an end that does not watch does not try an owed `back` again by itself). M14 passes the last two. On `doneSaysOne` it stops with "source drifted" (the edit is in the text of one of its anchors); by its header no `done` for more than one place comes there, so its rows would not see it. Open at 0f33f44.
+**Left.** Three edits of mode "transfer" pass MF and the unit tests: `doneSaysOne` (two places are freed, the message says one), `oneEndDies` (only the first end of a lost handle counts for maxReissues), `passFlushOnlyWatching` (an end that does not watch does not try an owed `back` again by itself). M14 passes the last two. On `doneSaysOne` it stops with "source drifted" (the edit is in the text of one of its anchors); by its header no `done` for more than one place comes there, so its rows would not see it. CLOSED in 5dfa7a6: test/mpmc-fallback.test.js has a check for each, and test/mpmc-fallback-mutants.test.js a variant that must be red (`doneSaysOne`, `twoEndsDie`, `passFlushOnlyWatching`).
 **Source.** `.handoff/m5/U5/NEXT-U5b.md`, Open items; the edits in `.handoff/m5/U5/T6/review/M14-out/`.
 **Reopen only if:** a verdict of M14 rests on a word that only the engine writes.
 
@@ -1678,6 +1720,30 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 **Evidence.** By the hand-back of wave 10 lane U4c, 2026-12-25: the scene had 3 places and needs 4. No log of it was found, and the tests are parked, not reviewed.
 **Verdict.** A scene first shows that it is set up (here: how many jobs are held), then judges. Same class as C25 and C41.
 **Source.** `.handoff/m5/U4c/NEXT-U4c.md`, "For other lanes".
+**Reopen only if:** (a rule, nothing to reopen).
+
+### C46. A probe that cut only one of the two modes, and was green
+
+**Trap.** The probe that cuts every call of the engine once had to cover both modes of `mpmc()`. For a while it never cut in one of them, and its result, 0 red, looked the same.
+**Evidence.** By the hand-back of wave 10 lane U4d, 2026-12-26; no log of it was found.
+**Verdict.** A sweep prints how many points it cut, per mode and per function, and has a floor for each. Same class as C41 and C45. Laws 4 and 5.
+**Source.** `.handoff/m5/U4d/NEXT-U4d.md`, "For other lanes".
+**Reopen only if:** (a rule, nothing to reopen).
+
+### C47. New checks that all used one place per worker
+
+**Trap.** The checks of B45's fix all built their ends with `inflight` 1. A variant that passes the wake on only when every place is full, `else if (nheld === inflight) pay();`, stayed green. At `inflight` 2 it leaves a job beside a sleeping worker.
+**Evidence.** 2026-12-26, review round 1 of wave 10 lane U4e, unit b (`.handoff/m5/U4e/BRIEF-6-testfix-b.md`, item 1). Closed in 345f313: the check runs with 1 and 2 places.
+**Verdict.** A check of a rule with a bound runs at the smallest value and at one above it: at 1, "full" and "holds a job" are the same state. Law 4.
+**Source.** `.handoff/m5/U4e/NEXT-U4e.md`; `test/mpmc-worker.test.js`.
+**Reopen only if:** (a rule, nothing to reopen).
+
+### C48. A comparison whose expected value came from the other side
+
+**Trap.** The replay (test/tools/mq-replay.mjs) walks the fallback's model beside the real ends. What it expected of one step, "threw in the call", was set from what the engine had just done. So an engine that ran a job inside the message that brings it, and not in a pass, agreed with the model.
+**Evidence.** 2026-12-26, review round 1 of wave 10 lane D13, unit b, the reviewer's own mutants, 57 engines and 9 models (`.handoff/m5/U7/NEXT-D13.md`). Closed in c3fc547 with a control of its own.
+**Verdict.** In a comparison of two sides neither may write the other's expected value. Same question as in C42: who writes each word that the verdict reads? Law 4.
+**Source.** `.handoff/m5/U7/NEXT-D13.md`; `test/tools/mq-replay.mjs`.
 **Reopen only if:** (a rule, nothing to reopen).
 
 ---
@@ -1798,7 +1864,7 @@ hang (host QUIET).
 **Verdict.** A harness fault, not the engine: the old engine hangs too. The helpers now pass a temp
 file as stdin (spawnText). The mechanism inside node was not found.
 **Source.** `.handoff/lanes-w2/A/evidence/pipe/`; `.handoff/lanes-w2/A/h/run-*.log`.
-**Update, 2026-12-25 (wave 10 lane U4).** It came back in new tests. 60 tries a cell, 6 cells a version: piped 1 of 360 hung on Node v24.15.0 and 1 of 360 on v26.8.2, from a file 0 of 720 (`.handoff/m5/U4/review-2/pipe.txt`). Mended in the two mpmc files of that unit; `test/mpmc-worker.test.js:1127` still pipes at bf69be2 (round 5, lane U4c).
+**Update, 2026-12-25 (wave 10 lane U4).** It came back in new tests. 60 tries a cell, 6 cells a version: piped 1 of 360 hung on Node v24.15.0 and 1 of 360 on v26.8.2, from a file 0 of 720 (`.handoff/m5/U4/review-2/pipe.txt`). Mended in the two mpmc files of that unit; the one left in `test/mpmc-worker.test.js` was mended in 2f1f4f2.
 **Reopen only if:** a child hangs with file stdin.
 
 ### D8. A window check that only counts turns a bug into a timeout
@@ -2263,7 +2329,7 @@ The variants that bump with a load and a store are red: main's two in `test/mpmc
 
 **Trap.** Code was made safe at the stack limit by the rule "no call between the writes that belong together". V8 also checks the stack at the back edge of a loop, so a loop without any call can be left between two turns.
 **Evidence.** 2026-12-25, wave 10 lane U4, mpmc() without shared memory, the loop that takes back the jobs of a lost end. Check A12, whole test file, cold code: red in 7 of 10 runs on Node v24.22.1 before; after, in 0 of 30 (10 each on v24.15.0, v24.22.1, v26.8.2; one of the 30 was red in another check, A5 tracker.size(), not explained). With a name filter it did not show. Seen on v24.15.0 and v26.8.2 in other runs (`.handoff/m5/U4/OPEN-ITEMS.md`); in these runs the old build was red in 0 of 10 on each. A probe that throws between two turns of each loop, by a change of the text, needs no luck: 114 of its cases red before, 0 of 828 after.
-**Verdict.** The rule is "no call and no loop". A flag that says "done" is written after the loop, and a call that was cut short can be made again. Mode "transfer" holds it (6c0c679); shared mode does not yet: F44.
+**Verdict.** The rule is "no call and no loop". A flag that says "done" is written after the loop, and a call that was cut short can be made again. Mode "transfer" holds it since 6c0c679, shared mode since 2f1f4f2 (B46).
 **Source.** `.handoff/m5/SPEC.md` A13; `.handoff/m5/U7/evidence/d48-ten.log`; `.handoff/m5/U4/review-1/edge.mjs`; `test/mpmc-fallback.test.js`, A12.
 **Reopen only if:** a text in this engine rests on "it has no call, so it cannot throw".
 
@@ -2316,6 +2382,14 @@ The variants that bump with a load and a store are red: main's two in `test/mpmc
 **Verdict.** A look counts only when it is a round trip with every worker that the row waits for. A worker in an endless task answers nothing: that row waits without a count. A test of the give-up rule holds up the worker, not the page.
 **Source.** `.handoff/m5/U6/NEXT-BR.md`, unit A; the comment at `JOBS` in `test/browser/rows.mjs`.
 **Reopen only if:** a correct engine is red because a worker was slow.
+
+### D55. A sentence of the reviewer's was wrong twice, until a table of runs stood behind it
+
+**Trap.** The rule "a reviewer gives the literal fix" also holds for one sentence of documentation. The sentence said which calls of a worker's end give the error of a post() to their caller, and which try again.
+**Evidence.** 2026-12-26, wave 10 lane U4e, unit c: rounds 2 and 3 rejected the text that the round before had dictated. The third text was checked against 43,102 run cases (`.handoff/m5/U4e/review-c/r/sent.log`) and stands in the header of mpmc() in Worker.js.
+**Verdict.** A sentence with "every", "always" or "only" over several calls and states is a table. Run the table first, then write the sentence. Law 7 holds for a reviewer's fix too: B46's "Refused" is another one of that week.
+**Source.** `.handoff/m5/U4e/NEXT-U4e.md`, Verdicts.
+**Reopen only if:** (a rule, nothing to reopen).
 
 ---
 
@@ -2621,6 +2695,38 @@ The handle and the worker's ctx only add to a Set. (b) With an ended consumer re
 **Verdict.** ACCEPTED; documented. By reading: maxReissues also counts a job that was posted and not started.
 **Source.** `.handoff/m5/SPEC.md` C-27, C-31, addendum A12; `.handoff/m5/U7/CONTRACT-U7a.md` F8.
 **Reopen only if:** main learns that a hand-driven worker has stopped calling.
+
+### E27. mpmc(): an end built before join() whose answer to it is lost never joins
+
+**Limit.** An end says `lw:mq:hello` when it is built and again in answer to `lw:mq:join`. If the post() of that answer throws, nobody says it again: if main was not listening when the first one came (the end was built before join()), it never learns of the end, `workers` does not count it, and it gets no job, though its watch() returns true. The error goes to the listener that got the message.
+**Evidence.** 2026-12-26, 0a95f4fe, Node v26.8.2, one run in each mode, a transport whose second hello throws (`.handoff/m5/U8/probes/p5.mjs`, `logs/p5.txt`, rows a): `workers` 0, 0 of 2 jobs ran, also after another watch(); join() again throws, as the handle is in the queue. A new end in the same worker joined and ran both jobs. With join() first the end is counted and both jobs ran, both modes (`.handoff/m5/U8/review-a/r1.txt`).
+**Verdict.** Documented: README, llms.txt and Worker.d.ts say to look at `workers`, and what to do. No job is lost, they stay `pending`.
+**Source.** `.handoff/m5/U4e/NEXT-U4e.md`, Open items.
+**Reopen only if:** a real Worker loses that message.
+
+### E28. mpmc() on shared memory: a wake whose first call is cut by the stack limit is lost
+
+**Limit.** The wake of a sleeping worker arrives as a call of woke(). If the stack limit cuts that call itself, before its first line, the end does not know of the wake and cannot pass it on. A job can then lie beside another sleeping worker until the next push(), join() or lost worker. The end itself still counts on that wait: `watching` stays true, no push() wakes it, and watch() or drain() takes only what is there at that moment, until a lost worker brings a new memory. The error is an unhandled rejection, so a Node thread ends instead.
+**Evidence.** 2026-12-26, 839aad35, by a throw put in at that point (`.handoff/m5/U4e/review-b/r/out/cd-head.txt`, "known: the call of woke() itself cut"): 7 of 145 cases in each of four rows, 49 or 91 of 1,823 in the four others. Both builds of that lane have it. The end that stays deaf: 0a95f4fe, one run (`.handoff/m5/U8/review-a/r1.txt`, row 3; watch() was run, drain() is by reading). Not known whether a real stack reaches it: a promise's callback starts on an almost empty stack.
+**Verdict.** An old limit, not repaired: there is no line in that call in which to repair it.
+**Source.** `.handoff/m5/U4e/NEXT-U4e.md`, Open items; SPEC C-16.
+**Reopen only if:** a run without an injected throw loses a wake there.
+
+### E29. mpmc(): what a failed join() leaves when its clean-up is cut short too
+
+**Limit.** A join() that throws takes back what it did. If the stack limit cuts that clean-up behind the step that takes the handle out of the registry, the queue's entry and up to three listeners stay on the handle until the next join(), recovery or dispose() of that queue. `workers` can count the handle's end until then.
+**Evidence.** 2026-12-26, the reviewer's fuzzer, seed 6300, Node v26.8.2, on 0a95f4fe: "DEAD STAYS", "COUNTS A DEAD HANDLE" (`.handoff/m5/U8/logs/worldfix-6300.txt`; the fuzzer is `.handoff/m5/U4d/review-b/r/world2.mjs`). By the hand-back of lane U4d no job is lost there, and c280b291 is worse. The first judge called 14 of 1,500 seeds red (`world-1500.txt`): 11 "DEAD STAYS", 6300 among them, and three others, none of them red with the corrected judge (`worldfix-*.txt`).
+**Verdict.** ACCEPTED by wave 10 lane U4d.
+**Source.** `.handoff/m5/U4d/NEXT-U4d.md`, Open items.
+**Reopen only if:** a job is lost by it, or a handle cannot join again.
+
+### E30. mpmc() on shared memory: an end that takes a job while its own wait is outstanding can keep a wake
+
+**Limit.** A worker that watches has a wait outstanding. If it calls drain() by hand, or watch() again (also after unwatch()), and the handler keeps its thread, a push() can wake that wait: the thread cannot look, and the job waits until the handler returns, although another worker sleeps. With one watch() and no such call it does not happen (by reading): a pass then runs only when its wait is over.
+**Evidence.** 2026-12-26, 0a95f4fe, Node v26.8.2, two real threads, a handler of 600 ms, the second job pushed about 100 ms after its start (`.handoff/m5/U8/probes/wake.mjs`, `logs/wake.txt`): with the wait of the draining worker the oldest, the job waited 498 ms, 3 of 3 runs. With the other worker's wait the oldest 0 ms, 3 of 3. A worker that only drains by hand: 0 ms, 6 of 6. With watch() again, or unwatch() and watch(), and no drain(): 498 or 499 ms, 6 of 6, and 0 ms, 6 of 6, with the other worker's wait the oldest (`.handoff/m5/U8/review-a/r2.txt`).
+**Verdict.** Documented at `drain()`: README, llms.txt, Worker.d.ts. A wait cannot be withdrawn in JavaScript, so drain() could only pass on a wake that has come, not one that will come.
+**Source.** `.handoff/m5/U4e/NEXT-U4e.md`, Open items; SPEC C-16.
+**Reopen only if:** it is seen on an end that called watch() once and never drain().
 
 ---
 
@@ -3062,45 +3168,16 @@ FIXED in 264bf81: see B44.
 
 ### F43. mpmc(): a worker that delivers a job again keeps a wake that was meant for another job
 
-**Found.** 2026-12-24, wave 10 lane T5, engine 9ec45e31, shared mode; the line is unchanged in c280b291. mpmc() is unreleased.
-**What happens.** A worker with a job whose handler threw is woken for a new job. It delivers the old one first and passes the wake on only when that handler has returned. Until then the new job lies in the ring beside a free, sleeping worker. Nothing is lost and nothing runs twice.
-**Evidence.** 2026-12-24, real threads, 3 of 3 runs (`.handoff/m5/U5/work/B2/x1.log`).
-**State.** OPEN at 0f33f44. RULED 2026-12-24 "Fix it", with the tried fix of `.handoff/m5/U5/BATON-FIX.md`. Round 5 did not reach it (it stands on the fix of F44); round 6, lane U4d.
-**Gate of a fix.** the other worker is notified before the handler runs again; red on 9ec45e31.
-**Source.** `.handoff/m5/U5/BATON-FIX.md`; C39.
-**Reopen only if:** (open).
+FIXED in 345f313: see B45.
 
 ### F44. mpmc() on shared memory: a loop cut short by the stack limit can give two jobs one slot
 
-**Found.** 2026-12-25, wave 10 lane U4, from D48. Older than that unit (a81ca0b). mpmc() is unreleased.
-**What happens.** The commit of a recovery was built on "no call in it, so it cannot throw", but it is made of loops. Cut in the one that frees settled slots, the retry frees them a second time, and two jobs get one slot: a wrong payload. Other loops: an end never gets a later memory, or a claimed job is lost to its worker.
-**Evidence.** 2026-12-25, a throw put in between two turns of a loop: "TWO JOBS IN SLOT 1", and "not settled 3, workers 0" (`.handoff/m5/U4/review-1/shared-edge.mjs`, `r3b.txt`). Whether V8 cuts there by itself was not seen; it was for a loop of the same shape in mode "transfer" (D48).
-**More of it (2026-12-25, lane U4c).** A probe that cuts every call, callback entry and loop of the shared text, one at a time: 1,343 of 6,600 cases red on c280b291 (`.handoff/m5/U4c/cuts-before4.txt`). Found that way: a join() cut short took another, healthy end off the list; a worker that leaves was forgotten; a `left` after a cut dispose() opened the queue again; a claim was cut before its OWNER word. And a job's finished mark and its free place were written in two steps: a cut between them gives a wrong payload. A mark and its bookkeeping are one step, or the retry must be able to tell. Also there, by reading: a cut in the brand check of onGen() is taken for "memory", and the end refuses for good.
-**State.** OPEN at 0f33f44. A fix was built (0 of 7,248 cases red, `cuts-a1.txt`) and is parked: its review found F45. Round 6, lane U4d.
-**Gate of a fix.** shared-edge.mjs and a probe over every loop of the shared text: no job lost, none twice, no slot on two lists.
-**Source.** `.handoff/m5/U4/OPEN-ITEMS.md`, "NEW CLASS".
-**Reopen only if:** (open).
+FIXED in 2f1f4f2: see B46.
 
 ### F45. mpmc(): a late `lw:mq:end` can end the end of a new worker
 
-**Found.** 2026-12-25, review of wave 10 lane U4c. mpmc() is unreleased.
-**What happens.** The message names the end it is for by the queue's id and by k, the number of the end in its thread. After terminate() and spawn() the new worker's end has the same k. An `lw:mq:end` that is still owed to the old one ends the new one for good, and nothing tells the caller. No "no call" and no "no loop" rule helps here: the message outlives the thing it names.
-**Evidence.** 2026-12-25, main's dispose() cut at one point, then terminate(), spawn() and a new join() (`.handoff/m5/U4c/review-a/r/h1.base.txt`, `h1.head.txt`), red cases:
-- on c280b291: shared 132 of 316, "transfer" 269 of 292; a failed join() cut in its catch, shared, 16 of 600;
-- on the parked fix of F44: 136 of 324, 208 of 308 and 25 of 664.
-On the real stack, shared mode, warm Node 22, dispose() left the queue off the handle and the end untold in 32 of 108 cuts on c280b291 and in 8 of 150 on the parked fix (`ds.base.warm.22.txt`, `ds.head.warm.22.txt`); a new end was not tried there. The parked fix has a third way that needs no stack limit: a post() of `lw:mq:end` that terminates its own handle and then throws.
-**Tried.** A number per join, carried by `gen` and `end`; an end hears only its own: 0 red in all four rows (`h1.proto.txt`). A prototype, not reviewed.
-**State.** OPEN at 0f33f44. Round 6, lane U4d, `.handoff/m5/U4c/BRIEF-5-tag.md`.
-**Gate of a fix.** h1.mjs reads 0 red in its four rows, and the third way as a test in both modes.
-**Source.** `.handoff/m5/U4c/NEXT-U4c.md`, Blocker B1.
-**Reopen only if:** (open).
+FIXED in 2f1f4f2: see B47.
 
 ### F46. mpmc() without shared memory: an end whose request for jobs fails twice never asks again
 
-**Found.** 2026-12-25, by the model of wave 10 lane BR (preset `f2`), then on the engine c280b291. Mode "transfer" only. mpmc() is unreleased.
-**What happens.** The post() of `lw:mq:want` throws twice in a row, first when the end hears from main, then in the pass it had queued. The second error is swallowed and nothing is queued any more. `watching` and `attached` stay true, `workers` stays 1, and the end gets no job until it calls watch() again (run) or drain() (by reading). No job is lost: they stay `pending`.
-**Evidence.** 2026-12-25, a script on the engine (`.handoff/m5/U6/BR/C/tmp/limits.log`): want throws once, 1 of 1 jobs ran; twice, 0 of 1, and 1 after another watch().
-**State.** OPEN at 0f33f44. RULED 2026-12-25 "Fix it later (Recommended)": after the stack-limit unit, before the docs and the release (round 6, lane U4d). The model pins `f2` as a known fault; the pin moves with the fix.
-**Gate of a fix.** red on c280b291; throws 1, 2, 3 times and always; watch() and drain(). A post() that always throws must not queue passes for ever.
-**Source.** `.handoff/m5/U6/BR/ENGINE-want-twice.md`; `test/tools/mq-model-fallback.mjs`, LIMITS.
-**Reopen only if:** (open).
+FIXED in 5dfa7a6: see B48.

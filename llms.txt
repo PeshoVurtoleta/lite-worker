@@ -386,7 +386,9 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   -1`, `pending` (null after dispose(), NOT zero), `held` (slots of settled jobs a worker still
   reads or has not taken; pending + held fill the queue), `workers` (connected ends; one with
   another layout refuses and is not counted), `mode` ("shared" | "transfer"), `reissued`,
-  `dupes`, `dispose()` (unsettled jobs are given up, the ends in the workers are over).
+  `dupes`, `dispose()` (unsettled jobs are given up, the ends in the workers are over; if it throws,
+  call it again: ends that were not told are told. The handles are free all the same, but such an end
+  refuses another queue with this id, and is over then).
 - Worker's `options`: `{ onJob (required), id? = 0, inflight? = 1 (1 to capacity), wake? = "auto" |
   "manual" }`. No `mode`: it learns it from main.
 - `onJob(view, offset, length, ticket)`: payload view[offset .. offset + length), valid until the
@@ -395,7 +397,11 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   until done(ticket).
 - Worker's end: `watch() -> boolean` (false: no Atomics.waitAsync, in both modes; wake "manual";
   end over: call drain() yourself), `drain(max = capacity) -> count`, `unwatch()`, `done(ticket)`,
-  `attached`, `watching`, `dispose()` (leaves; its unsettled jobs run again elsewhere).
+  `attached`, `watching`, `dispose()` (leaves; its unsettled jobs run again elsewhere; if it throws,
+  main may not have heard: call it again, or terminate() the worker). On shared memory do not call
+  drain() by hand on an end that also watches if a handler can block: a job pushed meanwhile can
+  wait for that handler while another worker sleeps. A second watch(), also after unwatch(), can do
+  the same.
 - Result pattern: `out.push([ticket, value])`; not OK (a new lane is FULL until main has
   answered) -> keep the record, return `true`, push it again later, then `done(ticket)`. On main:
   `if (queue.settle(ticket)) use(value)`.
@@ -414,7 +420,9 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   no memory, a job can be given up later. Counted per ticket value.
 - onJob throws: not a lost worker, not counted by maxReissues. The watch ends (that worker takes no
   more jobs until watch() or drain()), the job comes again first, with what the handler wrote into
-  the view. Catch inside onJob and send an error result.
+  the view. Catch inside onJob and send an error result. Under watch() the error is an unhandled
+  rejection in the worker and the queue does not hear of it (`workers` still counts the end): a Node
+  thread ends, a browser worker lives on without its watch (Chromium 151, Firefox 153).
 - Mode "transfer": each job is a message with a copy; `offset` 0, `held` 0. A first drain()
   normally returns 0 (it asks). A drain()-driven end that stops calling keeps up to `inflight`
   jobs until drain(), unwatch(), dispose() or its death. maxReissues also counts a job that was
@@ -422,8 +430,22 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
 - mpmc or one mailbox lane per worker: lanes keep order, you pick the worker, and records it had
   not read are lost with it; mpmc has no order, the free worker picks, jobs survive a lost
   worker but can run twice. No speed comparison was measured.
-- A transport of your own (`post`, `on -> off`): a post() that throws must have delivered nothing.
-  `lw:mq:*` is reserved.
+- A transport of your own (`post`, `on -> off`): a post() that throws must have delivered nothing; one
+  that delivers a job and then throws makes it run again and again until it is settled. `lw:mq:*` is
+  reserved.
+- A post() that throws loses no accepted job. Main: join() and dispose() throw, call them again; a job
+  that could not be sent is tried again by the next push(), join(), lost worker or message, and push()
+  returns 0; an end that could not be connected is missing in `workers` until the next join() or lost
+  worker (mode "transfer": also push()). Worker: ctx.mpmc() and dispose() throw, call them again. NOT
+  repaired: an end built before join(), whose answer to join() is lost: `workers` never counts it
+  though watch() is true: build a new end there, or terminate(), spawn(), join().
+- The same in mode "transfer", for what a worker's end tells main: done(), watch(), unwatch() and a
+  drain() that has not run a job yet throw the error to their caller; after a job, a message or
+  watch() the end tries again by itself, four times in a row at most, without a delay. Then the watch ends and
+  the error is an unhandled rejection, as with a throw in onJob. watch() or drain() goes on later.
+- At the stack limit (V8) any call can throw: a push() that throws has queued nothing; after any
+  other call, call it again. A job whose push() returned 0 there may wake a sleeping worker only at
+  the next push(), join() or lost worker.
 - Allocation, shared memory: push(), drain(), settle(), done() allocate nothing themselves (gated:
   0 GC events in 4,000,000 jobs or calls, Node, i32, after a warm-up). "f64": push() leaves
   short-lived numbers until V8 has optimized it. watch() allocates per wait, a lost worker costs a

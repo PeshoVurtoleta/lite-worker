@@ -547,7 +547,7 @@ function replace(member) {
 - **A join ends with `terminate()`.** After `spawn()`, join again.
 - **At least once, settled once.** A job whose worker is lost runs again, also when only its result was lost, so a handler can run twice for one job. `settle(ticket)` is `true` for the first result and `false` for later ones, within this limit: a ticket value comes back after 2^30 / `capacity` uses of its slot (1,048,576 at capacity 1,024, 16,384 at 65,536), and a duplicate that arrives later than that settles the wrong job. A job does not run at all if `settle()` or `dispose()` ends it first, if no joined worker takes jobs, if `maxReissues` gives it up before it started, or if the end that has it stops calling `drain()`, or ends and nobody calls `terminate()`.
 - **`maxReissues` is for a job that kills its workers.** After that many repeats it is given up: it runs no more, but it keeps its slot until you `settle()` it. If you set the option and never ask `takeExhausted()`, such jobs fill the queue and `push()` ends at `FULL`. Ask in your loop too: if there was no memory for the recovery at `terminate()`, a job can be given up later. The count belongs to the ticket value, so a much later job with the same value can inherit it.
-- **Catch inside `onJob`** and send an error result. A throw is not a lost worker, and `maxReissues` does not count it. It ends the `watch()`, so that worker takes no more jobs until it calls `watch()` or `drain()` again; the job then comes again, first, with what the handler had written into the view. Under `watch()` the error surfaces as an unhandled rejection in the worker.
+- **Catch inside `onJob`** and send an error result. A throw is not a lost worker, and `maxReissues` does not count it. It ends the `watch()`, so that worker takes no more jobs until it calls `watch()` or `drain()` again; the job then comes again, first, with what the handler had written into the view. Under `watch()` the error surfaces as an unhandled rejection in the worker, and the queue does not hear of it: `workers` still counts that end. In Node the thread ends with it. In a browser the worker lives on, without the watch, and only the developer console shows the error (Chromium 151, Firefox 153).
 
 ### Main's end
 
@@ -584,7 +584,7 @@ The shared memory is at most 2^30 bytes. In shared mode main keeps every payload
 - `held` -- slots of settled jobs that a worker still reads or has not taken yet. `pending` and `held` together fill the queue. If it never falls, no worker takes jobs, or one did not call `done()`.
 - `workers` -- ends that were connected and have not refused, left or been terminated. An end with another layout refuses: read this when nothing happens.
 - `mode` (`"shared"` or `"transfer"`, fixed at construction), `reissued` (jobs issued again), `dupes`.
-- `dispose()` -- ends the queue for good. Jobs that are not settled are given up, and the ends in the workers are over.
+- `dispose()` -- ends the queue for good. Jobs that are not settled are given up, and the ends in the workers are over. If a `post()` or a listener's removal throws, it does the rest and throws the first error at the end: call it again, and the ends that were not told are told. The handles are free after the first call all the same, but an end that was not told refuses another queue with the same `id`: `join()` succeeds, `workers` does not count it, and that end is over then.
 
 ### A worker's end
 
@@ -592,9 +592,9 @@ The shared memory is at most 2^30 bytes. In shared mode main keeps every payload
 
 - `onJob(view, offset, length, ticket)` -- the payload is `view[offset]` to `view[offset + length - 1]`, valid until the job is finished. Return nothing: finished. Return `true`: still running, call `done(ticket)` later. **An `async` handler is an error**: any other value, a Promise too, ends the watch and throws, and the job stays held until `done(ticket)`.
 - `watch() -> boolean` -- take jobs as they arrive. `false` without `Atomics.waitAsync` (in both modes), with `wake: "manual"`, and once the end is over: call `drain()` yourself. On shared memory it gives the event loop a turn after 128 looks at the queue, which counts jobs, not time.
-- `drain(max = capacity) -> count` -- take what is here now, on your stack.
+- `drain(max = capacity) -> count` -- take what is here now, on your stack. On shared memory, do not call it on an end that also watches if a handler can block: a job pushed meanwhile can wait for that handler while another worker sleeps. A second `watch()`, also after `unwatch()`, can do the same.
 - `unwatch()`, `done(ticket)`, `attached`, `watching`.
-- `dispose()` -- leave the queue. Main counts it as a lost worker, so its unsettled jobs run again elsewhere; `maxReissues` does not count that.
+- `dispose()` -- leave the queue. Main counts it as a lost worker, so its unsettled jobs run again elsewhere; `maxReissues` does not count that. If it throws, this end is over but main may not have heard of it, and its jobs wait: call it again, or `terminate()` the worker.
 
 ### Without shared memory
 
@@ -603,6 +603,36 @@ The shared memory is at most 2^30 bytes. In shared mode main keeps every payload
 - Each job is a message with a copy of its payload; `offset` is 0 there, and `held` is always 0.
 - A worker driven by `drain()` has to ask first, so its first `drain()` normally returns 0. If it stops calling, it keeps up to `inflight` jobs until `drain()`, `unwatch()`, `dispose()` or its death.
 - `maxReissues` also counts a job that was sent to the dead worker and had not started.
+- A worker's `post()` that throws is tried again, [below](#when-a-post-throws).
+
+### When a post() throws
+
+A real `Worker` hardly ever does this; a transport of your own can, and so can any call at the stack limit. No accepted job is lost by it. What the queue does:
+
+| Message | Who gets the error | Who sends it again |
+|---|---|---|
+| main: `join` | `join()` throws and has joined nothing | you: call `join()` again. An end that had been connected before the throw is over: `workers` does not count it, build a new one in that worker |
+| main: `gen`, the answer that connects an end | nobody; `workers` does not count the end | the next `join()` or lost worker; without shared memory also the next `push()` |
+| main: `job` | nobody; `push()` returns 0 | the next `push()`, `join()`, lost worker or message from an end; another worker can get the job at once |
+| main: `end` | `dispose()` throws | you: call `dispose()` again |
+| worker: `hello`, when the end is built | `ctx.mpmc()` throws, and there is no end | you: build it again |
+| worker: `hello`, as the answer to `join` | the listener that got `join` | **nobody**. It matters only if main had not heard the first `hello`, because the end was built before `join()`: then `workers` does not count this end, and its `watch()` returns `true` all the same. Build a new end in that worker, or `terminate()`, `spawn()`, `join()` |
+| worker: `no`, a refusal | the listener that got `gen` | a pass, once, if the end watches; else, or after that, its next `drain()` or `watch()` |
+| worker: `left` | `dispose()` of that end throws | you: call it again, or `terminate()` |
+| worker, without shared memory: `want`, `stop`, `done`, `back` | see the next table | see the next table |
+
+On shared memory a `push()` sends `gen` again only if a lost worker was the reason for it.
+
+Without shared memory a worker's end has to tell main that it wants jobs, that it stops, and which jobs are finished or go back:
+
+| The `post()` throws in | The call throws the error | A pass tries again |
+|---|---|---|
+| `done()`, `unwatch()` | yes | only if one is due anyway |
+| `watch()` | yes | always |
+| `drain()`, before it has run a job | yes | only if one is due anyway |
+| `drain()`, after a job; when a message from main comes in | no | yes |
+
+A *pass* is the end's own work in a microtask. It tries four times in a row at most, with no delay between them, so a transport that is down for a moment is down for all four. Then the `watch()` ends, the jobs that had not started are to go back, and the error leaves the pass as an unhandled rejection, with the results described at [Catch inside `onJob`](#replacing-a-worker): a Node thread ends, a browser worker lives on without its watch, and the queue does not hear of it. When the transport works again, `watch()` or `drain()` in that worker goes on with what is owed. If the thread has ended, call `terminate()`: until then `workers` counts it.
 
 ### mpmc or mailbox lanes
 
@@ -621,8 +651,9 @@ Take `mpmc` when jobs differ in length or must survive a worker; take lanes when
 - **Only main pushes**, and one queue serves one set of workers.
 - `src` and `offset` of `push()` are not checked, as in `mailbox`.
 - `lw:mq:*` typed message types are reserved -- don't send those yourself.
-- **A transport of your own** (`join()` takes anything with `post()` and `on() -> off`) must have delivered nothing when its `post()` throws. One that delivers and then throws can make a job run twice, or keep both ends busy without end.
+- **A transport of your own** (`join()` takes anything with `post()` and `on() -> off`) must have delivered nothing when its `post()` throws. One that delivers a job and then throws makes that job run again and again until it is settled.
 - **Allocation.** On shared memory `push()`, `drain()`, `settle()` and `done()` allocate nothing themselves: 0 GC events in 4,000,000 jobs or calls per row, on the main thread and in a worker (torture tier M15, Node, both ends on one thread, i32 jobs of 4 elements, after a warm-up). With `"f64"`, `push()` leaves short-lived numbers until V8 has optimized it, 128 bytes for a job of 4 elements. `watch()` allocates each time it waits, a lost worker costs a new shared memory, and without shared memory each job is a message.
+- **At the stack limit** any call can throw a `RangeError`. A `push()` that throws has queued nothing; one that returns 0 has queued the job, but a sleeping worker may be woken only by the next `push()`, `join()` or lost worker. After any other call that threw, call it again: it goes on with what is left. A `watch()` that is cut there ends, as with a throw in `onJob`. Looked at in V8 only.
 - **Not covered.** The models and the walk through all orders of small cases (`npm run model`, torture tier MQO) assume that every thread sees the atomic operations in one order; nothing weaker was walked, and no run on hardware was built to provoke a reordering. `npm run browser` runs the queue with real workers in Playwright's Chromium 151 and Firefox 153 builds, in both modes; not there: `maxReissues`, a throw in `onJob`, `dispose()` of a worker's end, `"f64"`. Safari was not run.
 
 The ring follows [Dmitry Vyukov's bounded MPMC queue](https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue); his license is under [Notice](#notice).
@@ -687,14 +718,14 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt
 
 ## Testing
 
-**1,508 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**1,723 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 1,508 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, mpmc, README quick starts)
+npm test              # 1,723 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, mpmc, README quick starts)
 npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
 npm run torture       # 31-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)
-npm run model         # two models of mpmc, one per mode, walked in every order
+npm run model         # two models of mpmc, one per mode, walked in every order, then random walks of one beside the text of Worker.js
 npm run import-audit  # importing Worker.js has no side effects (Node 24 / 26 / 27)
 npm run browser       # frameChannel, mailbox, mpmc and adoptCanvas in headless Chromium and Firefox, isolated and plain page (needs: npx playwright-core install chromium firefox)
 npm run gate          # release gates: retention (both modes), orphan check, bundle guard (Worker.js <= 224 KiB)

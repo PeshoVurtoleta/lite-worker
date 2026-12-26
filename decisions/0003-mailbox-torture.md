@@ -1291,7 +1291,7 @@ rows named above.)
 | MQO, test/torture/mq-orders.mjs | the orders of small scenarios over the real text, recovery included | `npm run torture` (`--long` by hand) | mode "transfer"; `bound` rows stop at that many forced switches |
 | model, test/tools/mq-model.mjs | the design as a model, all states | `npm run model` | a slip in the text of Worker.js; mode "transfer" |
 | fallback model, test/tools/mq-model-fallback.mjs | mode "transfer" as a model, all states | `npm run model` | a slip in the text of Worker.js; which worker gets a job |
-| replay, test/tools/mq-replay.mjs | random walks of the fallback model, each step done by the real ends of Worker.js too | `npm run model` | a fault that model and engine share; mode "shared"; real threads; LEDGER F46 |
+| replay, test/tools/mq-replay.mjs | random walks of the fallback model, each step done by the real ends of Worker.js too | `npm run model` | a fault that model and engine share; mode "shared"; real threads; several throws in one step while a job could start |
 
 Each file's header says the whole of it. C5-r's rate is in T-06; C6 is void (no bitmap).
 

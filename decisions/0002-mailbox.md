@@ -1262,7 +1262,8 @@ Not covered: LEDGER F30 to F35. Tests W9-F24-1 to 10.
 Where this amendment and M-02, M-06, M-10, M-11 or M-12 above differ, this amendment holds.
 
 **State.** Built on `main` in five commits: c047a70 (main's end), 5cbf80d (the worker's end),
-a81ca0b (recovery), 264bf81 (the stack limit), 6c0c679 (without shared memory). `mpmc()` is
+a81ca0b (recovery), 264bf81 (the stack limit), 6c0c679 (without shared memory), and three fixes:
+2f1f4f2, 345f313, 5dfa7a6 (LEDGER B45 to B48). `mpmc()` is
 UNRELEASED: no published version has it.
 
 **Surface.** `mpmc(layout, options)` is a public export and `ctx.mpmc(layout, options)` is the
@@ -1349,7 +1350,10 @@ after `spawn()`.
 
 **Transport contract.** A `post()` that throws must have delivered nothing. A `left` whose
 `post()` throws (the worker end's `dispose()` throws then) does not reach main, which learns of
-the loss only by `terminate()`.
+the loss by a second `dispose()` of that end, which sends it again, or by `terminate()`. One that
+delivers a job and then throws makes the job run again and again until it is settled (run
+2026-12-26, `.handoff/m5/U8/logs/p5.txt`). An end that was built before
+`join()` and whose `hello` in answer to it is lost never joins (LEDGER E27).
 
 **Wake-up** (shared). Main publishes, then loads WAITERS; if it is not 0 it bumps EPOCH and
 notifies one. A worker adds 1 to WAITERS, reads EPOCH, looks at the ring and at STATE again and
@@ -1357,6 +1361,9 @@ waits with `waitAsync`. A bump is one load and ONE `compareExchange` to the next
 2^30, with no retry (a failed CAS means somebody else has moved EPOCH). No `Atomics.add`: it
 does not wrap at 2^30, and past 2^30 the value it returns is a heap number on an engine with
 31-bit small integers. A wake that comes to nothing is passed on to another sleeper (the baton).
+A worker that has a job to deliver again passes a wake on before it does that, as the handler may
+keep the thread (2026-12-26, LEDGER B45). What is left: E30, an end that takes a job by
+`drain()` or a second `watch()` while its own wait is outstanding.
 A pass of `watch()` gives the thread back after 128 looks at the ring: jobs, not time. `watch()`
 is false, in both modes, with `wake: "manual"` and without `Atomics.waitAsync`, and the caller
 drives `drain()`.
@@ -1375,10 +1382,21 @@ payload to an end that wants jobs and has a free place, and MAIN counts the plac
 - `push()` tries waiting jobs again also when it returns 1.
 - A `done`, `stop` or `back` whose `post()` threw is still owed. It goes out at the next
   `done()`, `drain()`, `unwatch()` or successful `watch()`, before any job runs: call again.
+- A pass of the end whose `post()` throws (`want`, `stop`, `done`, `back`) queues the next one. The
+  fourth in a row that fails ends the watch, and its error leaves the pass: an unhandled rejection,
+  which ends a Node thread and not a browser's worker. Main is not told (2026-12-26, LEDGER B48).
 
 **Main's `dispose()`.** Unsettled jobs are given up: `push()` returns 4, `settle()` false,
 `pending` null, `held` 0, `join()` throws, and main tells the ends in the workers, which are then
-over for good (`attached` and `watching` false).
+over for good (`attached` and `watching` false). After a throw it can be called again, as can that
+of a worker's end: it does what is left, and sends each `lw:mq:end` or `left` whose `post()` threw.
+The handle is free after the first call. An end that was not told refuses another queue with the
+same id there (LEDGER B47). `lw:mq:end` names its join by the worker id, which a handle never gives
+twice.
+
+**The stack limit.** A call can throw there, and so can a loop between two turns. In both modes a
+call that was cut short can be made again. On shared memory a recovery is put in place by plain
+writes only (LEDGER B46). `push()` throws and has queued nothing, or returns 0. Limits: LEDGER E28, E29.
 
 **Messages.** `lw:mq:*` is reserved. Worker to main: `lw:mq:hello`, `lw:mq:no`, `lw:mq:left`,
 `lw:mq:want`, `lw:mq:stop`, `lw:mq:done`, `lw:mq:back`. Main to worker: `lw:mq:join`,
@@ -1404,11 +1422,11 @@ in README, llms.txt and CHANGELOG, come with the docs of `mpmc()`.
   (`test/torture/mq-orders.mjs`) assume sequential consistency and report a plain access that no
   Atomics pair orders. Nothing weaker is walked, and no hardware run is built to provoke a
   reordering.
-- The stack limit: open in shared mode (LEDGER F44). Open too (F45) where it cuts a `dispose()` short
-  (both modes) or a failing `join()` (shared mode), before `terminate()` and `spawn()`. Engines other
-  than V8 not looked at.
-- Mode `"transfer"`, a `post()` of `lw:mq:want` that throws twice in a row: open (F46).
-- Browsers: five rows of `npm run browser` run both real ends in Chromium 151 and Firefox 153
+- The stack limit in engines other than V8. In V8 each call and loop was cut once; several cuts in
+  one walk only by a fuzzer. Failing posts and the stack limit together: not walked.
+- A `post()` that delivers and then throws: out of contract, only the runs above.
+- Browsers: five rows of `npm run browser` (30 rows on an isolated page, 28 on a plain one, in each
+  browser, 2026-12-26) run both real ends in Chromium 151 and Firefox 153
   (Playwright, 2026-12-25): every job once, an end driven by `drain()`, `terminate()` and `spawn()`,
   a dead worker's late writes, a ticket value that comes back. They do not see which waiting job an
   end gets, main's count of places after `done` and `back`, or a wake that is handed on: the Node

@@ -820,7 +820,7 @@ export interface MpmcQueue {
    * The queue sees no death but terminate() and the worker end's dispose(): where a
    * worker can end by itself, call terminate(). Drain the lost worker's result
    * lane before terminate(). If the worker end's dispose() threw, main may not
-   * have heard of it: terminate() tells it.
+   * have heard of it: call that again, or terminate().
    */
   join(handle: MailboxTransport): void;
   /**
@@ -834,7 +834,9 @@ export interface MpmcQueue {
    *
    * Never drops silently: a refusal is a code and leaves nothing behind. `src` and
    * `offset` are not checked, as in {@link MailboxProducer.push}; a `src` of null
-   * throws when there is something to copy.
+   * throws when there is something to copy. At the stack limit push() throws and has
+   * queued nothing, or returns 0 and the job is in; a worker that sleeps may then be
+   * woken only by the next push(), join() or lost worker.
    */
   push(src: ArrayLike<number>, offset: number, length?: number): 0 | 1 | 3 | 4;
   /**
@@ -865,8 +867,11 @@ export interface MpmcQueue {
   /**
    * Worker ends that were sent the shared memory (in mode `"transfer"`, their id)
    * and have not refused it, left or been terminated. One whose post() threw is
-   * missing until a later try reaches it. An end with another layout refuses: it is
-   * not counted, and its `attached` stays false.
+   * missing until a later try reaches it: the next join() or lost worker, in mode
+   * `"transfer"` also the next push(). An end with another layout refuses: it is
+   * not counted, and its `attached` stays false. An end built before join(),
+   * whose answer to it could not be posted, stays missing: build a new one in that
+   * worker, or terminate(), spawn() and join().
    */
   readonly workers: number;
   /** What this queue uses, fixed at construction. */
@@ -880,7 +885,10 @@ export interface MpmcQueue {
    * End the queue for good: jobs that are not settled are given up, every worker's
    * end is told and is over, the handles are free for another queue. Then push()
    * returns 4, settle() false and join() throws. A listener's removal or a post()
-   * that throws stops none of it; the first error is thrown at the end.
+   * that throws stops none of it; the first error is thrown at the end. After a throw
+   * call it again: that does what is left, and tells the ends whose post() threw. An
+   * end that was not told refuses another queue with this id: join() succeeds,
+   * `workers` does not count it, and that end is over then.
    */
   dispose(): void;
 }
@@ -925,7 +933,10 @@ export interface MpmcWorker {
    * Take jobs on the caller's stack: up to `max` (default capacity), until there is
    * none here or no place is free. A job whose onJob threw comes first. Returns
    * the calls of onJob; 0 when called inside onJob. Throws if `max` is not an
-   * integer >= 1. In mode `"transfer"` the jobs have to be asked for, so a first
+   * integer >= 1. On shared memory, do not call it on an end that also watches if a
+   * handler can block: a job pushed meanwhile can wait for that handler while another
+   * worker sleeps. A second watch(), also after unwatch(), can do the same.
+   * In mode `"transfer"` the jobs have to be asked for, so a first
    * drain() normally returns 0; an end that stops calling keeps up to `inflight`
    * jobs until drain(), unwatch(), dispose() or its death.
    */
@@ -935,7 +946,10 @@ export interface MpmcWorker {
    * end of the queue, with `wake: "manual"`, or without `Atomics.waitAsync` (in
    * both modes). On shared memory the thread is given back after 128 looks at the
    * ring: jobs, not time. An error of onJob ends the watch and surfaces as an
-   * unhandled rejection.
+   * unhandled rejection: a Node thread ends with it, a browser worker lives on, and
+   * main is not told. In mode `"transfer"` so does the error of a post(): after a job, a
+   * message or watch() the end tries again by itself, four times in a row at most,
+   * with no delay. A later watch() or drain() goes on with what main has not heard.
    */
   watch(): boolean;
   /**
@@ -946,7 +960,8 @@ export interface MpmcWorker {
   /**
    * Leave the queue. Main counts it as a lost worker: the unsettled jobs this end
    * took run again elsewhere, and `maxReissues` does not count that. If this
-   * throws, main may not have heard of it; then only terminate() tells it.
+   * throws, this end is over, but main may not have heard of it: call it again, or
+   * terminate() the worker.
    */
   dispose(): void;
 }

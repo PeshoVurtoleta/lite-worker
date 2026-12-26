@@ -174,8 +174,8 @@ DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 `test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
 `test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`, `test/mpmc.test.js`,
 `test/mpmc-worker.test.js`, `test/mpmc-recovery.test.js`, `test/mpmc-fallback.test.js`,
-`test/mpmc-fallback-mutants.test.js`; 1,496 tests at bf69be2: the count of the gate logs of 2026-12-25, run at
-ff0a7fd; bf69be2 adds no test),
+`test/mpmc-fallback-mutants.test.js`; 1,723 tests at 5dfa7a6: the count of the
+gate log of 2026-12-26, run on that content),
 `npm run torture` (`node --expose-gc test/torture.mjs`, 31 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
@@ -260,8 +260,8 @@ in a later minor.
 6. **M5:** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for
    the opt-in lite-worker-pool pull-mode set (M-D2a; the pool builds that set
    in its own session).
-   (2026-12-25, Amendment M5: built on `main`, unreleased. Left: LEDGER F43 to F46, docs, audit,
-   release.)
+   (2026-12-25, Amendment M5: built on `main`, unreleased. LEDGER F43 to F46 are fixed
+   and the docs written, 2026-12-26. Left: audit, release.)
 7. After M5, an engine unit of its own: `mailbox()` positions wrap at 2^30 (LEDGER F39).
    Beside it a small one: `produce()` inside a `fill()` of its own `frameChannel` (LEDGER F42).
 
