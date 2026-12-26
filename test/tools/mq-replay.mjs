@@ -97,7 +97,7 @@ const CONTROLS = {
   leftCounts: { clause: "givenUp", what: "a leave counts against maxReissues", file: ENGINE,
     old: '      forget(m, false);\n      if (type === "left")', now: '      forget(m, true);\n      if (type === "left")' },
   idOfEnd: { clause: "id", what: "main gives the number of the end as its worker id", file: ENGINE,
-    old: "ks[i] = { k: d.k, w: ++wid, on: 0, want: false, n: 0, out: 0 };", now: "ks[i] = { k: d.k, w: d.k, on: 0, want: false, n: 0, out: 0 };" },
+    old: "ks[i] = { k: d.k, w: w, on: 0, want: false, n: 0, out: 0, end: 0 };", now: "ks[i] = { k: d.k, w: d.k, on: 0, want: false, n: 0, out: 0, end: 0 };" },
   doneWrongId: { clause: "id", what: "done carries the number of the end for the worker id", file: ENGINE,
     old: 'ctx.post("lw:mq:done", { id: id, k: k, w: wid, n: n });', now: 'ctx.post("lw:mq:done", { id: id, k: k, w: k, n: n });' },
   newestFirst: { clause: "runs", what: "the job that came last starts first", file: ENGINE,
