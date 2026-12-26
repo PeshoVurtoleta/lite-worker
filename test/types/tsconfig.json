@@ -9,5 +9,5 @@
     "types": [],
     "skipLibCheck": false
   },
-  "files": ["api-keeps.ts", "api-types.ts", "mailbox-keeps.ts", "mailbox-types.ts", "mpmc-keeps.ts", "mpmc-types.ts", "readme.ts", "replies.ts"]
+  "files": ["api-keeps.ts", "api-types.ts", "mailbox-keeps.ts", "mailbox-types.ts", "mpmc-keeps.ts", "mpmc-types.ts", "readme-jobs.ts", "readme.ts", "replies.ts"]
 }

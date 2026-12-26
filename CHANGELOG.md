@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `mpmc(layout, options)` and `ctx.mpmc(layout, options)`: a bounded queue of jobs. The main
+  thread pushes, whichever joined worker is free takes the next job, and a full queue says so.
+  The jobs of a worker that is terminated, or whose end leaves, run again on the others, so a
+  job runs at least once; `settle(ticket)` is `true` once per job, until a ticket value comes
+  back (after 2^30 / `capacity` uses of its slot). `maxReissues` gives up a job that kills its
+  workers, and `takeExhausted()` names it. Shared memory where the page is cross-origin
+  isolated, messages otherwise.
+- The ring of `mpmc()` follows Dmitry Vyukov's bounded MPMC queue:
+  https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
+  His license notice is in the header of `Worker.js` and in the README.
+
+### Known
+
+- `frameChannel`, also in 1.6.1: a `fill()` that calls `produce()` of its own channel, directly
+  or through a callback, lets a consumer in shared mode read a mix of two frames, and `torn`
+  does not count it. Do not nest them. README, llms.txt and the typings say so (LEDGER F42).
+- `mailbox()`, also in 1.6.1: past 2^30 records on one lane, `push()`, `pushSlab()` and
+  `drain()` leave short-lived garbage on engines with 31-bit small integers, as in Chromium
+  (seen in the V8 shell; LEDGER F39). No record is at risk.
+
 ### Documentation
 
 - README and llms.txt: in Firefox a `"classic"` worker that does not parse sends a plain
@@ -17,14 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (seen in runs, not pinned by a test; LEDGER B28).
 - README and llms.txt: a message of your own does not end a canvas pause; only
   `adoption.resume()`, `ctl.resume()` or a new canvas does.
-- README and llms.txt: past 2^30 records on one lane, `mailbox()`'s `push()`, `pushSlab()` and
-  `drain()` leave short-lived garbage on engines with 31-bit small integers, as in Chromium
-  (seen in the V8 shell; LEDGER F39). No record is at risk.
+- README: `lite-worker-pool` was still called planned; it is a released package.
 
 ### Tests
 
 - 11 new tests: five clauses of 1.6.1 that were shown red on 1.6.0 only by a probe, the
   producer's `mode` after a failed attach, and two documented limits.
+- `mpmc()`: five test files, seven torture tiers (31 in all), five rows in `npm run browser`,
+  and `npm run model`, which walks two models of the queue in every order.
+- The quick start of `mpmc()` in the README is run as printed, in both modes, with one worker
+  replaced.
+- The size limit of `Worker.js` in `npm run gate` is 224 KiB; it was 160.
 
 ## [1.6.1] - 2026-12-22
 

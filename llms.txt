@@ -9,8 +9,8 @@
 > list makes an empty array); raw and typed messages, and so the ring, leave
 > short-lived garbage per message (receipt ~104 B on the main thread, 168 B in the
 > worker, Node 26.8.2, measured 2026-12-21, plus a view header per ring hop). One
-> worker = one extra core; cross-core parallelism is deferred to lite-worker-pool
-> (v2.0.0). v1.1.0 adds frameChannel: a bounded, latest-wins frame channel over a
+> worker = one extra core; cross-core parallelism is lite-worker-pool's job,
+> a separate package. v1.1.0 adds frameChannel: a bounded, latest-wins frame channel over a
 > fixed transfer pool, with lite-gl LAYOUT-compatible strides. v1.2.0 adds
 > adoptCanvas: transferControlToOffscreen plus resize + visibility forwarding.
 > v1.3.0 adds shared mode: an opt-in SharedArrayBuffer + Atomics seqlock transport
@@ -18,6 +18,7 @@
 > falling back to the transferable ring when cross-origin isolation is absent.
 > Since 1.5.0: mailbox, a lossless, bounded, single-producer /
 > single-consumer record lane that returns FULL instead of dropping.
+> On main, unreleased: mpmc, a bounded queue of jobs for whichever worker is free.
 
 ## Mental model
 
@@ -55,7 +56,8 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
   - `on(type, fn) -> off`, `off(type, fn)` -- typed pushes from the worker.
   - `terminate(): this` -- stop the worker, reject pending calls, retire the mailbox lanes
     built on the handle; handle stays re-spawnable. A frameChannel consumer kept on the
-    handle then reads the next worker's producer.
+    handle then reads the next worker's producer. The worker's jobs in a joined mpmc queue go
+    to the others; after spawn(), join again.
   - `destroy()` -- idempotent full teardown. Afterwards spawn(), mailbox() and frameChannel() throw
     and call() rejects. The handle is marked destroyed first; if teardown throws, it stays
     destroyed, its handlers are still cleared, and the error comes out of destroy(). Call it
@@ -137,7 +139,9 @@ of queueing, so a slow consumer cannot make memory grow.
 - Producer: `produce(fill) -> boolean` (fill(view, buffer); in transfer mode returns
   false when the pool is momentarily empty = frame dropped, sim just advances; in
   shared mode the writer always has a slot so it returns true (false only after
-  dispose(), or from a mode "shared" producer that was refused) and an unread frame is superseded in place), `free`, `published` (shared; goes on over a switch to the ring; unsigned, starts again at 0
+  dispose(), or from a mode "shared" producer that was refused) and an unread frame is superseded in place; do NOT call produce() of the same channel inside
+  fill, directly or through a callback: in shared mode a consumer can then read a mix of two
+  frames, and `torn` does not count it; LEDGER F42), `free`, `published` (shared; goes on over a switch to the ring; unsigned, starts again at 0
   after 2^32 frames), `dispose()`.
 - Consumer: `read() -> Float32Array | Uint8Array | null` (non-destructive, views cached
   so it is allocation-free per rAF; see the live-view boundary below), `readInto(dst) ->
@@ -362,6 +366,74 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   A consumer that can use shared memory allocates 384 bytes when it is built; if it cannot,
   mailbox() throws a RangeError and nothing is registered.
 
+## mpmc (on main, unreleased) -- jobs for whichever worker is free
+
+`mpmc(layout, options?)` on main (an export; there is NO `handle.mpmc()`), `ctx.mpmc(layout,
+options)` in each worker, `queue.join(handle)` connects them. Main pushes jobs into one bounded
+queue, a free worker takes the next one, main settles each job once. Results come back on a
+mailbox lane per worker that YOU build, with the ticket in the record. Results have no order.
+
+- Both ends need the SAME layout and the same `id`.
+- `layout`: `{ capacity (unsettled jobs, a power of two, 2 to 65,536), words (longest payload in
+  elements, >= 1), type?: "i32" (default, stores ToInt32 unchecked) | "f64" }`. Shared memory at
+  most 2^30 bytes; in shared mode main keeps every payload a second time.
+- Main's `options`: `{ mode?: "auto" (default) | "shared" (throws without shared memory) |
+  "transfer", id? = 0 (0 to 2^30 - 1), maxReissues? (integer >= 0, default: no limit) }`.
+- Queue: `join(handle)`; `push(src, offset, length = words) -> code`, the values of mailbox.OK 0,
+  FULL 1 (push it again later), SLOT_TOO_SMALL 3 (length not an integer in 0 to words), RETIRED 4
+  (disposed); mpmc has no constants of its own; `src` and `offset` are not checked. `ticket` (of
+  the last accepted push, -1 before), `settle(ticket) -> boolean`, `takeExhausted() -> ticket |
+  -1`, `pending` (null after dispose(), NOT zero), `held` (slots of settled jobs a worker still
+  reads or has not taken; pending + held fill the queue), `workers` (connected ends; one with
+  another layout refuses and is not counted), `mode` ("shared" | "transfer"), `reissued`,
+  `dupes`, `dispose()` (unsettled jobs are given up, the ends in the workers are over).
+- Worker's `options`: `{ onJob (required), id? = 0, inflight? = 1 (1 to capacity), wake? = "auto" |
+  "manual" }`. No `mode`: it learns it from main.
+- `onJob(view, offset, length, ticket)`: payload view[offset .. offset + length), valid until the
+  job is finished. Return nothing = finished. Return `true` = still running, `done(ticket)`
+  later. Anything else, a Promise too (async), is an error: the watch ends, the job stays held
+  until done(ticket).
+- Worker's end: `watch() -> boolean` (false: no Atomics.waitAsync, in both modes; wake "manual";
+  end over: call drain() yourself), `drain(max = capacity) -> count`, `unwatch()`, `done(ticket)`,
+  `attached`, `watching`, `dispose()` (leaves; its unsettled jobs run again elsewhere).
+- Result pattern: `out.push([ticket, value])`; not OK (a new lane is FULL until main has
+  answered) -> keep the record, return `true`, push it again later, then `done(ticket)`. On main:
+  `if (queue.settle(ticket)) use(value)`.
+- Replace a worker, in this order: drain its result lane, `handle.terminate()`, loop over
+  `takeExhausted()` with `settle()`, `spawn()`, a new result lane, `join()` again.
+- The queue sees no death but terminate() and dispose() of the worker's end. A browser reports
+  none (ctx.close(), a hang): keep a time limit longer than the longest job, then terminate().
+  The queue does not say which worker has a job: let onJob post a message when it starts.
+- A job runs AT LEAST once and is settled ONCE: a lost worker's jobs run again, also when only the
+  result was lost. Limit: a ticket value comes back after 2^30 / capacity uses of its slot
+  (1,048,576 at 1,024; 16,384 at 65,536); a duplicate later than that settles the wrong job. Not
+  run at all: settled or disposed first, no joined worker takes jobs, given up by maxReissues before
+  it started, or the end that has it stops calling drain(), or ends and nobody calls terminate().
+- maxReissues: after that many repeats caused by terminate() a job is given up. It keeps its slot
+  until settle(): ignore takeExhausted() and push() ends at FULL. Ask it in your loop too: when a recovery had
+  no memory, a job can be given up later. Counted per ticket value.
+- onJob throws: not a lost worker, not counted by maxReissues. The watch ends (that worker takes no
+  more jobs until watch() or drain()), the job comes again first, with what the handler wrote into
+  the view. Catch inside onJob and send an error result.
+- Mode "transfer": each job is a message with a copy; `offset` 0, `held` 0. A first drain()
+  normally returns 0 (it asks). A drain()-driven end that stops calling keeps up to `inflight`
+  jobs until drain(), unwatch(), dispose() or its death. maxReissues also counts a job that was
+  sent and not started.
+- mpmc or one mailbox lane per worker: lanes keep order, you pick the worker, and records it had
+  not read are lost with it; mpmc has no order, the free worker picks, jobs survive a lost
+  worker but can run twice. No speed comparison was measured.
+- A transport of your own (`post`, `on -> off`): a post() that throws must have delivered nothing.
+  `lw:mq:*` is reserved.
+- Allocation, shared memory: push(), drain(), settle(), done() allocate nothing themselves (gated:
+  0 GC events in 4,000,000 jobs or calls, Node, i32, after a warm-up). "f64": push() leaves
+  short-lived numbers until V8 has optimized it. watch() allocates per wait, a lost worker costs a
+  new shared memory, mode "transfer" one message per job.
+- Not covered: memory orders weaker than one order of all atomic operations; Safari. Run in
+  Chromium 151 and Firefox 153 (Playwright), both modes.
+- Credit: the ring follows Dmitry Vyukov's bounded MPMC queue,
+  https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
+  (license notice: README and the header of Worker.js).
+
 ## adoptCanvas (v1.2.0) -- OffscreenCanvas with resize + visibility handled
 
 `handle.adoptCanvas(canvasEl, options?)` (main) transfers the canvas to the worker
@@ -442,15 +514,15 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 - Self-contained body: no capture of surrounding scope, no bare `import`. Pass
   everything in via `post`/`send`, or inline it in the worker body. Leave esbuild's
   `keepNames` off: it adds calls to a helper that the worker does not have, so a body with
-  a named inner function, ctx.frameChannel(), ctx.onCanvas() and ctx.mailbox() throw a
-  ReferenceError there. Minifying without it is safe.
+  a named inner function, ctx.frameChannel(), ctx.onCanvas(), ctx.mailbox() and ctx.mpmc()
+  throw a ReferenceError there. Minifying without it is safe.
 - CSP: Blob workers need `worker-src blob:` (or `child-src blob:` on older policies).
 - Transferables, not SharedArrayBuffer: the raw transport (and frameChannel, built
   on it) uses transfer semantics and needs NO cross-origin isolation (no COOP/COEP).
   Raw payloads must be an ArrayBuffer or an ArrayBuffer view (a view over a
   SharedArrayBuffer is sent as shared memory, not transferred). A SharedArrayBuffer
   frameChannel mode shipped in v1.3.0 (opt-in, needs COOP/COEP); see "Shared mode".
-  mailbox uses shared memory under the same condition and messages otherwise.
+  mailbox and mpmc use shared memory under the same condition and messages otherwise.
 - No Blob URL leak: the object URL is revoked as soon as the Worker constructor returns or
   throws (the script is not promised to be fetched by then; in our runs the worker still started
   in Chromium 151 and 156, Chrome 159, Safari 27.2 and Playwright's Firefox 153 build), so
@@ -474,6 +546,9 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
   check `produce()`'s return (false = dropped) and drive `read()` from your rAF.
 - DO use `mailbox` for what must not be lost, and check what push() returns: FULL means
   "not taken, push it again later".
+- DO use `mpmc` when any worker can do a job and the job must survive a lost worker; pass every
+  result through settle() and act only on `true`.
+- DON'T make `onJob` async, and don't let it throw: catch, and send an error result.
 - DON'T keep a mailbox `view` after `onRecord` returns; copy what you need.
 - DON'T pick `mailbox` for raw speed alone. Pick it for its bound, for a producer that is
   told (FULL / RETIRED); without need of either, batch. Measured 2026-12-17 on one Apple
@@ -491,7 +566,7 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 
 ## Files
 
-- Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, `mailbox`, and the default export `defineWorker`; methods `handle.frameChannel`, `handle.mailbox`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.mailbox`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
+- Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, `mailbox`, `mpmc` (unreleased), and the default export `defineWorker`; methods `handle.frameChannel`, `handle.mailbox`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.mailbox`, `ctx.mpmc`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
 - Worker.d.ts -- full strict TypeScript declarations.
 - demo/oscilloscope.html -- off-thread waveform synthesis; tab 1 dogfoods `frameChannel` (worker produces, main draws, latest-wins), tab 2 dogfoods `adoptCanvas` (worker draws to a transferred canvas, main idle). In the repository, not shipped in the npm tarball.
 - bench/frame-soak.mjs -- fast-producer/slow-consumer soak: reports memory, latest-wins and throughput over a long run (not gated;

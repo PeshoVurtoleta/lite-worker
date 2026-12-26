@@ -17,7 +17,7 @@ Per-frame worker channel, zero-GC in shared mode. Define a worker **inline from 
 
 **Not a Comlink competitor.** Comlink is Proxy-based RPC that allocates per call -- fine for request/response, wrong for a 60fps loop. `lite-worker` is the per-frame channel: the main thread stays clean for rendering and the sim ticks off-thread. In shared mode nothing allocates in steady state, and the send path reuses its transfer list and envelope (a worker-side `post()` with no transfer list makes an empty array); raw and typed messages, and so the transfer ring, leave short-lived garbage per message (receipt about 104 B on the main thread and 168 B in the worker, Node 26.8.2, measured 2026-12-21, plus a view header per ring hop: see the *Honest allocation note*).
 
-One worker uses one extra core; the value is **a clean main thread, not parallelism**. (Parallelism is `lite-worker-pool`'s job -- see v2.0.0.)
+One worker uses one extra core; the value is **a clean main thread, not parallelism**. (Parallelism is the job of [`lite-worker-pool`](https://www.npmjs.com/package/@zakkster/lite-worker-pool), a package of its own; [`mpmc`](#mpmc----jobs-for-whichever-worker-is-free-unreleased) shares jobs among workers that you create yourself.)
 
 ## Install
 
@@ -35,6 +35,7 @@ npm i @zakkster/lite-worker
 - [frameChannel -- bounded, latest-wins frame passing](#framechannel----bounded-latest-wins-frame-passing-v110)
 - [Shared mode -- the SharedArrayBuffer fast path](#shared-mode----the-sharedarraybuffer-fast-path-v130)
 - [mailbox -- lossless, bounded records](#mailbox----lossless-bounded-records-v150) ([measured](#measured) against `postMessage`, Comlink, ringbuf.js and sabcom)
+- [mpmc -- jobs for whichever worker is free](#mpmc----jobs-for-whichever-worker-is-free-unreleased)
 - [adoptCanvas -- OffscreenCanvas without the footguns](#adoptcanvas----offscreencanvas-without-the-footguns-v120)
 - [Constraints & gotchas](#constraints--gotchas)
 - [Roadmap](#roadmap)
@@ -42,6 +43,7 @@ npm i @zakkster/lite-worker
 - [What this is not](#what-this-is-not)
 - [Ecosystem](#ecosystem)
 - [License](#license)
+- [Notice](#notice)
 
 ## The two transports
 
@@ -56,7 +58,7 @@ Discrimination is a single `instanceof` check on receipt -- an `ArrayBuffer`/vie
 
 Why raw is cheap, not free: transferred `ArrayBuffer`s are *moved*, not structured-cloned, so nothing is copied; and because there's no wrapper object, no envelope is allocated to carry them. `send()` reuses a single-slot transfer list internally instead of making one per frame. The typed `post()` path reuses one scratch envelope for the same reason -- `postMessage` snapshots synchronously, so reuse is safe. (On the worker side a `post()` with no transfer list passes a new empty array, by reading the code; not measured.) Receipt is not free: the library's own dispatch of one message allocates a closure. Measured on the main thread with a fake Worker: ~104 B per message for a raw or a typed message and ~48 B for a reply envelope (measured with an id that matched no pending `call()`); in the worker ~168 B per raw or typed message (Node 26.8.2, measured 2026-12-21, 3 runs with the same result, quiet host, minimum over windows). Your own handler's allocations come on top.
 
-On top of these two, `frameChannel` moves frames (the newest one wins) and `mailbox` moves records (every one arrives, in order).
+On top of these two, `frameChannel` moves frames (the newest one wins), `mailbox` moves records (every one arrives, in order), and `mpmc` hands jobs to whichever worker is free.
 
 ## Quick start
 
@@ -121,7 +123,7 @@ Serializes `moduleFn` into a Blob URL. The worker is created lazily on `spawn()`
 - `post(type, data?, transfer?)` -- fire-and-forget typed message.
 - `call(type, data?, { transfer?, timeout? }?) -> Promise` -- request/response. Rejects on handler throw, missing handler, timeout, terminate, a payload or a reply that cannot be cloned, a worker error, or a worker that failed to start. Allocates -- don't use per frame.
 - `on(type, fn) -> off` / `off(type, fn)` -- typed pushes from the worker. Handlers of `on`, `onRaw` and `on("error")` run by the [dispatch rule](#ctx-worker-side) below.
-- `terminate(): this` -- stop the worker, reject pending calls, retire the [mailbox](#mailbox----lossless-bounded-records-v150) lanes built on the handle; handle stays re-spawnable. A `frameChannel` consumer you keep on the handle then reads the next worker's producer. If it throws, call it again.
+- `terminate(): this` -- stop the worker, reject pending calls, retire the [mailbox](#mailbox----lossless-bounded-records-v150) lanes built on the handle; handle stays re-spawnable. Its jobs in a joined [`mpmc`](#mpmc----jobs-for-whichever-worker-is-free-unreleased) queue go to the other workers; after `spawn()`, join again. A `frameChannel` consumer you keep on the handle then reads the next worker's producer. If it throws, call it again.
 - `destroy()` -- idempotent full teardown. After it `spawn()`, `mailbox()` and `frameChannel()` throw, and `call()` rejects. The handle is marked destroyed first: if the canvas adoption's teardown throws, the handle stays destroyed, its handlers and channels are still cleared, and the error comes out of `destroy()`. If `destroy()` throws, call it again: it ends what the first call did not reach.
 - `spawned` / `destroyed` -- booleans.
 
@@ -186,7 +188,7 @@ A consumer in shared memory beside a `"transfer"` one, also one with `mode: "sha
 - **Two channels on one transport need different byte lengths.** Messages carry no channel name. Two rings of one size take each other's buffers, in the same direction or in opposite ones: frames go astray, `send()` throws, or buffers go back and forth without end. One channel with `mode: "auto"` and one with `mode: "transfer"`, of one size and in the same direction, no longer work side by side: the second refuses the first one's memory, the first one's producer goes to the ring, and its consumer then reads the other channel's frames while `produce()` returns `true`, with no error. In shared mode a new consumer can attach to the other channel's producer, a kept one whose producer ended takes the next producer of its size, and two channels rebuilt in the other order are swapped.
 - **Use one version of lite-worker at both ends.** `ctx.frameChannel()` has the page's. With 1.4.0 at one end and 1.5.0 or 1.6.1 at the other, a channel whose ends are replaced can stop; beside 1.6.1 a `"transfer"` consumer of an `"auto"` or `"shared"` producer gets no frame while `produce()` returns `true`, with no error (seen in runs, not pinned by a test; other pairs not run).
 
-**API.** Producer: `produce(fill) -> boolean` (false = dropped), `free`, `published` (shared), `dispose()`. Consumer: `read() -> view | null`, `readInto(dst) -> boolean`, `hasNew`, `dropped`, `torn` (shared), `received`, `lastFrame`, `dispose()`. Both expose `stride`, `capacity`, `byteLength`, `count`, `kind`, `role`.
+**API.** Producer: `produce(fill) -> boolean` (false = dropped), `free`, `published` (shared), `dispose()`. Do not call `produce()` of the same channel inside `fill`, directly or through a callback: in shared mode a consumer can then read a mix of two frames, and `torn` does not count it (LEDGER F42). Consumer: `read() -> view | null`, `readInto(dst) -> boolean`, `hasNew`, `dropped`, `torn` (shared), `received`, `lastFrame`, `dispose()`. Both expose `stride`, `capacity`, `byteLength`, `count`, `kind`, `role`.
 
 **Consumer telemetry (v1.4.0).** `received` and `lastFrame` are the consumer-side mirror of the producer's `published`/`free`. In the **transfer** ring `received` is arrival-driven -- one increment per raw frame past the byteLength guard -- so `received == frames delivered to onFrame == frames the producer sent` (torture T4 pins this across every ratio x count case), and `lastFrame` mirrors it (`-1` before the first arrival). In **shared** mode there is no arrival event, so `received` is **read-driven**: it reports the frames observed as of the last `read()`/`readInto()`, not the frames published -- it is *not* a delivery or drift counter (use the producer's `published`, or `dropped`, for that). `lastFrame` there is the `FRAMES` seqlock value at the last read (`-1` before the first read). Both start again when a shared consumer goes over to a new producer. When it goes over to the ring they count the ring frames it has got: from 1, or on from where they were if it was on the ring before. Both fail closed: `0`/`-1` before any activity, never `null`.
 
@@ -453,7 +455,177 @@ One machine (Apple M4 Pro, 2026-12-17, load average 1.0 to 4.1, no other busy No
 
 </details>
 
-**Where it has run.** `npm test` and the torture suite on Node. In browsers: the order in which a waiting consumer wakes, with prototype builds, in Safari 27.2, Chrome 158 and Playwright's Firefox 153 build (stock Firefox not run); what a producer is told when its consumer ends, with or without `ctx.close()`, in Chromium 156 only (the Claude desktop app's browser pane, 2026-12-13); the record streams of [Measured](#measured), both directions, in Playwright's Chromium 151 and Firefox 153 builds, and by hand in Safari 27.2 and Chrome 159 (the bench against `postMessage` only). `npm run browser`: `frameChannel` and `mailbox()` with real workers, both directions, and `adoptCanvas()` with a hidden tab as the page reports it, with and without cross-origin isolation, in Playwright's Chromium 151 and Firefox 153 builds (correctness only, nothing timed). `watch()` needs `Atomics.waitAsync`: Chrome 90, Safari 16.4, Firefox 145 or later (caniuse, read 2026-12-12).
+**Where it has run.** `npm test` and the torture suite on Node. In browsers: the order in which a waiting consumer wakes, with prototype builds, in Safari 27.2, Chrome 158 and Playwright's Firefox 153 build (stock Firefox not run); what a producer is told when its consumer ends, with or without `ctx.close()`, in Chromium 156 only (the Claude desktop app's browser pane, 2026-12-13); the record streams of [Measured](#measured), both directions, in Playwright's Chromium 151 and Firefox 153 builds, and by hand in Safari 27.2 and Chrome 159 (the bench against `postMessage` only). `npm run browser`: `frameChannel` and `mailbox()` with real workers, both directions, `mpmc()` with real workers, and `adoptCanvas()` with a hidden tab as the page reports it, with and without cross-origin isolation, in Playwright's Chromium 151 and Firefox 153 builds (correctness only, nothing timed). `watch()` needs `Atomics.waitAsync`: Chrome 90, Safari 16.4, Firefox 145 or later (caniuse, read 2026-12-12).
+
+## mpmc -- jobs for whichever worker is free (unreleased)
+
+*On `main`, not in a released version yet.*
+
+A `mailbox` lane goes to one worker, and records that worker has not read yet are lost when it is terminated. `mpmc` is for jobs that any worker of a set can do: the main thread pushes them into one bounded queue, a worker takes the next one when it is free, and the jobs of a worker that is terminated go to the others. Each job is **settled once**. Results come back on a `mailbox` lane per worker, which you build, with the job's *ticket* in the record.
+
+```js
+import { defineWorker, mailbox, mpmc } from "@zakkster/lite-worker";
+
+// A job is up to 4 numbers. A result is [ticket, sum].
+function jobWorker(ctx) {
+  const out = ctx.mailbox({ capacity: 64, words: 2, type: "f64" }, { role: "producer" });
+  const rec = new Float64Array(2);        // one is enough: this end holds one job at a time
+
+  const jobs = ctx.mpmc({ capacity: 64, words: 4, type: "f64" }, {
+    onJob(view, offset, length, ticket) {
+      let sum = 0;
+      for (let i = 0; i < length; i++) sum += view[offset + i];
+      rec[0] = ticket; rec[1] = sum;
+      if (out.push(rec, 0) === ctx.mailbox.OK) return;   // sent, so this job is finished
+      setTimeout(again, 1, ticket);       // no room, or main has not answered this lane yet
+      return true;                        // keep the job until done(ticket)
+    }
+  });
+  function again(ticket) {
+    if (out.push(rec, 0) === ctx.mailbox.OK) jobs.done(ticket);
+    else setTimeout(again, 1, ticket);
+  }
+  if (!jobs.watch()) setInterval(() => jobs.drain(), 4);   // false: no Atomics.waitAsync here
+}
+
+const queue = mpmc({ capacity: 64, words: 4, type: "f64" }, { maxReissues: 2 });
+const todo = [];                          // jobs the queue has not accepted yet
+const running = new Map();                // ticket -> job
+
+function onResult(view, offset) {
+  const ticket = view[offset];
+  if (!queue.settle(ticket)) return;      // a second result of a job that ran twice
+  running.get(ticket).resolve(view[offset + 1]);
+  running.delete(ticket);
+}
+
+function start(member) {
+  member.handle.spawn();
+  member.results = member.handle.mailbox({ capacity: 64, words: 2, type: "f64" }, { role: "consumer", onRecord: onResult });
+  queue.join(member.handle);
+}
+const members = [1, 2, 3, 4].map(() => ({ handle: defineWorker(jobWorker), results: null }));
+members.forEach(start);
+
+function frame() {
+  for (const m of members) m.results.drain();
+  // Stop at the first job that is not taken: it stays in `todo` for the next frame.
+  while (todo.length > 0 && queue.push(todo[0].numbers, 0, todo[0].numbers.length) === mailbox.OK) {
+    running.set(queue.ticket, todo.shift());
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function sum(numbers) {                   // up to 4: push() returns SLOT_TOO_SMALL for more, and frame() would stop there for good
+  if (numbers.length > 4) return Promise.reject(new RangeError("a job is up to 4 numbers"));
+  return new Promise((resolve, reject) => { todo.push({ numbers, resolve, reject }); });
+}
+const total = await sum([1, 2, 3]);       // 6, from whichever worker was free
+```
+
+**Build both ends with the same layout and the same `id`.** Main's end is the `mpmc` export, there is no `handle.mpmc()`; a worker's end is `ctx.mpmc()`, and `queue.join(handle)` connects a worker. Results come in any order.
+
+### Replacing a worker
+
+A worker hangs, or you want a fresh one. The order matters:
+
+```js
+function replace(member) {
+  member.results.drain();                 // first: a result left in here costs another run of its job
+  member.handle.terminate();              // its jobs go to the other workers
+  for (let t = queue.takeExhausted(); t !== -1; t = queue.takeExhausted()) {
+    queue.settle(t);                      // given up after maxReissues; this frees its slot
+    running.get(t).reject(new Error("this job lost its worker too often"));
+    running.delete(t);
+  }
+  start(member);                          // spawn(), a new result lane, join() again
+}
+```
+
+- **The queue does not see a worker die.** It hears of `terminate()`, and of `dispose()` of the worker's end. A browser reports neither a `ctx.close()` nor a hang, so keep a time limit of your own, longer than your longest job, and call `terminate()`. The queue does not say which worker has a job: let `onJob` post a message when it starts. If you run it in Node with a `Worker` of your own, call it when the thread's `exit` event comes.
+- **A join ends with `terminate()`.** After `spawn()`, join again.
+- **At least once, settled once.** A job whose worker is lost runs again, also when only its result was lost, so a handler can run twice for one job. `settle(ticket)` is `true` for the first result and `false` for later ones, within this limit: a ticket value comes back after 2^30 / `capacity` uses of its slot (1,048,576 at capacity 1,024, 16,384 at 65,536), and a duplicate that arrives later than that settles the wrong job. A job does not run at all if `settle()` or `dispose()` ends it first, if no joined worker takes jobs, if `maxReissues` gives it up before it started, or if the end that has it stops calling `drain()`, or ends and nobody calls `terminate()`.
+- **`maxReissues` is for a job that kills its workers.** After that many repeats it is given up: it runs no more, but it keeps its slot until you `settle()` it. If you set the option and never ask `takeExhausted()`, such jobs fill the queue and `push()` ends at `FULL`. Ask in your loop too: if there was no memory for the recovery at `terminate()`, a job can be given up later. The count belongs to the ticket value, so a much later job with the same value can inherit it.
+- **Catch inside `onJob`** and send an error result. A throw is not a lost worker, and `maxReissues` does not count it. It ends the `watch()`, so that worker takes no more jobs until it calls `watch()` or `drain()` again; the job then comes again, first, with what the handler had written into the view. Under `watch()` the error surfaces as an unhandled rejection in the worker.
+
+### Main's end
+
+`mpmc(layout, options?)`
+
+| `layout` | | |
+|---|---|---|
+| `capacity` | required | jobs that may be unsettled at once, a power of two, 2 to 65,536 |
+| `words` | required | longest payload of one job in elements, 1 or more |
+| `type` | `"i32"` | or `"f64"`. An i32 queue stores `ToInt32` of each value, unchecked |
+
+The shared memory is at most 2^30 bytes. In shared mode main keeps every payload a second time, in memory of its own.
+
+| `options` | | |
+|---|---|---|
+| `mode` | `"auto"` | `"auto"`, `"shared"` or `"transfer"`, [below](#without-shared-memory) |
+| `id` | `0` | queue id, 0 to 2^30 - 1, the same at the worker's end |
+| `maxReissues` | no limit | an integer, 0 or more |
+
+- `join(handle)` -- let a worker pull. Throws after `dispose()`, on a destroyed handle, and on a handle that already has a live queue with this `id`.
+- `push(src, offset, length = words) -> code` -- copies `length` elements. The codes are those of `mailbox`; `mpmc` has no constants of its own:
+
+| Code | | What to do |
+|---|---|---|
+| `mailbox.OK` | 0 | accepted: `queue.ticket` names the job |
+| `mailbox.FULL` | 1 | not accepted: push it again later |
+| `mailbox.SLOT_TOO_SMALL` | 3 | not accepted: `length` is not an integer in 0 to `words` |
+| `mailbox.RETIRED` | 4 | not accepted: the queue was disposed |
+
+- `ticket` -- of the last accepted push, `-1` before the first.
+- `settle(ticket) -> boolean` -- accept a result. `false` is counted in `dupes`.
+- `takeExhausted() -> ticket` -- a job that `maxReissues` has given up, once each, else `-1`.
+- `pending` -- accepted and not settled; `null` after `dispose()`, and `null` is not zero.
+- `held` -- slots of settled jobs that a worker still reads or has not taken yet. `pending` and `held` together fill the queue. If it never falls, no worker takes jobs, or one did not call `done()`.
+- `workers` -- ends that were connected and have not refused, left or been terminated. An end with another layout refuses: read this when nothing happens.
+- `mode` (`"shared"` or `"transfer"`, fixed at construction), `reissued` (jobs issued again), `dupes`.
+- `dispose()` -- ends the queue for good. Jobs that are not settled are given up, and the ends in the workers are over.
+
+### A worker's end
+
+`ctx.mpmc(layout, options)`, with `onJob`, `id`, `inflight` (jobs this end may hold unfinished, 1 to `capacity`, default 1) and `wake` (`"auto"`, or `"manual"` to make `watch()` return `false`).
+
+- `onJob(view, offset, length, ticket)` -- the payload is `view[offset]` to `view[offset + length - 1]`, valid until the job is finished. Return nothing: finished. Return `true`: still running, call `done(ticket)` later. **An `async` handler is an error**: any other value, a Promise too, ends the watch and throws, and the job stays held until `done(ticket)`.
+- `watch() -> boolean` -- take jobs as they arrive. `false` without `Atomics.waitAsync` (in both modes), with `wake: "manual"`, and once the end is over: call `drain()` yourself. On shared memory it gives the event loop a turn after 128 looks at the queue, which counts jobs, not time.
+- `drain(max = capacity) -> count` -- take what is here now, on your stack.
+- `unwatch()`, `done(ticket)`, `attached`, `watching`.
+- `dispose()` -- leave the queue. Main counts it as a lost worker, so its unsettled jobs run again elsewhere; `maxReissues` does not count that.
+
+### Without shared memory
+
+`mode: "auto"` uses shared memory where the page is [cross-origin isolated](#shared-mode----the-sharedarraybuffer-fast-path-v130) and messages otherwise; `"shared"` throws without it, `"transfer"` always sends messages. A worker's end has no `mode`: it learns it from main. On messages the same code works, with these differences:
+
+- Each job is a message with a copy of its payload; `offset` is 0 there, and `held` is always 0.
+- A worker driven by `drain()` has to ask first, so its first `drain()` normally returns 0. If it stops calling, it keeps up to `inflight` jobs until `drain()`, `unwatch()`, `dispose()` or its death.
+- `maxReissues` also counts a job that was sent to the dead worker and had not started.
+
+### mpmc or mailbox lanes
+
+| | `mpmc` | one `mailbox` lane per worker |
+|---|---|---|
+| Who picks the worker | the worker that is free | you |
+| A worker is terminated | its jobs run again elsewhere | records it had not read are lost |
+| How often a job runs | at least once | once, or not at all; again if `onRecord` throws |
+| Order | none | kept, per lane |
+| Direction | main to workers | either way |
+
+Take `mpmc` when jobs differ in length or must survive a worker; take lanes when the order matters, when a worker owns its state, or when a job must not run twice. There is no speed comparison here: none was measured.
+
+### Limits
+
+- **Only main pushes**, and one queue serves one set of workers.
+- `src` and `offset` of `push()` are not checked, as in `mailbox`.
+- `lw:mq:*` typed message types are reserved -- don't send those yourself.
+- **A transport of your own** (`join()` takes anything with `post()` and `on() -> off`) must have delivered nothing when its `post()` throws. One that delivers and then throws can make a job run twice, or keep both ends busy without end.
+- **Allocation.** On shared memory `push()`, `drain()`, `settle()` and `done()` allocate nothing themselves: 0 GC events in 4,000,000 jobs or calls per row, on the main thread and in a worker (torture tier M15, Node, both ends on one thread, i32 jobs of 4 elements, after a warm-up). With `"f64"`, `push()` leaves short-lived numbers until V8 has optimized it, 128 bytes for a job of 4 elements. `watch()` allocates each time it waits, a lost worker costs a new shared memory, and without shared memory each job is a message.
+- **Not covered.** The models and the walk through all orders of small cases (`npm run model`, torture tier MQO) assume that every thread sees the atomic operations in one order; nothing weaker was walked, and no run on hardware was built to provoke a reordering. `npm run browser` runs the queue with real workers in Playwright's Chromium 151 and Firefox 153 builds, in both modes; not there: `maxReissues`, a throw in `onJob`, `dispose()` of a worker's end, `"f64"`. Safari was not run.
+
+The ring follows [Dmitry Vyukov's bounded MPMC queue](https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue); his license is under [Notice](#notice).
 
 ## adoptCanvas -- OffscreenCanvas without the footguns (v1.2.0)
 
@@ -490,12 +662,12 @@ When the worker both produces *and* draws (as here), the frames never cross back
 
 ## Constraints & gotchas
 
-- **Self-contained body.** The function is `.toString()`-serialized; it cannot capture variables from the surrounding module. Pass everything in via `post`/`send`, or inline it in the body. This matters especially under a **minifier** (Terser, esbuild, etc.): a bundler doesn't know the function will be stringified, so any outer variable it closes over gets renamed in the module but *not* inside the serialized string -- the worker then throws `ReferenceError` at runtime. Keep the body free of closures and outer references. (`lite-worker`'s own serialized helpers reference only their arguments and true globals, so minifying the library itself is safe.) **Leave esbuild's `keepNames` off**, with or without minifying: it adds calls to a helper of the bundle that the worker does not have. A body with a named inner function then throws a `ReferenceError`, and so do `ctx.frameChannel()`, `ctx.onCanvas()` and `ctx.mailbox()` (esbuild 0.28.2).
+- **Self-contained body.** The function is `.toString()`-serialized; it cannot capture variables from the surrounding module. Pass everything in via `post`/`send`, or inline it in the body. This matters especially under a **minifier** (Terser, esbuild, etc.): a bundler doesn't know the function will be stringified, so any outer variable it closes over gets renamed in the module but *not* inside the serialized string -- the worker then throws `ReferenceError` at runtime. Keep the body free of closures and outer references. (`lite-worker`'s own serialized helpers reference only their arguments and true globals, so minifying the library itself is safe.) **Leave esbuild's `keepNames` off**, with or without minifying: it adds calls to a helper of the bundle that the worker does not have. A body with a named inner function then throws a `ReferenceError`, and so do `ctx.frameChannel()`, `ctx.onCanvas()`, `ctx.mailbox()` and `ctx.mpmc()` (esbuild 0.28.2).
 - **CSP.** Blob workers need `worker-src blob:` (or `child-src blob:` on older policies) in your Content-Security-Policy.
-- **Transferables by default, SharedArrayBuffer by opt-in.** The raw transport is built on transfer semantics and needs **no** cross-origin isolation; raw payloads must be `ArrayBuffer`s or ArrayBuffer views (a view over a `SharedArrayBuffer` is sent as shared memory, not transferred). `frameChannel` can additionally negotiate a `SharedArrayBuffer` where the page is cross-origin isolated -- see [Shared mode](#shared-mode----the-sharedarraybuffer-fast-path-v130). It degrades to the ring silently, so nothing breaks when isolation is absent. `mailbox` does the same: shared memory where the page is isolated, messages otherwise.
+- **Transferables by default, SharedArrayBuffer by opt-in.** The raw transport is built on transfer semantics and needs **no** cross-origin isolation; raw payloads must be `ArrayBuffer`s or ArrayBuffer views (a view over a `SharedArrayBuffer` is sent as shared memory, not transferred). `frameChannel` can additionally negotiate a `SharedArrayBuffer` where the page is cross-origin isolated -- see [Shared mode](#shared-mode----the-sharedarraybuffer-fast-path-v130). It degrades to the ring silently, so nothing breaks when isolation is absent. `mailbox` and `mpmc` do the same: shared memory where the page is isolated, messages otherwise.
 - **No Blob URL leak.** The object URL is revoked as soon as the `Worker` constructor returns or throws. The script is not promised to be fetched by then; in our runs the worker still started in Chromium (151 and 156), Chrome 159, Safari 27.2 and Playwright's Firefox 153 build. Spinning up many short-lived workers without ever calling `destroy()` leaves no object URLs piling up for the document's lifetime. `destroy()` is still the right call to free the worker *thread*; it just isn't what frees the URL.
 - **A failed start is not always recognised.** When the browser reports it as a plain `error` event (the CSP blocks the worker, or a `"module"` worker does not parse), later `call()`s reject at once, until you `terminate()` and `spawn()` again. A `"classic"` worker (the default) that does not parse sends an `ErrorEvent` in Chromium, as a live worker also can, so later `call()`s wait for their timeout. The same goes for `call()`s after the worker closed itself with `ctx.close()`. In Firefox a `"classic"` worker that does not parse sends the plain event too, so there later `call()`s reject at once. Give the first `call()` a `timeout`. Run in Chromium 151 and 156 and in Playwright's Firefox 153 build, `ctx.close()` in Chromium 156 only; Safari not run.
-- **One extra core, not N.** A single worker is about keeping the main thread clean. For fan-out across cores, that's `lite-worker-pool` (v2.0.0).
+- **One extra core, not N.** A single worker is about keeping the main thread clean. For fan-out across cores, use `lite-worker-pool`, or `mpmc` with workers of your own.
 
 ## Roadmap
 
@@ -507,40 +679,44 @@ When the worker both produces *and* draws (as here), the frames never cross back
 - **v1.5.0** -- `mailbox`: lossless, bounded, single-producer / single-consumer record lanes, with a slab for records of different sizes and a consumer that can wake by itself.
 - **v1.6.0** -- fixes: canvas adoption and `onCanvas()` controls (a second canvas, controls that wait, `frame()` loops, visibility, teardown), `frameChannel` ends that differ and counters past 2^31 frames, handlers that register again, and the typings (`PendingCanvasControl`, `WorkerHandle` as an interface, `frameChannel` overloads). See the CHANGELOG.
 - **v1.6.1** (current release) -- fixes: a `mailbox` consumer that cannot make its views gets every record as a message, a `destroy()` that threw can be called again, and four `frameChannel` edges (`dispose()` inside `fill()`, a frame that was sent away, two `dropped` counts), and two edges of the canvas teardown. See the CHANGELOG.
-- **v2.0.0** -- `lite-worker-pool` (separate package): an N-worker pool with a `map(items, workerFn)` surface and per-worker transferable scratch buffers, for embarrassingly parallel batch work. Depends on core; core never depends on it.
+- **Next, on `main`, not released** -- `mpmc`: a bounded queue of jobs that any free worker of a set takes from; the jobs of a lost worker run again elsewhere.
+
+`lite-worker-pool`, an N-worker pool with `map(items)`, is a separate package and is released. It depends on this one; this one never depends on it.
 
 See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt`](./llms.txt) for a machine-readable API digest.
 
 ## Testing
 
-**890 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**1,508 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 890 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, README quick start)
+npm test              # 1,508 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, mpmc, README quick starts)
 npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
-npm run torture       # 24-tier torture suite, leak + zero-retention gates
+npm run torture       # 31-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)
+npm run model         # two models of mpmc, one per mode, walked in every order
 npm run import-audit  # importing Worker.js has no side effects (Node 24 / 26 / 27)
-npm run browser       # frameChannel, mailbox and adoptCanvas in headless Chromium and Firefox, isolated and plain page (needs: npx playwright-core install chromium firefox)
-npm run gate          # release gates: retention (both modes), orphan check, bundle guard (Worker.js <= 160 KiB)
+npm run browser       # frameChannel, mailbox, mpmc and adoptCanvas in headless Chromium and Firefox, isolated and plain page (needs: npx playwright-core install chromium firefox)
+npm run gate          # release gates: retention (both modes), orphan check, bundle guard (Worker.js <= 224 KiB)
 npm run soak          # fast-producer/slow-consumer soak: reports memory and throughput over a long run (not gated)
 npm run suite-run     # V8 before / after diffs of the mailbox lane; reported, never a gate
 ```
 
-`npm run torture` runs `@zakkster/lite-leak` (retention) and `@zakkster/lite-gc-profiler` (zero-alloc budget) across twenty-four tiers:
+`npm run torture` runs `@zakkster/lite-leak` (retention) and `@zakkster/lite-gc-profiler` (zero-alloc budget) across 31 tiers:
 
 - **T0 to T9**: channel laws, degenerate layouts, lifecycle abuse, a real `worker_threads` seqlock under a hostile writer (T3), backpressure (T4), differential fuzz against an oracle (T5), the zero-retention gate (T6), a 4096-cycle soak (T7), lite-gl LAYOUT conformance (T8) and controls that must fail (T9).
 - **MP**: behavioural parity against the frozen 1.4.0 build.
 - **FT**: `readInto()` against a real producer thread, with two builds that must tear (one of them only on arm64).
 - **M1 to M10, MC, MO**: the `mailbox()` lane -- order and loss on real threads, full and wrapped lanes, threads that die or respawn, slab slots (M6), allocation (M9), a consumer that sleeps and is woken (M10), and controls that must fail. MO steps two threads through every order of their atomic calls and posts, up to a bound on forced switches.
+- **M11 to M15, MF, MQO**: `mpmc()` -- main and 4 real workers in a race (M11), a thread held or ended at one exact step of a job, a recovery or a wake-up (M12), what a worker's death leaves behind (M13), the mode without shared memory (MF, M14), allocation on shared memory (M15), and every order of small cases (MQO). Each has controls that must fail.
 
 No gate output is a FAIL. The gate numbers quoted above are regenerable on demand: `npm run gate`.
 
 ## What this is not
 
 - **Not a Comlink competitor.** Comlink is Proxy-based RPC that allocates per call -- right for request/response, wrong for a 60fps loop. `lite-worker` is a per-frame channel with a clean main thread; in steady state only the data path of shared mode allocates nothing (see the top of this README); `call()` is the control plane, not the hot path.
-- **Not a worker pool.** One worker keeps the main thread clean; it does not fan out across cores. N-worker `map(items, workerFn)` is `lite-worker-pool` (v2.0.0), a separate package that depends on core and never the reverse.
-- **Not a many-to-many queue.** A `mailbox` lane has one producer and one consumer. For several producers, build one lane each.
+- **Not a worker pool.** One worker keeps the main thread clean; it does not fan out across cores. `mpmc` shares jobs among workers, but you create, count and replace them. N workers behind one `map(items)` is `lite-worker-pool`, a separate package that depends on core and never the reverse.
+- **Not a many-to-many queue.** A `mailbox` lane has one producer and one consumer; an `mpmc` queue has one producer, the main thread, and many consumers. For several producers, build one lane each.
 - **Not an RPC proxy.** No auto-generated method proxies, no transparent remoting. You wire `post`/`call`/`on` and `send`/`onRaw` explicitly: no proxy allocates behind your back (what receipt costs is under *Why raw is cheap, not free*).
 - **Not a bundler plugin.** The worker body is `.toString()`-serialized into a Blob URL, so it must be self-contained (no captured scope, no bare `import`); there is no separate worker file and no build step.
 
@@ -549,7 +725,7 @@ No gate output is a FAIL. The gate numbers quoted above are regenerable on deman
 Part of the **@zakkster** zero-GC stack:
 
 - [`lite-gl`](https://www.npmjs.com/package/@zakkster/lite-gl) -- `LAYOUT` strides `frameChannel` pairs with, so a projected instance field crosses the worker boundary unmodified
-- [`lite-worker-pool`](https://www.npmjs.com/package/@zakkster/lite-worker-pool) -- planned v2.0.0: an N-worker pool for cross-core fan-out, built on this core
+- [`lite-worker-pool`](https://www.npmjs.com/package/@zakkster/lite-worker-pool) -- an N-worker pool for cross-core fan-out, built on this core
 - [`lite-gc-profiler`](https://www.npmjs.com/package/@zakkster/lite-gc-profiler) -- the zero-retention budget gate the torture suite runs
 - [`lite-leak`](https://www.npmjs.com/package/@zakkster/lite-leak) -- the retention tracker the soak tier runs
 - **`lite-worker`** -- this package
@@ -557,3 +733,35 @@ Part of the **@zakkster** zero-GC stack:
 ## License
 
 MIT (c) Zahary Shinikchiev
+
+## Notice
+
+The ring of `mpmc()` in `Worker.js` follows Dmitry Vyukov's [bounded MPMC queue](https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue). His license ([archived page](https://web.archive.org/web/20150308122228/https://www.1024cores.net/home/code-license)):
+
+```
+Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are
+permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice, this list
+   of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above copyright notice, this
+   list of conditions and the following disclaimer in the documentation and/or other
+   materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY DMITRY VYUKOV "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL DMITRY VYUKOV OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The views and conclusions contained in the software and documentation are those of the
+authors and should not be interpreted as representing official policies, either
+expressed or implied, of Dmitry Vyukov.
+```
