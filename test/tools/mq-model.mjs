@@ -58,6 +58,9 @@
 //   - Every handler goes on in the event loop, as if onJob had returned true. A job that is over, that
 //     throws, or that calls unwatch() or dispose() inside onJob, in the middle of a pass, is not walked
 //     (but for a redelivery that throws again, in the presets with `queued`).
+//   - A wake that finds a job to deliver again is handed on before that job in the engine. Here it is
+//     handed on later, and only if that job throws again or no place is free. No handler here keeps its
+//     thread, so the time in which another worker sleeps beside a job for that long is not seen.
 //   - A handler sends one result, then ends; it can throw before the result, not after it.
 //   - Main takes the lowest free slot (the engine: first in, first out), so slots come back sooner.
 //   - A job that was given up is copied into the new table too (the engine leaves it out).

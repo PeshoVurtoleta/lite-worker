@@ -95,6 +95,7 @@ export const ANCHORS = Object.freeze({
   payOnlyIfCasWon: [[PAY, "var e = Atomics.load(h, 64);\n    if (Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF) === e) Atomics.notify(h, 64, 1);"]],
   payNoBump: [[PAY, "Atomics.notify(h, 64, 1);"]],
   unwatchKeepsDebt: [["unwatch: function () { watching = false; pay(); }", "unwatch: function () { watching = false; }"]],
+  redeliveryKeepsDebt: [["} else pay();", "}"]],
   sealNotifyOnlyIfWon: [["Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64);",
     "if (Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF) === e) Atomics.notify(h, 64);"]],
   // M13

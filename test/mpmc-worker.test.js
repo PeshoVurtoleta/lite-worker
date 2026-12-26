@@ -773,17 +773,17 @@ function gateWaits() {
 }
 
 // Two ends asleep on one ring, A first: a notify of one wakes A (first in, first out).
-async function two(M, onA) {
+async function two(M, onA, inflight = 1) {   // inflight: end A's
   const mem = forge(L4);
   const callsA = [], callsB = [];
-  const make = (calls, on, w) => {
+  const make = (calls, on, w, n) => {
     const [a, b] = syncPair(true);
     mem.w = w;
     const main = scriptMain(a, mem);
-    const end = M.end(b, L4, { onJob: (v, o, len, t) => { calls.push(t); return on ? on(calls.length) : undefined; } });
+    const end = M.end(b, L4, { inflight: n, onJob: (v, o, len, t) => { calls.push(t); return on ? on(calls.length) : undefined; } });
     return { main, end };
   };
-  const A = make(callsA, onA, 1), B = make(callsB, null, 2);
+  const A = make(callsA, onA, 1, inflight), B = make(callsB, null, 2, 1);
   const gate = gateWaits();
   try {
     A.end.watch();
@@ -865,6 +865,113 @@ C.batonRedeliveryHeld = async (M) => {
   await goesToB(x, 1, "redelivery returns true, inflight 1");
   assert.deepEqual(x.callsA, [0, 0]);
   x.A.end.dispose(); x.B.end.dispose();
+};
+
+// A wake lands on an end with a job to deliver again, and that handler keeps the thread: B is notified before it runs.
+// The queue of real waiters is asked inside the handler: a notify there finds nobody, or it finds B still asleep.
+C.batonBeforeRedelivery = async (M) => {
+  for (const inflight of [1, 2]) {
+    const what = "before a redelivery, inflight " + inflight;
+    let left = -1;
+    const x = await two(M, (n) => {
+      if (n === 1) throw new Error("job");
+      if (n === 2) left = Atomics.notify(x.mem.i32, EPOCH);
+      return true;                                // the job's place stays taken
+    }, inflight);
+    x.mem.publish(0);
+    assert.throws(() => x.A.end.drain(), /job/);
+    x.mem.push(1);
+    x.fire(); x.A.end.watch();
+    await until(() => x.callsA.length >= 2, "baton, " + what + ": the job runs again");
+    assert.equal(left, 0, "baton, " + what + ": nobody sleeps beside the job while the handler runs");
+    if (inflight === 1) {                         // no place left on A: the next job is for B
+      await goesToB(x, 1, what);
+      assert.deepEqual([x.callsA, x.callsB], [[0, 0], [1]], "baton, " + what + ": each job on its end");
+    } else {                                      // A has a place left: the next job is for either end
+      const ran = () => x.callsA.concat(x.callsB).filter((t) => t === 1).length;
+      await until(() => ran() > 0, "baton, " + what + ": the next job runs");
+      await nap();
+      assert.equal(ran(), 1, "baton, " + what + ": the next job ran once");
+      assert.equal(x.mem.i32[DEQ], x.mem.i32[ENQ], "baton, " + what + ": no job is left in the ring");
+    }
+    x.A.end.dispose(); x.B.end.dispose();
+  }
+};
+
+// The hand-over before a redelivery is cut short, at each of its calls: the job stays to be delivered again and has not
+// run, and the wake is still handed on. once: the next hand-over succeeds, in the same pass. Else every one is cut, and
+// the drain() by hand that comes then hands it on before the job runs.
+C.cutBeforeRedelivery = async (M) => {
+  for (const [name, index] of [["load", WAITERS], ["load", EPOCH], ["compareExchange", EPOCH], ["notify", EPOCH]]) {
+    for (const once of [true, false]) {
+      const what = "cut before a redelivery, " + name + " " + index + (once ? ", once: " : ", always: ");
+      let left = -1;
+      const x = await two(M, (n) => {
+        if (n === 1) throw new Error("job");
+        left = Atomics.notify(x.mem.i32, EPOCH);
+        return undefined;
+      });
+      const c = catching(), real = Atomics[name];
+      let cuts = 0;
+      try {
+        x.mem.publish(0);
+        assert.throws(() => x.A.end.drain(), /job/);
+        x.mem.push(1);
+        Atomics[name] = function (a, i, ...rest) {
+          if (a.buffer === x.mem.sab && i === index && !(once && cuts === 1)) { cuts++; throw new RangeError("cut"); }
+          return real.call(Atomics, a, i, ...rest);
+        };
+        x.fire(); x.A.end.watch();
+        await until(() => c.got.length > 0, what + "the cut comes out");
+        await tick();
+        Atomics[name] = real;
+        assert.ok(once ? cuts === 1 : cuts > 1, what + "cuts: " + cuts);
+        assert.deepEqual(x.callsA, [0], what + "the job has not run again");
+        assert.equal(x.A.end.watching, false, what + "not watching");
+        if (once) await goesToB(x, 1, "cut once");
+        assert.equal(x.A.end.drain(1), 1, what + "the job is still there for a drain()");
+        if (!once) assert.equal(left, 0, what + "nobody sleeps beside the job while the handler runs");
+        await goesToB(x, 1, "cut");
+        assert.deepEqual([x.callsA, x.callsB], [[0, 0], [1]], what + "nothing is lost or run twice");
+        assert.equal(x.mem.owner(0), -1, what + "the job is marked");
+      } finally { Atomics[name] = real; c.off(); }
+      x.A.end.dispose(); x.B.end.dispose();
+    }
+  }
+};
+
+// The claim of a job was cut short, then a wake for the next job lands: the wake goes on, the claim is completed
+// once (its cell is given back by one store), and both jobs run once. cut: the store on the cell, or the one on OWNER.
+C.batonBeforeCutClaim = async (M) => {
+  for (const cut of ["cell", "OWNER"]) {
+    const what = "baton, a claim cut at its " + cut + ": ";
+    let left = -1, cells = 0;
+    const x = await two(M, () => { left = Atomics.notify(x.mem.i32, EPOCH); return true; });
+    const real = Atomics.store, at = cut === "cell" ? CELLS : x.mem.ownerAt(0);
+    let fired = false;
+    x.mem.publish(0);
+    try {
+      Atomics.store = function (a, i, v) {
+        if (!fired && a.buffer === x.mem.sab && i === at) { fired = true; throw new RangeError("cut"); }
+        const r = real.call(Atomics, a, i, v);
+        if (a.buffer === x.mem.sab && i === CELLS) cells++;
+        return r;
+      };
+      assert.throws(() => x.A.end.drain(), /cut/, what + "it fired");
+      assert.deepEqual(x.callsA, [], what + "the job has not run");
+      x.mem.push(1);
+      x.fire(); x.A.end.watch();
+      await until(() => x.callsA.length === 1, what + "the job runs");
+    } finally { Atomics.store = real; }
+    assert.equal(left, 0, what + "nobody sleeps beside the next job while the handler runs");
+    await goesToB(x, 1, "a claim cut at its " + cut);
+    assert.deepEqual([x.callsA, x.callsB], [[0], [1]], what + "each job runs once");
+    assert.equal(cells, 1, what + "the cell is given back once");
+    assert.equal(x.mem.i32[CELLS], 4, what + "the cell is free for position 4");
+    x.A.end.done(0);
+    assert.deepEqual([x.mem.owner(0), x.mem.owner(1)], [-1, -2], what + "both are marked");
+    x.A.end.dispose(); x.B.end.dispose();
+  }
 };
 
 // --- 12 unwatch / watch while asleep -------------------------------------------
@@ -1597,6 +1704,9 @@ const TESTS = {
   batonEnded: "11 baton: ended by main",
   batonThrownAgain: "11 baton: the redelivery throws again",
   batonRedeliveryHeld: "11 baton: the redelivery returns true with inflight 1",
+  batonBeforeRedelivery: "11 baton: handed on before a job is delivered again",
+  cutBeforeRedelivery: "11 baton: the hand-over before a redelivery is cut short",
+  batonBeforeCutClaim: "11 baton: handed on before a claim that was cut short is completed",
   rewatch: "12 unwatch() then watch() while asleep reuses the wait",
   budget: "13 budget: at most 128 jobs in one task",
   dispose: "14 dispose(): no mark, left after the listeners",
@@ -1874,8 +1984,8 @@ for (const key of Object.keys(TESTS)) test(TESTS[key], T, () => C[key](LIVE));
 const LOOK = "if (((Atomics.load(h, 160 + ((p & mask) << 1)) - p - 1) << 2) >> 2 < 0) {";
 const HELD = "if (tix[j] === t) { marks[j] = h; who[j] = who[i]; drop(i); return true; }";
 const WOKE = "wv = null; owed = h; used = 0;";
-const THREW = "if (!ok) { watching = false; if (tix[i] === t) thrown = i; }";
 const MARK = "Atomics.store(marks[i], TW + (tix[i] & mask) * SW, -who[i]);";
+const BEFORE = "} else pay();";
 const RESUME = "if (full && watching && nheld < inflight) { queue(); full = false; }";
 const PAY = "var e = Atomics.load(h, 64);\n    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64, 1);";
 
@@ -1921,8 +2031,15 @@ const MUTANTS = [
   { id: "batonOffUnwatched", check: "batonUnwatched", reason: /baton, unwatched/, green: ["batonThrownAgain"], edits: [[WOKE, "wv = null; owed = !watching && !over ? null : h; used = 0;"]] },
   { id: "batonOffDisposed", check: "batonDisposed", reason: /baton, disposed/, edits: [[WOKE, "wv = null; owed = gone ? null : h; used = 0;"]] },
   { id: "batonOffEnded", check: "batonEnded", reason: /baton, ended/, edits: [[WOKE, "wv = null; owed = over && !gone ? null : h; used = 0;"]] },
-  { id: "batonOffThrownAgain", check: "batonThrownAgain", reason: /redelivery throws again/, green: ["batonUnwatched"], edits: [[THREW, "if (!ok) { watching = false; owed = null; if (tix[i] === t) thrown = i; }"]] },
-  { id: "batonOffRedeliveryHeld", check: "batonRedeliveryHeld", reason: /redelivery returns true/, edits: [["      owed = null;\n    }\n    if (cellp !== -1 && place()) return 2;", "      owed = null;\n    } else owed = null;\n    if (cellp !== -1 && place()) return 2;"]] },
+  { id: "batonOffThrownAgain", check: "batonThrownAgain", reason: /redelivery throws again/, green: ["batonUnwatched"], edits: [[BEFORE, "} else owed = null;"]] },
+  { id: "batonOffRedeliveryHeld", check: "batonRedeliveryHeld", reason: /redelivery returns true/, edits: [[BEFORE, "} else owed = null;"]] },
+  // before a redelivery: not at all, behind the handler, behind the rest of a claim that was cut short
+  { id: "redeliveryKeepsDebt", check: "batonBeforeRedelivery", reason: /nobody sleeps beside the job/, green: ["batonThrownAgain", "batonRedeliveryHeld"], edits: [[BEFORE, "}"]] },
+  { id: "payAfterRedelivery", check: "batonBeforeRedelivery", reason: /nobody sleeps beside the job/, green: ["batonThrownAgain", "batonRedeliveryHeld"], edits: [[BEFORE, "}"], ["run(i); thrown = -1;                  // last", "run(i); thrown = -1; pay(); // last"]] },
+  // only when no place is left: beside a sleeper, at inflight 2, the job stays while the handler runs
+  { id: "payIfFull", check: "batonBeforeRedelivery", reason: /inflight 2: nobody sleeps beside the job/, green: ["batonThrownAgain", "batonRedeliveryHeld"], edits: [[BEFORE, "} else if (nheld === inflight) pay();"]] },
+  { id: "cutClaimKeepsDebt", check: "batonBeforeCutClaim", reason: /nobody sleeps beside the next job/, green: ["batonBeforeRedelivery"], edits: [[BEFORE, "} else if (cellp === -1) pay();"]] },
+  { id: "payForgetsTheJob", check: "cutBeforeRedelivery", reason: /still there for a drain/, green: ["batonBeforeRedelivery"], edits: [[BEFORE, "} else { thrown = -1; pay(); }"]] },
   { id: "noRewatch", check: "rewatch", reason: /still 1 outstanding wait/, edits: [["(wv !== null || arm())", "arm()"]] },
   { id: "noBudget", check: "budget", reason: /at most 128/, edits: [["if (used === 128)", "if (used === -1)"]] },
   { id: "turnOnEpoch", check: "budget", reason: /notifies nothing on the queue/, edits: [["Atomics.waitAsync(cell, 0, 0).value.then(turned);\n      Atomics.notify(cell, 0, 1);", "Atomics.waitAsync(i32, 64, Atomics.load(i32, 64)).value.then(turned);\n      Atomics.notify(i32, 64, 1);"]] },

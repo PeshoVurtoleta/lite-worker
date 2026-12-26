@@ -2,7 +2,7 @@
 // real threads (mq-lib.mjs). A soak like M11 meets these orders by luck or never; here a
 // thread is held, or ends, at one exact step of the engine.
 //
-// `npm run torture` does not run this tier yet. By hand: node test/torture/mq-script.mjs
+// Alone: node test/torture/mq-script.mjs
 //
 // Every row ends in a text: "" on the engine, and the exact text below on each control (an
 // edit of Worker.js, mq-lib.mjs ANCHORS). A row first proves that its order was reached (the
@@ -68,11 +68,11 @@
 //                  of EPOCH and its CAS a worker bumps, and is terminated before its notify.
 //                  Nobody may be left asleep on the old memory.
 //                    sealNotifyOnlyIfWon  2 sleepers are left, for ever
-//   debt in job    a wake lands on a worker that has a job to deliver again; that handler
-//                  calls unwatch() and keeps the thread. The wake is passed on at unwatch(),
-//                  so the look comes before the handler ends. The host has a part in this
-//                  order: a set-up that missed it (by its calls) is made again, 5 at most.
-//                    unwatchKeepsDebt   the other worker sleeps beside the job for as long
+//   debt in job    a wake lands on a worker that has a job to deliver again, and that handler
+//                  keeps the thread. The wake is passed on before the handler begins, so the
+//                  look comes before it ends. The host has a part in this order: a set-up
+//                  that missed it (by its calls) is made again, 5 at most.
+//                    redeliveryKeepsDebt  the other worker sleeps beside the job for as long
 //                                       as the handler runs
 //
 // Pins that no control reaches: the order in the ring after two deaths, the value of every
@@ -81,8 +81,10 @@
 // No order found: payNoBump, a worker that hands its wake on without moving EPOCH. A seeded
 // scheduler over the engine's text ran 6,919,424 orders of it and stranded no job; the same
 // search does strand payOnlyIfCasWon and bumpLoadStore. By reading, main has bumped for every
-// job that a sleeper could miss. It is in no control table. unwatchKeepsDebt was not reached
-// either with everybody at rest, only by the row above, inside a running handler.
+// job that a sleeper could miss. For unwatchKeepsDebt, an unwatch() that does not hand the wake
+// on, no order is known with push() alone and no call cut short: the same search strands no job
+// with it, and the unit tests have it over a turn and at the stack limit. Both are in no control
+// table.
 //
 // What it cannot see:
 //   - any order that is not written here: one order per row is no search (M11 is a soak);
@@ -92,8 +94,8 @@
 //   - in `sealed sleep`, a worker that lives on: its own notify wakes one sleeper, which may
 //     wake the next one. Run by hand, the control then left 1 sleeper after a recovery and
 //     none after dispose(), so only the death shows both;
-//   - in `debt in job`, a handler that does not call unwatch(). The engine keeps the wake
-//     until that handler returns, and the job lies beside the sleeper for so long;
+//   - in `debt in job`, a host that ends the two waits in the other order: the calls look the
+//     same then. The control shows that it does not, or it would pass;
 //   - how long a pass keeps its thread, and STATE stored behind the bump of seal(): engines with these faults pass all
 //     three tiers. The unit tests have them. A load + store in push()'s bump turns `main's bump` red, but only because
 //     the row finds no CAS there: no row shows its harm;
@@ -510,17 +512,13 @@ const debtOnce = (what, lib) => withCrew(what, { lib, members: 2, jobs: 2, watch
   crew.arm(0, { on: "job.run", when: "after", do: "pause" });
   crew.go(0);
   await crew.paused(0);
-  // By the calls alone: the wake was taken (sub) and not yet handed on (load, notify) when the handler began.
-  if (JSON.stringify(since()) !== "[1,0,0,1]") return null;
-  need(crew.runsOf(0) === 2 && crew.runsOf(1) === 0, "job 0 runs again");
-  // The same step goes on: unwatch() inside the handler, which then keeps its thread.
-  crew.arm(0, { on: "job.run", when: "after", do: "unwatch", slot: 1 });
-  crew.arm(0, { on: "job.run", when: "after", do: "pause", slot: 2 });
-  crew.go(0);
-  await crew.paused(0);
-  need(crew.fired(0, 1) && crew.fired(0, 2), "unwatch() was called in the handler");
+  // By the calls alone: the wake was taken (sub) when the handler began, and it was handed on (load, notify) or not.
+  // Without a sub the redelivery came first, out of a pass of its own.
+  const [taken, looked, sent, ran] = since();
+  if (taken !== 1 || looked !== sent || sent > 1 || ran !== 1) return null;
+  need(crew.runsOf(0) === 2, "job 0 runs again");
   // Handed on: job 1 runs, wait for that. Not handed on: nothing is on its way, and rest() shows it.
-  if (since()[2] === 1) await crew.until(() => crew.runsOf(1) === 1, "job 1 runs beside the handler");
+  if (sent === 1) await crew.until(() => crew.runsOf(1) === 1, "job 1 runs beside the handler");
   const why = crew.besideWhy(await crew.rest());
   need(crew.isHeld(0), "the handler still runs");
   crew.go(0);
@@ -561,7 +559,7 @@ const ROWS = Object.freeze([
   ["lost bump", lostBump, { bumpLoadStore: "member 1 sleeps beside the job" }],
   ["sealed sleep, recovery", sealedSleep("recovery"), { sealNotifyOnlyIfWon: "2 sleepers left on the sealed memory" }],
   ["sealed sleep, dispose()", sealedSleep("dispose"), { sealNotifyOnlyIfWon: "2 sleepers left on the sealed memory" }],
-  ["debt in job", debtInJob, { unwatchKeepsDebt: "member 1 sleeps beside the job" }],
+  ["debt in job", debtInJob, { redeliveryKeepsDebt: "member 1 sleeps beside the job" }],
   ["ticket wrap", ticketWrap, { counterNotMasked: "ticket 1073807359 of use 16384 is not in [0, 2^30)" }],
 ]);
 

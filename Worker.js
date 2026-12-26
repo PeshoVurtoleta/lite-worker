@@ -1996,10 +1996,11 @@ function mpmcShape(layout, options, keys) {
 //
 // The baton. Main wakes ONE sleeper per job and does not know whether that one can
 // take it: its places may be full by now (a drain() by hand), it may have stopped
-// watching, a job it has to deliver again may throw. A wait cannot be taken back
-// either. So a wake is a debt (`owed`, the memory it came from) until this end
-// claims something or sleeps again; if it does neither it wakes the next sleeper in
-// its place. Without that a job lies in the ring beside a free, sleeping worker.
+// watching, it may have a job to deliver again. A wait cannot be taken back either. So
+// a wake is a debt (`owed`, the memory it came from) until this end claims something or
+// sleeps again; if it does neither it wakes the next sleeper in its place. Before a job
+// is delivered again it does that at once, as the handler may keep the thread. Without
+// that a job lies in the ring beside a free, sleeping worker.
 //
 // A pass gives the thread back after 128 looks at the ring, or a busy queue would
 // keep this worker from its messages. The count goes on over passes that a done()
@@ -2151,7 +2152,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
       for (i = 0; tix[i] !== -1;) i++;
       if (claim(i) < 0) return 0;
       owed = null;
-    }
+    } else pay();
     if (cellp !== -1 && place()) return 2;
     run(i); thrown = -1;                  // last: the job of a call that was cut short comes again
     return 1;
