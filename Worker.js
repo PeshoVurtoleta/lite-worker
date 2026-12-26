@@ -2075,7 +2075,8 @@ function makeMpmcWorker(ctx, layout, options, shape) {
   // not started, first in, first out. wanting: this end takes jobs. asked: what main has
   // heard of that. The other things main has to hear are `freed` places, `back` (a job on
   // its way back) and a box while nothing is wanted.
-  var xfer = false, box = [], wanting = false, asked = false, freed = 0, back = null, sending = false;
+  // tries: the passes in a row that could not say all of it.
+  var xfer = false, box = [], wanting = false, asked = false, freed = 0, back = null, sending = false, tries = 0;
 
   function drop(i) {
     tix[i] = -1; views[i] = null; marks[i] = null; nheld--;
@@ -2255,7 +2256,13 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     var later = false, s;
     if (xfer) {
       // No budget: the box grows by messages only, and they come between two passes.
-      try { if (watching) want(); else flush(); } catch (x) { /* the next call or message */ }
+      // Main never asks. So a pass whose post() throws queues the next one. The fourth in a
+      // row gives up: the watch ends, no job is wanted, and the error leaves the pass.
+      try { if (watching) want(); else flush(); tries = 0; } catch (x) {
+        if (over) return;
+        if (++tries === 4) { tries = 0; watching = false; wanting = false; throw x; }
+        queue();
+      }
       while (watching && (s = take()) === 1);
       full = s === 3;
       return;
@@ -3298,7 +3305,11 @@ defineMailboxCodes(mailbox);
  * dispose() or its death (unwatch() does not free a job whose onJob threw). maxReissues
  * also counts a job that was posted to the dead worker and had not started. A post() that
  * throws costs no job: push() returns 0 all the same, another worker gets the job, or the
- * next push(), join(), lost worker or message tries again; also a push() that returns 1.
+ * next push(), join(), lost worker or message tries again; also a push() that returns 1. In
+ * an attached worker's end done(), watch(), unwatch() and a drain() that has not run a job
+ * yet throw that error to their caller. Where a pass is due, always after a job, a message
+ * or watch(), it tries again: four in a row at most, then the watch ends and the error
+ * leaves the pass. The next call or message goes on with what main has not heard.
  *
  * `join(handle)` lets a worker pull; `handle` is a WorkerHandle, or anything with
  * `post(type, data)` and `on(type, fn) -> off`, whose post() has not delivered when it

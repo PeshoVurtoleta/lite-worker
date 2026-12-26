@@ -1153,11 +1153,15 @@ C.a7DoneAgain = async (M) => {
       await new Promise((r) => setImmediate(r));       // a pass may try again, and throw as well
     } finally { off(); }
     for (const x of strays) assert.equal(x.message, INJECTED, at + "only the injected error");
+    // By hand no pass is due, and done() queues none. Watching, the passes give up.
+    assert.deepEqual([strays.length, w0.end.watching], [watching ? 1 : 0, false], at + "errors out of the passes, watching");
     assert.ok(fired >= 1, at + "fired");
     assert.equal(sentBy(w0, "done").length, 0, at + "nothing went out yet");
     broken = false;
     w0.end.done(t);
     assert.deepEqual(sentBy(w0, "done").map((m) => m.d.n), [1], at + "the same done(ticket) posts what is owed");
+    // A post() that stayed broken for the passes of a watching end has ended its watch.
+    if (watching) w0.end.watch();
     await pump(N);
     assert.equal(jobs(w0).length, inflight + 1, at + "main sends the next job");
     w0.end.done(t);
@@ -2221,6 +2225,573 @@ C.a5Left = (M) => {
 };
 
 // ===========================================================================
+// Gaps: one edit of the engine each
+// ===========================================================================
+// One task and all its microtasks, then one message; again until the wire is quiet.
+const tick = () => new Promise((r) => setImmediate(r));
+async function run(N) {
+  for (let n = 0; n < 10000; n++) {
+    await tick();
+    if (!N.threads.some((th) => down(th) || up(th))) return;
+  }
+  assert.fail("run: the wire never gets quiet");
+}
+// The first `most` posts of one of `types` by an end throw, each its own error.
+function faults(N, types, most) {
+  const kinds = [].concat(types).map((t) => "lw:mq:" + t);
+  const f = { n: 0, errs: [], each: null };
+  N.failEnd = (th, t) => {
+    if (!kinds.includes(t) || f.n >= most) return false;
+    f.n++;
+    if (f.each) f.each(f.n);
+    const e = new Error(INJECTED + " " + f.n);
+    f.errs.push(e);
+    throw e;
+  };
+  return f;
+}
+
+// Two places freed, one done post for both.
+C.a1DonePlaces = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { inflight: 2, onJob: () => true });
+  w0.end.drain();
+  await run(N);
+  const t1 = push(N, 1), t2 = push(N, 2);
+  await run(N);
+  assert.equal(w0.end.drain(), 2, "two places: setup: both are held");
+  const f = faults(N, "done", 1);
+  assert.throws(() => w0.end.done(t1), (e) => e === f.errs[0], "two places: the first done post throws");
+  w0.end.done(t2);
+  assert.deepEqual(sentBy(w0, "done").map((m) => m.d.n), [2], "two places: one post says both");
+  await run(N);
+  push(N, 3); push(N, 4);
+  assert.equal(jobs(w0).length, 4, "two places: main has both places again");
+};
+
+// A terminated handle: the jobs of every end on it cost a reissue.
+C.a8TwoEndsDie = (M) => {
+  const N = mkNet(M, L4, { maxReissues: 0 });
+  const th = script(N);
+  const t1 = push(N, 1);
+  hello(th, 2);
+  msg(th, "want", { n: 1 });
+  const t2 = push(N, 2);
+  assert.deepEqual(jobs(th).map((d) => [d.k, d.t]), [[1, t1], [2, t2]], "two ends die: setup: one job each");
+  th.h.terminate();
+  assert.deepEqual([N.q.takeExhausted(), N.q.takeExhausted(), N.q.takeExhausted()], [t1, t2, -1], "two ends die: both given up");
+  assert.equal(N.q.reissued, 0, "two ends die: none is posted again");
+};
+
+// An end nobody watches: a back post that throws is made again with no call.
+C.a7BackNobody = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  push(N, 1);
+  w0.end.unwatch();
+  const f = faults(N, "back", 1);
+  await run(N);
+  assert.deepEqual([f.n, sentBy(w0, "back").length], [1, 1], "back with nobody: main has it without a call");
+  w0.end.watch();
+  await run(N);
+  assert.deepEqual(values(w0), [1], "back with nobody: then the job runs");
+};
+
+// done() of a watching end whose every place was taken: a post that throws is made again by a pass.
+C.a7DoneCallPass = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true, onJob: () => true });
+  const t = push(N, 1);
+  await run(N);
+  push(N, 2);
+  faults(N, "done", 1);
+  assert.throws(() => w0.end.done(t), /injected/, "done() retried: the caller gets the error");
+  await run(N);
+  assert.deepEqual(values(w0), [1, 2], "done() retried: the place comes back without another call");
+};
+
+C.a11WatchAgain = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  assert.deepEqual([w0.end.watch(), w0.end.watch()], [true, true]);
+  await run(N);
+  assert.deepEqual([sentBy(w0, "stop").length, sentBy(w0, "want").length], [0, 1], "watch() again: no stop, no second want");
+  push(N, 1);
+  await run(N);
+  assert.deepEqual(values(w0), [1], "watch() again: the job runs");
+};
+
+C.a11UnwatchFirst = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, {});
+  w0.end.watch(); w0.end.unwatch();                    // before the pass of watch()
+  await run(N);
+  assert.deepEqual(w0.box.sent.map((m) => m.type).filter((t) => t !== "lw:mq:hello"), ["lw:mq:want", "lw:mq:stop"], "unwatch before the pass: nothing after stop");
+  assert.equal(w0.end.watching, false, "unwatch before the pass: still not watching");
+  w0.end.watch();
+  push(N, 1);
+  await run(N);
+  assert.deepEqual(values(w0), [1], "unwatch before the pass: a later watch() works");
+};
+
+C.a9DisposeDue = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  push(N, 1);
+  await run(N);
+  assert.deepEqual(values(w0), [1], "dispose with a pass due: setup: a job ran");
+  w0.end.watch();                                      // a pass is due
+  w0.end.dispose();
+  await run(N);
+  assert.equal(sentBy(w0, "left").length, 1, "dispose with a pass due: one left");
+};
+
+C.a4WatchNotInside = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, {});
+  w0.end.drain();
+  await run(N);
+  push(N, 1);
+  down(w0);
+  await tick();
+  assert.equal(w0.calls.length, 0, "watch(): setup: the job waits for a drain");
+  w0.end.watch();
+  assert.equal(w0.calls.length, 0, "watch(): onJob does not run inside it");
+  await tick();
+  assert.equal(w0.calls.length, 1, "watch(): a pass runs the job");
+};
+
+C.a4NotInMessage = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true, inflight: 2 });
+  push(N, 1);
+  down(w0);
+  assert.equal(w0.calls.length, 0, "message: onJob does not run inside it");
+  await tick();
+  assert.deepEqual(values(w0), [1], "message: a pass runs the job");
+};
+
+C.a4PassAll = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true, inflight: 2 });
+  push(N, 1); push(N, 2);
+  down(w0); down(w0);                                  // both in the inbox, one pass due
+  await tick();
+  assert.deepEqual(values(w0), [1, 2], "one pass: it runs every job of the inbox");
+};
+
+// ===========================================================================
+// A watching end always asks, or says that it cannot (T1 to T6)
+// A pass tries again after its 1st, 2nd and 3rd failure in a row; the 4th ends the watch and its error comes out.
+// Every case below has one failure that is not a pass's (a call, a message, or the run of a job), so:
+// 1 to 4 throws are repaired, the 5th is the last.
+// ===========================================================================
+const NEVER = 200;                                     // "always", with an end to a build that never stops
+// The errors that left the passes while fn ran.
+async function strays(fn) {
+  const out = [], off = catching(out);
+  try { await fn(); await tick(); } finally { off(); }
+  return out;
+}
+const TIMES = [1, 2, 3, 4, 5, NEVER];
+function gaveUp(out, f, w0, at) {
+  assert.equal(f.n, 5, at + "posts that threw: 1 and the 4 of the passes");
+  assert.equal(out.length, 1, at + "exactly one error came out");
+  assert.equal(out[0], f.errs[4], at + "it is the post()'s own, the last");
+  assert.equal(w0.end.watching, false, at + "watching is false");
+}
+function repaired(out, f, times, at) {
+  assert.equal(f.n, times, at + "posts that threw");
+  assert.equal(out.length, 0, at + "no error came out: " + out.map((e) => e.message).join());
+}
+
+C.t1Want = async (M) => {
+  for (const by of ["join", "watch"]) for (const times of TIMES) {
+    const at = "want, " + by + ", " + times + " throws: ";
+    const N = mkNet(M, L4);
+    const w0 = thread(N);
+    addEnd(w0, { watch: by === "join" });
+    N.q.join(w0.h);
+    let f;
+    const out = await strays(async () => {
+      if (by === "watch") await run(N);
+      f = faults(N, "want", times);
+      if (by === "watch") assert.throws(() => w0.end.watch(), (e) => e === f.errs[0], at + "the caller of watch() gets the first");
+      await run(N);
+      if (times <= 4) { push(N, 1); await run(N); }
+    });
+    if (times <= 4) {
+      repaired(out, f, times, at);
+      assert.deepEqual([values(w0), w0.end.watching], [[1], true], at + "the job runs without a call");
+    } else {
+      gaveUp(out, f, w0, at);
+      N.failEnd = null;
+      assert.equal(w0.end.watch(), true, at + "a new watch()");
+      push(N, 1);
+      await run(N);
+      assert.deepEqual(values(w0), [1], at + "and it works");
+    }
+  }
+};
+
+// drain() queues no pass: the caller gets every error, and the want is said by the next call only.
+C.t2WantByHand = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, {});
+  const f = faults(N, "want", 6);
+  const out = await strays(async () => {
+    for (let i = 0; i < 6; i++) assert.throws(() => w0.end.drain(), (e) => e === f.errs[i], "want by hand: the caller gets " + i);
+    await run(N);
+  });
+  assert.deepEqual([f.n, out.length, sentBy(w0, "want").length], [6, 0, 0], "want by hand: nothing by itself");
+  w0.end.drain();
+  await run(N);
+  push(N, 1);
+  await run(N);
+  assert.equal(w0.end.drain(), 1, "want by hand: the next drain() says it");
+};
+
+// by: "pass" a watching end, "drain" an end that is driven by hand, "call" done() of a watching end.
+C.t2Done = async (M) => {
+  for (const by of ["pass", "drain", "call"]) for (const times of TIMES) {
+    const at = "done, " + by + ", " + times + " throws: ";
+    const N = mkNet(M, L4);
+    const w0 = await real(N, { watch: by !== "drain", onJob: by === "call" ? () => true : null });
+    if (by === "drain") { w0.end.drain(); await run(N); }
+    let f, t;
+    const out = await strays(async () => {
+      if (by !== "call") f = faults(N, "done", times);
+      t = push(N, 1);
+      await run(N);
+      if (by === "drain") assert.equal(w0.end.drain(), 1, at + "drain() runs the job");
+      if (by === "call") {
+        f = faults(N, "done", times);
+        assert.throws(() => w0.end.done(t), (e) => e === f.errs[0], at + "the caller of done() gets the first");
+      }
+      await run(N);
+    });
+    if (times <= 4) {
+      repaired(out, f, times, at);
+      assert.equal(w0.end.watching, by !== "drain", at + "watching is as before");
+      assert.deepEqual(sentBy(w0, "done").map((m) => m.d.n), [1], at + "main has the done without a call");
+    } else {
+      gaveUp(out, f, w0, at);
+      assert.equal(sentBy(w0, "done").length, 0, at + "setup: the done is owed");
+      N.failEnd = null;
+      w0.end.done(-1);                                 // any call: it posts what is owed
+      assert.deepEqual(w0.box.sent.slice(-2).map((m) => m.type), ["lw:mq:stop", "lw:mq:done"],
+        at + "the end wants no job: stop is owed, and the done");
+      await run(N);
+    }
+    push(N, 2);
+    if (times > 4 && by !== "drain") w0.end.watch();
+    if (by === "drain") { w0.end.drain(); }
+    await run(N);
+    if (by === "drain") w0.end.drain();
+    assert.deepEqual(values(w0), [1, 2], at + "the place is free");
+  }
+};
+
+// by: "unwatch" the call, with a pass due; "throw" onJob throws in a drain().
+C.t2Stop = async (M) => {
+  for (const by of ["unwatch", "throw"]) for (const times of TIMES) {
+    const at = "stop, " + by + ", " + times + " throws: ";
+    const N = mkNet(M, L4);
+    const boom = by === "throw" ? (c, n) => { if (n === 1) throw new Error("boom"); } : null;
+    const w0 = await real(N, { watch: by === "unwatch", onJob: boom });
+    if (by === "throw") { w0.end.drain(); await run(N); push(N, 1); await run(N); }
+    let f;
+    const out = await strays(async () => {
+      f = faults(N, "stop", times);
+      if (by === "unwatch") {
+        w0.end.watch();
+        assert.throws(() => w0.end.unwatch(), (e) => e === f.errs[0], at + "the caller of unwatch() gets the first");
+      } else assert.throws(() => w0.end.drain(), /boom/, at + "the caller of drain() gets onJob's error");
+      await run(N);
+    });
+    if (times <= 4) {
+      repaired(out, f, times, at);
+      assert.equal(sentBy(w0, "stop").length, 1, at + "main has the stop without a call");
+    } else {
+      gaveUp(out, f, w0, at);
+      assert.equal(sentBy(w0, "stop").length, 0, at + "setup: the stop is owed");
+      N.failEnd = null;
+      w0.end.done(-1);
+      assert.equal(sentBy(w0, "stop").length, 1, at + "the next call posts it");
+      await run(N);
+    }
+    const before = jobs(w0).length;
+    push(N, 2);
+    assert.equal(jobs(w0).length, before, at + "main sends it no job");
+  }
+};
+
+// by: "message" a job that arrives after unwatch(); "unwatch" a job in the inbox when unwatch() is called.
+C.t2Back = async (M) => {
+  for (const by of ["message", "unwatch"]) for (const times of TIMES) {
+    const at = "back, " + by + ", " + times + " throws: ";
+    const N = mkNet(M, L4);
+    const w0 = await real(N, { watch: true });
+    let f;
+    const out = await strays(async () => {
+      push(N, 1);
+      if (by === "message") {
+        w0.end.unwatch();
+        f = faults(N, "back", times);
+      } else {
+        down(w0);
+        f = faults(N, "back", times);
+        assert.throws(() => w0.end.unwatch(), (e) => e === f.errs[0], at + "the caller of unwatch() gets the first");
+      }
+      await run(N);
+    });
+    assert.equal(w0.calls.length, 0, at + "no job starts after unwatch()");
+    if (times <= 4) {
+      repaired(out, f, times, at);
+      assert.equal(sentBy(w0, "back").length, 1, at + "main has the back without a call");
+    } else {
+      gaveUp(out, f, w0, at);
+      assert.equal(sentBy(w0, "back").length, 0, at + "setup: the back is owed");
+      N.failEnd = null;
+      w0.end.done(-1);
+      assert.equal(sentBy(w0, "back").length, 1, at + "the next call posts it");
+      await run(N);
+    }
+    w0.end.watch();
+    await run(N);
+    assert.deepEqual(values(w0), [1], at + "the job runs once");
+  }
+};
+
+// A post() that always throws: the posts and the passes are counted, and the task ends.
+C.t3Bounded = async (M) => {
+  const count = async (type) => {
+    const N = mkNet(M, L4);
+    const w0 = await real(N, { watch: type !== "want" });
+    const then = Promise.prototype.then;
+    let passes = 0, f;
+    await strays(async () => {
+      f = faults(N, type, NEVER);
+      Promise.prototype.then = function (a, b) { if (a && a.name === "soon") passes++; return then.call(this, a, b); };
+      try {
+        if (type === "want") assert.throws(() => w0.end.watch(), /injected/);
+        else push(N, 1);
+        await run(N);
+      } finally { Promise.prototype.then = then; }
+    });
+    return [f.n, passes];
+  };
+  // want: watch() and 4 passes. done: the run of the job and 4 passes, after the pass that ran it.
+  for (const [type, want] of [["want", [5, 4]], ["done", [5, 5]]]) {
+    const a = await count(type), b = await count(type);
+    assert.deepEqual(a, want, "always " + type + ": posts and passes");
+    assert.deepEqual(b, a, "always " + type + ": the same in a second run");
+  }
+};
+
+C.t4Again = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  const out = await strays(async () => {
+    for (const v of [1, 2, 3]) {
+      const f = faults(N, "done", 4);                  // 3 failures of passes, then one that says it
+      push(N, v);
+      await run(N);
+      assert.equal(f.n, 4, "set back: round " + v + " threw 4 times");
+    }
+  });
+  assert.deepEqual([out.length, w0.end.watching, values(w0)], [0, true, [1, 2, 3]], "set back: still watching, no error");
+};
+
+// Giving up with two jobs in the inbox: they arrive inside the post() that fails for the 4th time in a pass.
+C.t5Box = async (M) => {
+  for (const by of ["pass", "drain"]) {
+    const at = "give up with jobs, " + by + ": ";
+    const N = mkNet(M, L4);
+    const w0 = await real(N, { watch: by === "pass", inflight: 3 });
+    if (by === "drain") { w0.end.drain(); await run(N); }
+    let f;
+    const out = await strays(async () => {
+      f = faults(N, "done", 5);
+      f.each = (n) => { if (n === 5) { assert.equal(down(w0) && down(w0), true, at + "setup: two jobs arrive"); } };
+      push(N, 1);
+      down(w0);
+      push(N, 2); push(N, 3);
+      assert.equal(jobs(w0).length, 3, at + "setup: main sent three");
+      if (by === "drain") assert.equal(w0.end.drain(1), 1);
+      await tick(); await tick();
+    });
+    assert.equal(f.n, 5, at + "posts that threw");
+    assert.equal(out.length, 1, at + "one error");
+    assert.equal(out[0], f.errs[4], at + "the post()'s own");
+    assert.deepEqual([values(w0), w0.end.watching], [[1], false], at + "none of the inbox starts");
+    const w1 = await real(N, { watch: true });
+    await run(N);
+    assert.equal(sentBy(w0, "back").length, 2, at + "both go back");
+    assert.deepEqual(values(w1).sort(), [2, 3], at + "and run once each, on the other");
+    assert.deepEqual(values(w0), [1], at + "not here");
+  }
+};
+
+// A job between two failures: it runs (the run is one more post that throws), and the count goes on.
+C.t6JobBetween = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true, inflight: 2 });
+  let f;
+  const out = await strays(async () => {
+    f = faults(N, "done", NEVER);
+    f.each = (n) => { if (n === 3) assert.equal(down(w0), true, "job between: setup: it arrives"); };
+    push(N, 1);
+    down(w0);
+    push(N, 2);
+    await run(N);
+  });
+  assert.deepEqual(values(w0), [1, 2], "job between: it runs once");
+  assert.equal(f.n, 6, "job between: the count did not start again");
+  assert.deepEqual([out.length, out[0] === f.errs[5], w0.end.watching], [1, true, false], "job between: then it gives up");
+};
+
+C.t6Dispose = async (M) => {
+  for (const when of [3, 5]) {
+    const at = "dispose() in post " + when + ": ";
+    const N = mkNet(M, L4);
+    const w0 = await real(N, { watch: true });
+    let f;
+    const out = await strays(async () => {
+      f = faults(N, "done", NEVER);
+      f.each = (n) => { if (n === when) w0.end.dispose(); };
+      push(N, 1);
+      await run(N);
+    });
+    assert.deepEqual([f.n, out.length], [when, 0], at + "no retry, no error");
+    assert.equal(sentBy(w0, "left").length, 1, at + "one left");
+    N.failEnd = null;
+    const w1 = await real(N, { watch: true });
+    await run(N);
+    assert.deepEqual(values(w1), [1], at + "the job is not lost");
+  }
+};
+
+C.t6Unwatch = async (M) => {
+  for (const times of [3, NEVER]) {
+    const at = "unwatch() in post 2, " + times + " throws: ";
+    const N = mkNet(M, L4);
+    const w0 = await real(N, { watch: true });
+    let f;
+    const out = await strays(async () => {
+      // After unwatch() the stop goes first, so for "always" it throws as well.
+      f = faults(N, times === 3 ? ["done"] : ["done", "stop"], times);
+      f.each = (n) => { if (n === 2) w0.end.unwatch(); };
+      push(N, 1);
+      await run(N);
+    });
+    assert.deepEqual([values(w0), w0.end.watching], [[1], false], at + "not watching");
+    if (times === 3) {
+      assert.deepEqual([f.n, out.length], [3, 0], at + "retried, no error");
+      assert.deepEqual([sentBy(w0, "stop").length, sentBy(w0, "done").length], [1, 1], at + "main has both");
+    } else {
+      assert.equal(f.n, 5, at + "posts that threw");
+      assert.equal(out.length, 1, at + "one error");
+      assert.equal(out[0], f.errs[4], at + "the post()'s own");
+      N.failEnd = null;
+      w0.end.done(-1);
+      await run(N);
+    }
+    push(N, 2);
+    await run(N);
+    assert.equal(jobs(w0).length, 1, at + "no job after it");
+    w0.end.watch();
+    await run(N);
+    assert.deepEqual(values(w0), [1, 2], at + "a new watch() runs it");
+  }
+};
+
+C.t6Watch = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  let f;
+  const out = await strays(async () => {
+    f = faults(N, "done", 3);
+    f.each = (n) => { if (n === 2) w0.end.watch(); };
+    push(N, 1);
+    await run(N);
+    push(N, 2);
+    await run(N);
+  });
+  assert.deepEqual([f.n, out.length, values(w0), w0.end.watching], [3, 0, [1, 2], true], "watch() in a post: both run, no error");
+};
+
+// Not repaired: a post() that calls watch() itself every time makes passes for as long as it does.
+C.t6WatchAlways = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  let f;
+  await strays(async () => {
+    f = faults(N, "done", 50);
+    f.each = () => w0.end.watch();
+    push(N, 1);
+    await run(N);
+  });
+  assert.equal(f.n, 50, "watch() in every post: the passes go on");
+  assert.equal(sentBy(w0, "done").length, 1, "watch() in every post: said when the post() works");
+};
+
+// The count starts from 0 again after giving up: with the post() still broken the next call costs the same, and ends.
+C.t3Twice = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  let f;
+  const out = await strays(async () => {
+    f = faults(N, "done", NEVER);
+    push(N, 1);
+    await run(N);
+    assert.equal(f.n, 5, "give up twice: setup: the first time");
+    assert.throws(() => w0.end.watch(), (e) => e === f.errs[5], "give up twice: the caller of watch() gets its own");
+    await run(N);
+  });
+  assert.deepEqual([f.n, out.length, w0.end.watching], [10, 2, false], "give up twice: 4 passes again, one more error");
+};
+
+// The queue is disposed inside the post() that fails for the 4th time in a pass: the end is over, not disposed.
+C.t6QueueOver = async (M) => {
+  const N = mkNet(M, L4, undefined, { sync: true });
+  const w0 = await real(N, { watch: true });
+  let f;
+  const out = await strays(async () => {
+    f = faults(N, "done", NEVER);
+    f.each = (n) => { if (n === 5) N.q.dispose(); };
+    push(N, 1);
+    await tick();
+  });
+  assert.deepEqual([f.n, out.length, w0.end.attached], [5, 0, false], "queue over in post 5: no retry, no error");
+};
+
+// watch() inside every want post that throws: the count goes on, so it ends.
+C.t6WatchWant = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, {});
+  let f;
+  const out = await strays(async () => {
+    f = faults(N, "want", 50);
+    f.each = () => w0.end.watch();
+    assert.throws(() => w0.end.watch(), (e) => e === f.errs[0], "watch() in every want post: the caller gets the first");
+    await run(N);
+  });
+  assert.deepEqual([f.n, out.length, w0.end.watching], [5, 1, false], "watch() in every want post: it gives up");
+};
+
+// unwatch() with no pass due queues none: the caller has the error.
+C.t2StopByHand = async (M) => {
+  const N = mkNet(M, L4);
+  const w0 = await real(N, { watch: true });
+  const f = faults(N, "stop", 6);
+  const out = await strays(async () => {
+    assert.throws(() => w0.end.unwatch(), (e) => e === f.errs[0], "stop by hand: the caller gets it");
+    await run(N);
+  });
+  assert.deepEqual([f.n, out.length, sentBy(w0, "stop").length], [1, 0, 0], "stop by hand: nothing by itself");
+};
+
 const TESTS = {
   a1Rewatch: "A1 unwatch() + watch() with a job on its way adds no place",
   a1StaleDone: "A1 a done of a lost worker id frees no place",
@@ -2314,6 +2885,33 @@ const TESTS = {
   a9SyncDone: "A9 a job that arrives inside the post of done",
   a5Gone: "A5 a living queue keeps no terminated handle",
   a5Left: "A5 <= 8 B kept per end that left",
+  a1DonePlaces: "A1 one done post says every freed place",
+  a8TwoEndsDie: "A8 the jobs of every end of a terminated handle cost a reissue",
+  a7BackNobody: "A7 a back post of an unwatched end is made again",
+  a7DoneCallPass: "A7 done() with every place taken: the post is made again",
+  a11WatchAgain: "A11 watch() while watching says nothing new",
+  a11UnwatchFirst: "A11 unwatch() before the pass of watch()",
+  a9DisposeDue: "A9 dispose() with a pass due: one left",
+  a4WatchNotInside: "A4 onJob does not run inside watch()",
+  a4NotInMessage: "A4 onJob does not run inside a message",
+  a4PassAll: "A4 a pass runs every job of the inbox",
+  t1Want: "T1 a want post that throws 1 to 4 times, 5 times, always",
+  t2WantByHand: "T2 want by drain(): the caller gets every error",
+  t2Done: "T2 a done post that throws: pass, drain(), done()",
+  t2Stop: "T2 a stop post that throws: unwatch(), a throw of onJob",
+  t2Back: "T2 a back post that throws: a late job, unwatch()",
+  t3Bounded: "T3 a post() that always throws: posts and passes are bounded",
+  t4Again: "T4 the count of failures is set back",
+  t5Box: "T5 giving up with jobs in the inbox",
+  t6JobBetween: "T6 a job between two failures",
+  t6Dispose: "T6 dispose() inside the post() that throws",
+  t6Unwatch: "T6 unwatch() inside the post() that throws",
+  t6Watch: "T6 watch() inside the post() that throws",
+  t6WatchAlways: "T6 watch() inside every post() that throws",
+  t3Twice: "T3 after giving up, the next call gets four passes again",
+  t6QueueOver: "T6 the queue disposed inside the post() that fails in the last pass",
+  t6WatchWant: "T6 watch() inside every want post() that throws: the count goes on",
+  t2StopByHand: "T2 unwatch() with no pass due queues none",
 };
 
 export { C, TESTS, loaded, SRC, catching };

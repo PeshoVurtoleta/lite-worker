@@ -27,8 +27,9 @@
 //     throws after its result went out.
 //   - What drain() and watch() return, and the counters dupes, reissued and held.
 //   - A worker's own memory once its thread is over. What main posts to it is still compared.
-//   - A second post() that throws in one walk. That is a KNOWN FAULT of the engine (row f2 of the model): the post() of want
-//     throws twice, and nobody asks again.
+//   - Several post() calls that throw in one step: up to six in a row at a worker's end, where no job can start between
+//     them. With a job in the box and a free place only one throws, and at main never more than one in a step.
+//   - A second give-up of one end in a walk: it needs ten posts that throw, and a walk has at most MOST_FAILS = 8.
 //   - The posts of hello and join() never throw. That of `left` does only in walks with no new end behind it: the model has
 //     no main that sees two ends in one thread.
 //   - A post() of done that throws: the engine tries again by itself only if its last pass found no free place. Both are
@@ -55,7 +56,8 @@ const CONTROL_WALKS = 5000;                 // a broken one must be red within s
 const MOST_STEPS = 90;                      // of a walk
 const IDLE_STEPS = 6;                       // a walk ends after so many steps in a row with nothing to choose but drain()
 const SHOWN = 3;                            // walks that differ and are printed, then it stops
-const TICKS = 6;                            // microtasks after a step: a pass, one that it queues, and some to spare
+const TICKS = 8;                            // microtasks after a step: the passes one behind the other, and some to spare
+const MOST_FAILS = 8;                       // post() calls that throw, in a walk that has any
 
 const MODEL = "mq-model-fallback.mjs", ENGINE = "Worker.js";
 
@@ -74,9 +76,9 @@ const CLAUSES = {
   push: "what push() returns: 0, there is always a free slot",
   settle: "what settle() returns: true once for each job",
   givenUp: "the tickets that takeExhausted() returns",
-  again: "after a post() that threw in a pass, the end tries again by itself",
+  again: "after a post() that threw in a pass, the end tries again by itself, and gives up at the fourth pass in a row",
   call: "the error that comes out of a call: that of post(), that of onJob, or none",
-  pass: "the errors that come out of passes: one for each throw of onJob in a pass, and no other",
+  pass: "the errors that come out of passes: one for each throw of onJob in a pass, one for each pass that gives up, and no other",
   step: "each step of the model has exactly one counterpart here",
   model: "the model finds no fault of its own on the way",
 };
@@ -124,6 +126,18 @@ const CONTROLS = {
     old: '      queue();\n      // i32 only says "attached" now.', now: '      // i32 only says "attached" now.' },
   throwNoRetry: { clause: "again", what: "no pass is queued when a post() throws after onJob threw", file: ENGINE,
     old: "catch (x) { queue(); }", now: "catch (x) { }" },
+  passNoRetry: { clause: "again", what: "a pass whose post() threw is not made again", file: ENGINE,
+    old: "        queue();\n      }\n      while (watching", now: "      }\n      while (watching" },
+  noLimit: { clause: "up", what: "a pass whose post() threw is made again for ever", file: ENGINE,
+    old: "if (++tries === 4) {", now: "if (++tries < 0) {" },
+  neverSetBack: { clause: "again", what: "the count of the passes that failed is never set back", file: ENGINE,
+    old: "else flush(); tries = 0; }", now: "else flush(); }" },
+  gaveUpSilent: { clause: "pass", what: "the error of the fourth pass is kept", file: ENGINE,
+    old: "watching = false; wanting = false; throw x; }\n        queue();", now: "watching = false; wanting = false; return; }\n        queue();" },
+  gaveUpWatches: { clause: "watching", what: "the fourth pass throws its error elsewhere, and the end goes on watching", file: ENGINE,
+    old: "watching = false; wanting = false; throw x; }\n        queue();", now: "wanting = false; now.then(function () { throw x; }); return; }\n        queue();" },
+  gaveUpWants: { clause: "up", what: "an end that has given up does not say stop", file: ENGINE,
+    old: "watching = false; wanting = false; throw x; }\n        queue();", now: "watching = false; throw x; }\n        queue();" },
   unwatchSilent: { clause: "call", what: "unwatch() keeps the error of post() to itself", file: ENGINE,
     old: "if (xfer) { wanting = false; flush(); return; }", now: "if (xfer) { wanting = false; try { flush(); } catch (x) { } return; }" },
   doneThrows: { clause: "call", what: "done() throws though nothing is wrong", file: ENGINE,
@@ -131,6 +145,8 @@ const CONTROLS = {
     now: "      if (xfer) { flush(); if (ticket >= 0 && nheld === 0) throw new Error('not due'); }\n    }," },
   passSilent: { clause: "pass", what: "the error of onJob does not leave the pass", file: ENGINE,
     old: "if (!turning) pass();", now: "try { if (!turning) pass(); } catch (x) { }" },
+  modelTries: { clause: "again", what: "the model gives up one pass too early", file: MODEL,
+    old: "const TRIES = 4;", now: "const TRIES = 3;" },
   modelPlace: { clause: "down", what: "the model: a job that comes back does not free its place", file: MODEL, variant: "backKeepsPlace" },
   modelTwice: { clause: "model", what: "the model: settle() takes the second result too", file: MODEL, variant: "noDedupe" },
   modelWord: { clause: "step", what: "the model calls a step by another name", file: MODEL,
@@ -141,9 +157,9 @@ const CONTROLS = {
 // is counted where the engine did it: in a post() that it called, in onJob, or from what a call returned. "step ...": how often
 // this file made the call or gave the message.
 const FLOORS = {
-  "step push": 50000, "step nextCall": 3500, "step heardGivenUp": 3300, "step settle": 37000, "step mainGets": 200000,
+  "step push": 50000, "step nextCall": 12800, "step heardGivenUp": 3300, "step settle": 37000, "step mainGets": 200000,
   "step terminate": 10000, "step terminateLost": 1400, "step ends": 10000, "step hearsEnd": 10000, "step getsId": 56000,
-  "step getsJob": 50000, "step saysAgain": 300, "step drain": 170000, "step drain1": 1500, "step result": 39000, "step done": 38000,
+  "step getsJob": 50000, "step saysAgain": 4100, "step drain": 170000, "step drain1": 1500, "step result": 39000, "step done": 38000,
   "step unwatch": 16000, "step watch": 11000, "step dispose": 18000, "step newEnd": 9900, "step starts": 33000, "step throws": 9000,
   "main posts join": 49000, "main posts gen": 58000, "main posts job": 53000,
   "end posts hello": 68000, "end posts want": 63000, "end posts stop": 22000, "end posts done": 36000, "end posts left": 18000,
@@ -152,8 +168,8 @@ const FLOORS = {
   "jobs run by w": 28000, "jobs run in a pass": 40000, "jobs run by h": 9100, "jobs run by x": 12000,
   "jobs run in a drain() by h": 9100, "jobs run in a drain() by x": 680,
   "onJob throws in a pass": 7400, "onJob throws in a drain()": 1600,
-  "post() throws, main": 7700, "post() throws, end": 3600,
-  "ends try again by themselves": 2500,
+  "post() throws, main": 22000, "post() throws, end": 30000,
+  "ends try again by themselves": 9000, "passes that fail": 10000, "passes that give up": 1200,
   deaths: 22000,
   "jobs given up": 3400,
   "settle() says true": 38000, "settle() says false": 2200,
@@ -301,8 +317,9 @@ function makeReal(engine, cfg, habits, fault, counts) {
   const layout = { capacity: 4, words: 2, type: habits.type };
   const queue = engine.mpmc(layout, cfg.maxReissues < 0 ? { mode: "transfer" } : { mode: "transfer", maxReissues: cfg.maxReissues });
   const tickets = [], jobOf = new Map(), payloads = [];
-  // This step: the posts tried, which of them throws; whether onJob throws, and which post after that one; what it did.
-  let tried = 0, failAt = -1, throwNext = false, failLater = -1, inCall = false;
+  // This step: the posts tried, which of them throws, and so many behind it; how many did; whether onJob throws, and which
+  // post after that one; what it did.
+  let tried = 0, failAt = -1, failMore = 0, fell = 0, throwNext = false, failLater = -1, inCall = false;
   let ran = [], threw = -1;
 
   function makeBus(side, out) {
@@ -310,7 +327,8 @@ function makeReal(engine, cfg, habits, fault, counts) {
     return {
       post(type, d) {
         const word = type.slice("lw:mq:".length);
-        if (tried++ === failAt) { count(counts, `post() throws, ${side}`); throw NO_POST; }
+        const n = tried++;
+        if (failAt >= 0 && n >= failAt && n <= failAt + failMore) { fell++; count(counts, `post() throws, ${side}`); throw NO_POST; }
         out.push({ word, d: structuredClone(d), seen: false });
         count(counts, `${side} posts ${word}`);
         if (word === "hello" && d.k > 1) count(counts, "new ends");
@@ -364,7 +382,9 @@ function makeReal(engine, cfg, habits, fault, counts) {
     queue, workers, jobOf, newEnd,
     end: (i) => workers[i].ends[workers[i].ends.length - 1],
     // What the next step is to go through.
-    prepare(failing, throws, failingLater) { tried = 0; failAt = failing; throwNext = throws; failLater = failingLater; ran = []; threw = -1; },
+    prepare(failing, more, throws, failingLater) {
+      tried = 0; fell = 0; failAt = failing; failMore = more; throwNext = throws; failLater = failingLater; ran = []; threw = -1;
+    },
     // Calls the engine. { value } or { error }.
     call(fn) {
       inCall = true;
@@ -373,7 +393,8 @@ function makeReal(engine, cfg, habits, fault, counts) {
     stepOver() { throwNext = false; failAt = -1; },
     get ran() { return ran; },
     get threw() { return threw; },
-    get triedAgain() { return failAt >= 0 && tried > failAt + 1; },
+    get fell() { return fell; },
+    get triedAgain() { return fell > 0 && tried > failAt + fell; },
     push(job) {
       const scale = habits.type === "f64" ? 1.5 : 1;
       payloads[job] = [(job + 1) * 100 * scale, -job * scale].slice(0, 1 + job % 2).map((x) => x + 0);
@@ -425,7 +446,7 @@ const KINDS = ["w", "h", "x", "ww", "hw", "wh", "hh", "xw", "hx", "www", "hww", 
 function drawPreset(rnd) {
   const cfg = {
     workers: KINDS[rnd(KINDS.length)], jobs: 1 + rnd(3), inflight: 1 + rnd(2), kills: rnd(3), leaves: rnd(3), rejoins: rnd(3),
-    unwatches: rnd(3), throws: rnd(3), fails: rnd(2), maxReissues: rnd(3) - 1, rewatch: rnd(2), hellos: 1,
+    unwatches: rnd(3), throws: rnd(3), fails: rnd(2) * MOST_FAILS, maxReissues: rnd(3) - 1, rewatch: rnd(2), hellos: 1,
   };
   // The model has two hellos for a new end too. The engine says the second one only in answer to join().
   if (cfg.rejoins === 0) cfg.hellos += rnd(2);
@@ -463,7 +484,7 @@ async function walk(built, start, counts, trace) {
   let s = model.newState([...cfg.workers].map((_, i) => i));
   const real = makeReal(built, cfg, habits, fault, counts);
   const idOf = new Map();                   // the engine's worker id -> the worker and the id that the model gave it
-  let passThrows = 0, reported = 0, idle = 0, began = [], drains = false;
+  let passThrows = 0, gaveUp = 0, reported = 0, idle = 0, began = [], drains = false;
   await ticks();
 
   // The model takes a step, and what it starts is written down. False: it found a fault.
@@ -506,7 +527,14 @@ async function walk(built, start, counts, trace) {
     return false;
   }
   // A post() threw in end i. If the engine has tried again, so does the model; if not, it is a step of its own later.
+  // Each one that threw behind the first is a pass that failed.
   function followRetry(i, must) {
+    for (let n = 1; n < real.fell; n++) {
+      if (!s.workers[i].again) { fault("again", `W${i}: ${real.fell - 1} passes failed, the model gives up after ${n - 1}`); return; }
+      count(counts, "passes that fail");
+      if (!follow(STEPS.saysAgain, i, -1, 0)) return;
+      if (!s.workers[i].again) { gaveUp++; count(counts, "passes that give up"); }
+    }
     if (!s.workers[i].again) return;
     if (real.triedAgain) { count(counts, "ends try again by themselves"); follow(STEPS.saysAgain, i, -1); }
     else if (must) fault("again", `W${i}: a post() threw, and the end does not try again`);
@@ -525,6 +553,7 @@ async function walk(built, start, counts, trace) {
     }
   }
 
+  const mayStart = (w) => w.watching && w.box.length > 0 && w.places.filter((p) => p.end === w.end).length < cfg.inflight;
   function compareWorker(i) {
     const m = s.workers[i], w = real.workers[i], end = real.end(i);
     for (const [clause, wants, got] of [["up", m.up, w.up], ["down", m.down, w.down]]) {
@@ -585,13 +614,14 @@ async function walk(built, start, counts, trace) {
     // After a throw a drain() ends, so the model must not start more than that job.
     const one = throws && step === STEPS.drain ? list.find((c) => c.step === STEPS.drain1 && c.at.w === at.w) : undefined;
     if (one !== undefined) ({ name, change, step, at } = one);
-    let failing = -1, failLater = -1;       // which post() of the step throws; which one after a throw of onJob
+    let failing = -1, failLater = -1, more = 0;   // which post() of the step throws; which one after a throw of onJob; how many behind it
     if (s.fails < cfg.fails && rnd(3) === 0) {
       if (throws) failLater = rnd(2);
       else if (step !== STEPS.dispose || cfg.rejoins === 0) {
         const posts = postsOf(change);
         if (posts > 0) failing = rnd(posts);
       }
+      if (step.end === true && rnd(2) === 0) more = Math.min(rnd(6), cfg.fails - s.fails - 1);
     }
     steps.push(name + (failing >= 0 ? ` (post ${failing + 1} throws)` : "") + (throws ? " (onJob throws, if it is called)" : ""));
 
@@ -599,7 +629,10 @@ async function walk(built, start, counts, trace) {
     const was = s, i = step.end === true ? at.w : -1;
     began = []; drains = step === STEPS.drain || step === STEPS.drain1;
     if (!advance(change, failing, i)) return;
-    real.prepare(failing, throws, failLater);
+    if (i >= 0 && !throws && mayStart(s.workers[i])) more = 0;
+    // The caller makes his call again: that is no pass, and does not count as one.
+    if (step === STEPS.saysAgain && failing >= 0) s.workers[i].tries = 0;
+    real.prepare(failing, more, throws, failLater);
     const { value, error } = real.call(() => step.does(real, at));
     count(counts.steps, step.kind);
     const threwInCall = real.threw >= 0;
@@ -634,9 +667,10 @@ async function walk(built, start, counts, trace) {
   if (found === null) compareGivenUp(s);
   // Node reports the rejections of a walk once its microtasks are over.
   await new Promise((over) => { setImmediate(over); });
-  const other = strays.find((x) => x !== BOOM);
+  const other = strays.find((x) => x !== BOOM && x !== NO_POST), ofPost = strays.filter((x) => x === NO_POST).length;
   if (other !== undefined) fault("pass", `comes out of a pass: ${other?.message ?? other}`);
-  if (strays.length !== passThrows) fault("pass", `onJob threw in ${passThrows} passes, and ${strays.length} errors came out`);
+  if (ofPost !== gaveUp) fault("pass", `${gaveUp} passes gave up, and ${ofPost} errors of post() came out`);
+  if (strays.length - ofPost !== passThrows) fault("pass", `onJob threw in ${passThrows} passes, and ${strays.length - ofPost} errors came out`);
   strays.length = 0;
   count(counts, "walks");
   if (trace) { console.log(`     ${JSON.stringify({ ...cfg, ...habits })}`); for (const step of steps) console.log("       " + step); }

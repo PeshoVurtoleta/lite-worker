@@ -61,8 +61,11 @@
 //     all workers, because OWNER is one word per slot: with a count per worker a loss would take the jobs
 //     of other ends too. That is invisible here.
 //   - `done` carries how many places are free. It is 1 unless a post() of done threw before.
-//   - A post() throws at most once in a run (but for f2, see LIMITS). What tries again is one step: a pass
-//     if the engine queues one, else the call that threw, made again by the caller. A main whose post()
+//   - A post() throws at most once in a run (but for f2 and the f5 rows). What tries again is one step: a pass
+//     if the engine queues one, else the call that threw, made again by the caller. Both count towards the
+//     four that may fail in a row, in the engine only the passes do. A pass that gave up tells the user: he may
+//     call watch() then, and the way out of `stuck` may need it. A run has a last throw, so an end that would
+//     try for ever is not seen here. A main whose post()
 //     threw tries again at its next push(), join(), message or loss: one step too. The posts of hello,
 //     end and join() do not throw here, and that of `left` only in the limit leavef: a new end behind it
 //     would be a second end beside the lost one, which no row has.
@@ -161,7 +164,13 @@ const PRESETS = {
   fhw1k: { workers: "hw", inflight: 1, kills: 1, fails: 1 },
   // limits: see LIMITS
   leavef: { inflight: 1, leaves: 1, fails: 1 },
+  // more than one post() throws. Five of them: that of a call or a message, and those of the four passes behind it
   f2: { workers: "w", jobs: 1, inflight: 1, fails: 2 },
+  f5: { workers: "w", jobs: 1, inflight: 1, fails: 5 },
+  f5u: { workers: "w", jobs: 2, inflight: 2, unwatches: 1, rewatch: 1, fails: 5 },
+  f5t: { workers: "w", jobs: 2, inflight: 2, throws: 1, fails: 5 },
+  f5h: { workers: "h", jobs: 2, inflight: 1, unwatches: 1, fails: 5 },
+  f5w: { jobs: 2, inflight: 1, fails: 5 },
 };
 
 const VARIANTS = {
@@ -202,6 +211,8 @@ const VARIANTS = {
   doneForgotten: "a done whose post() threw is not said again",
   backForgotten: "a job whose way back threw is not sent again",
   wantForgotten: "a want whose post() threw is taken for said",
+  noRetry: "a pass whose post() threw is not made again",
+  gaveUpWatches: "the fourth pass in a row that fails tells nobody, and the end goes on watching",
   // harmless
   stopLast: "stop goes out after the jobs that go back",
   // the check asks for more than the contract gives
@@ -224,6 +235,7 @@ const PINS = {
   hh1g0: [16014, 43096], x1: [7382, 21332], xw1: [68326, 256942], xw2: [225994, 903688], xw1k: [221014, 770262],
   oneH: [615, 1656], rejH: [745, 1758], hrejH: [1511, 3539], hw1H: [2860, 7632], f1: [354, 725], fw1: [5601, 16997],
   fw2u: [28035, 100605], fh2u: [3748, 9486], fhw1u: [56200, 179128], fhw2t: [102136, 363087], fhw1k: [16372, 41572],
+  f2: [62, 80], f5: [161, 215], f5u: [16661, 50364], f5t: [19568, 61489], f5h: [8994, 21390], f5w: [8872, 23426],
 };
 // Over about a second each: only with --long.
 const LONG = ["leavek", "givel", "h2rej", "hw2t", "hw2r", "hw2u", "hw2ut", "hww1g1", "hww1k", "hh2u", "xw2", "xw1k"];
@@ -274,6 +286,9 @@ const BROKEN = [
   ["doneForgotten", "f1", "waits", 91, 129],
   ["backForgotten", "fh2u", "stuck", 3874, 9628],
   ["wantForgotten", "fw1", "waits", 512, 995],
+  // The end watches, asks for nothing, and nobody hears of it.
+  ["noRetry", "f2", "waits", 31, 34],
+  ["gaveUpWatches", "f5", "waits", 93, 113],
   // Only a worker that is driven by drain() without a watch shows these three. With watching ones they pass, a drain() beside the watch
   // included: the runs are those of the design (wantOnceEver adds a note of its own, so a few states more).
   ["wantOnceEver", "unwr", "", 18872, 69034],
@@ -285,7 +300,7 @@ const BROKEN = [
   ["stopLast", "unwr", "", 21532, 78071],
   ["coarse", "kill2", "", 70992, 251831],
 ];
-// The design itself, red on purpose. Where the check asks for more than the contract gives: a limit shown by a run. The last one is a fault.
+// The design itself, red on purpose. Where the check asks for more than the contract gives: a limit shown by a run.
 const LIMITS = [
   // C-31: a worker driven by drain() that stops calling it keeps what is in its box, beside a free one that watches,
   ["strictInbox", "hw1k", "inbox", 1315, 2574],
@@ -295,10 +310,6 @@ const LIMITS = [
   ["strictThrown", "hh2t", "stuck", 33068, 109044],
   // A `left` whose post() throws: the caller of dispose() gets the error, main learns of it by terminate() alone.
   ["", "leavef", "stuck", 8439, 23440],
-  // A KNOWN FAULT of the engine, to be fixed there, not a limit. The post() of want throws twice, for the message with the id and in the
-  // pass that tries again: no caller hears of it, and the end goes on watching and asks for nothing until its next own call. When the
-  // engine is fixed and the rule here follows, this row passes, and the table is red until its pin moves to PINS.
-  ["", "f2", "waits", 31, 34],
 ];
 
 // messages of a worker, then those of main
@@ -308,6 +319,7 @@ const RUNS = 1, SENT = 2, THREW = 3;        // how far a started job is; STAYS: 
 const STAYS = 4;
 const NOTHING = 0, DRAINS = 1, WATCHES = 2; // what the user of an end has asked it for last
 const NONE = 9;                             // no job
+const TRIES = 4;                            // so many passes in a row may fail, the last one gives up
 
 class Found { constructor(kind, text) { this.kind = kind; this.text = text; this.last = ""; } }
 class Refused {}                            // what a post() throws
@@ -328,6 +340,7 @@ function explore(presetName, variant) {
     watching: kind !== "h", wanting: false, // what the end believes it is to do
     asked: false, freed: 0, back: NONE,     // main has heard want; places and a job main has not heard of
     again: false,                           // a post() threw: a pass, or the caller, tries again
+    tries: 0,                               // so many have failed in a row
     everAsked: false,                       // only for wantOnceEver
     box: [], places: [],                    // jobs that have not started; { job, phase, end } of those that have
     up: Array(cfg.hellos).fill(message(HELLO, 1)), down: [],
@@ -339,6 +352,7 @@ function explore(presetName, variant) {
     // Facts. The steps write them, the verdicts read them, no rule does.
     asks: kind === "h" ? NOTHING : WATCHES,
     silent: false,                          // its user never calls drain() again
+    warned: false,                          // its user got the error of a pass that gave up, and has not called it since
     has: 0,                                 // bits: jobs that went out to it and did not come back
   });
   const newState = (ranks) => ({
@@ -523,6 +537,20 @@ function explore(presetName, variant) {
     for (const p of w.places) if (p.phase === THREW) p.phase = RUNS;
     if (w.id !== 0) want(w);
   }
+  // What is unsaid, once more. True: it has given up, and the error comes out.
+  function pass(w) {
+    w.again = false;
+    try { if (w.watching) want(w); else flush(w); w.tries = 0; } catch (x) {
+      if (!(x instanceof Refused)) throw x;
+      if (is("noRetry")) return false;
+      if (++w.tries < TRIES) { w.again = true; return false; }
+      w.tries = 0;
+      if (is("gaveUpWatches")) return false;
+      w.watching = w.wanting = false;
+      return true;
+    }
+    return false;
+  }
   function done(w, k) {
     const [p] = w.places.splice(k, 1), over = w.left || p.end !== w.end;
     if (over && !(is("staleDone") && w.id !== 0)) return;
@@ -531,7 +559,7 @@ function explore(presetName, variant) {
     flush(w);
   }
   function dispose(w) {
-    w.left = true; w.watching = w.wanting = w.asked = w.again = false; w.freed = 0; w.back = NONE; w.box = [];
+    w.left = true; w.watching = w.wanting = w.asked = w.again = false; w.tries = 0; w.freed = 0; w.back = NONE; w.box = [];
     w.places = w.places.filter((p) => p.phase !== THREW);
     if (!is("wantBeforeId")) w.id = 0;
     if (!is("leaveSilent")) post(w.up, message(LEFT, w.end));
@@ -549,7 +577,7 @@ function explore(presetName, variant) {
   const mayStart = (w) => w.watching && w.box.length > 0 && held(w) < inflight;
   const threw = (w) => w.places.some((p) => p.phase === THREW && p.end === w.end);
   const mayDrain = (w) => (w.kind !== "w" || w.asks === WATCHES) && !w.left && !w.silent;
-  const mayWatch = (w) => w.kind !== "h" && w.asks !== WATCHES && !w.left && !w.silent && (cfg.rewatch === 1 || threw(w));
+  const mayWatch = (w) => w.kind !== "h" && w.asks !== WATCHES && !w.left && !w.silent && (cfg.rewatch === 1 || threw(w) || w.warned);
 
   function stepMain() {
     for (let job = 0; job < jobs; job++) if (has(s.givenUp, job) && !is("givenSilent")) {
@@ -580,14 +608,11 @@ function explore(presetName, variant) {
       step(`${name} ends by itself`, on((v, n) => { n.kills++; die(v); }), true);
     }
     if (w.down.length > 0) step(`${name} gets ${WORD[w.down[0].type]} ${w.down[0].type === ID ? w.down[0].id : w.down[0].about}`, on(gets));
-    if (w.again) step(`${name} tries again to say what is unsaid`, on((v) => {
-      v.again = false;
-      unlessRefused(() => { if (v.watching) want(v); else flush(v); }, () => {});
-    }));
+    if (w.again) step(`${name} tries again to say what is unsaid`, on((v) => { if (pass(v)) { v.asks = NOTHING; v.warned = true; } }));
     if (mayStart(w)) step(`${name} starts job ${w.box[0]}`, on((v) => { call(v, () => { start(v); }); }));
     if (mayDrain(w)) {
       const beside = w.asks === WATCHES;     // a watch has to do without it
-      const drains = (max) => on((v) => { call(v, () => { drain(v, max); if (v.id !== 0 && !beside) v.asks = DRAINS; }); });
+      const drains = (max) => on((v) => { v.warned = false; call(v, () => { drain(v, max); if (v.id !== 0 && !beside) v.asks = DRAINS; }); });
       step(`${name} drain()`, drains(jobs), beside);
       if (w.places.filter((p) => p.phase === THREW).length + w.box.length > 1) step(`${name} drain(1)`, drains(1), beside);
       if (!beside) step(`${name} never drains again`, on((v) => { v.silent = true; }), true);
@@ -606,9 +631,9 @@ function explore(presetName, variant) {
       n.unwatches++; v.asks = NOTHING;
       call(v, () => { wantNoMore(v); });
     }), true);
-    if (mayWatch(w)) step(`${name} watch()`, on((v) => { v.asks = WATCHES; call(v, () => { watch(v); }); }));
+    if (mayWatch(w)) step(`${name} watch()`, on((v) => { v.asks = WATCHES; v.warned = false; call(v, () => { watch(v); }); }));
     if (!w.left && s.leaves < cfg.leaves) step(`${name} dispose()`, on((v, n) => {
-      n.leaves++; v.asks = NOTHING; v.silent = false;
+      n.leaves++; v.asks = NOTHING; v.silent = v.warned = false;
       unlessRefused(() => { dispose(v); }, () => {});
     }), true);
     if (w.left && s.rejoins < cfg.rejoins) step(`${name} makes a new end`, on((v, n) => {
@@ -620,8 +645,8 @@ function explore(presetName, variant) {
   // A call of the user's code, or a pass: when a post() throws in it, it is made again.
   function call(w, fn) { unlessRefused(fn, () => { w.again = true; }); }
   function die(w) {
-    w.run = 2; w.end = 0; w.id = 0; w.left = w.watching = w.wanting = w.asked = w.again = w.silent = w.everAsked = false;
-    w.freed = 0; w.back = NONE; w.box = []; w.places = []; w.asks = NOTHING;
+    w.run = 2; w.end = 0; w.id = 0; w.left = w.watching = w.wanting = w.asked = w.again = w.silent = w.warned = w.everAsked = false;
+    w.tries = 0; w.freed = 0; w.back = NONE; w.box = []; w.places = []; w.asks = NOTHING;
   }
 
   // --- the verdicts on a state
@@ -671,7 +696,7 @@ function explore(presetName, variant) {
   // --- equal states become one: what nothing that comes later can tell apart is made the same
   function normalize(n) {
     for (const w of n.workers) {
-      if (w.again && !owes(w)) w.again = false;
+      if (w.again && !owes(w)) { w.again = false; w.tries = 0; }
       if (w.run === 2 || (w.left && n.rejoins === cfg.rejoins)) w.down = [];
       if (w.gone) { w.known = 0; w.ids = 0; }
     }
@@ -680,9 +705,9 @@ function explore(presetName, variant) {
   const channel = (list) => { let r = ""; for (const m of list) r += digits(m.type, m.about, m.id); return r + "|"; };
   function workerKey(w) {
     let r = w.kind + digits(
-      w.rank, w.run, w.end, w.id, w.freed, w.back, w.asks, w.known, w.ids, w.given, w.out, w.results, w.owns, w.has,
+      w.rank, w.run, w.end, w.id, w.freed, w.back, w.asks, w.known, w.ids, w.given, w.out, w.results, w.owns, w.has, w.tries,
       w.left | w.watching << 1 | w.wanting << 2 | w.asked << 3 | w.again << 4,
-      w.everAsked | w.gone << 1 | w.on << 2 | w.wants << 3 | w.silent << 4, ...w.box) + "|";
+      w.everAsked | w.gone << 1 | w.on << 2 | w.wants << 3 | w.silent << 4 | w.warned << 5, ...w.box) + "|";
     for (const p of w.places) r += digits(p.job, p.phase, p.end);
     return r + "|" + channel(w.up) + channel(w.down);
   }
