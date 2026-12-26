@@ -30,7 +30,7 @@
     "bench:mailbox": "node bench/mailbox-ab/run.mjs",
     "torture": "node --expose-gc test/torture.mjs",
     "orders": "node test/torture/mb-orders.mjs --long",
-    "model": "node test/tools/mq-model.mjs && node test/tools/mq-model-fallback.mjs",
+    "model": "node test/tools/mq-model.mjs && node test/tools/mq-model-fallback.mjs && node test/tools/mq-replay.mjs",
     "import-audit": "node test/tools/import-audit.mjs",
     "browser": "node test/browser/run.mjs",
     "suite-run": "suite-run ."
@@ -53,6 +53,9 @@
     "seqlock",
     "atomics",
     "sharedarraybuffer",
+    "mpmc",
+    "job-queue",
+    "mailbox",
     "offscreencanvas",
     "transfercontroltooffscreen",
     "esm",
