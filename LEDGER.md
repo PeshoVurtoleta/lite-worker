@@ -59,6 +59,8 @@ B42, C33, C34, D46, D47 and F40 to F42 come from the hand-backs of wave 10 lanes
 B43, B44, C35 to C39, D48 to D50, the updates of C3, C33 and D7 and the closing of F40 and F41 come from the hand-backs of wave 10 lanes U4 (264bf81, 6c0c679,
 bf69be2) and T5 (8d59311); F43 and F44 from the same two, open; the run of F42 from lane D12; A36 to A38, C40, D51, E24 to E26 and the update of A4 from the design
 of M5 (wave 9, lanes M and MP); folded in by lane D12 (2026-12-25).
+C41 to C45, D52 to D54, F45, F46 and the updates of C35, D48, F43 and F44 come from the hand-backs of wave 10 lanes T6 (73fa709), BR (0f33f44) and U4c (parked, not
+committed); folded in by lane D13 (2026-12-26).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -90,7 +92,7 @@ plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
   the entry says "no provenance in the source". "By reading" means nothing was run.
 - Unless an entry says otherwise the host is one Apple M4 Pro with Node v26.8.2. No mailbox number
   here covers a browser, except the runs in A14 (Safari 27.2, Chrome 158, Firefox 153.0), B19
-  (Chromium 151) and E2 (Chromium 156). A number from Node 22 / 24 or another CPU appears only where
+  (Chromium 151), E2 (Chromium 156), D53 and D54 (Chromium 151, Firefox 153). A number from Node 22 / 24 or another CPU appears only where
   its entry names that host (e.g. the "Hosted, 2026-12-14" paragraphs of B7, D11 and D12). Timings are REPORTED: they gate nothing.
   Correctness only: the three test files passed at ba40d8d on Linux arm64 with Node v22.23.5 and
   v24.23.0 (140 of 140 on each, two runs each, 2026-12-13).
@@ -1591,8 +1593,9 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 
 **Trap.** `maxMajorsPerKOp: 0` stood beside the byte limit in several retention gates and could never fail: the counts of the collections reach the profiler after the reading is over, so it always read 0.
 **Evidence.** 2026-12-25, wave 10 lane U4, while it repaired the red Linux job (D49). Taken out of two checks of `test/mpmc-fallback.test.js` in bf69be2. Still there at bf69be2: `test/torture.mjs:97`, `test/torture/mailbox-alloc.mjs:194`, `bench/gc-gate.mjs:79` and `:106` (round 5, lane T6).
+**Closed** in 73fa709 (2026-12-25): the limit is out of all four. It could not fail: an op that calls gc() passed, with 108 major collections in the run. "0 major" is judged where nothing is allocated, by the GC lanes of T6, M9 and M15, whose events are read after they have arrived.
 **Verdict.** A limit needs a control of its own that is red because of that limit. A control that is red through the byte limit says nothing about the one beside it. Laws 4 and 5.
-**Source.** `.handoff/m5/U4/NEXT-U4.md`, last section.
+**Source.** `.handoff/m5/U4/NEXT-U4.md`, last section; `.handoff/m5/U5/NEXT-U5b.md`, task 4.
 **Reopen only if:** a control that keeps no byte and forces a major collection turns the gate red.
 
 ### C36. A fix with two halves, and checks for only one
@@ -1635,6 +1638,47 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 **Verdict.** Each is held by one scripted order, not by a rate. By reading `test/`, not run for this entry: `markFirst` by check `a2SameTicket` in `test/mpmc-recovery.test.js`, check `secondGen` in `test/mpmc-worker.test.js` and row "mark moves" of torture tier M12 (`test/torture/mq-script.mjs`); `unwatchKeeps` by check `a2Unwatch` in `test/mpmc-fallback.test.js`, its row in `test/mpmc-fallback-mutants.test.js`.
 **Source.** `.handoff/m5/SPEC.md`, GATE RULES.
 **Reopen only if:** one of these checks passes its variant.
+
+### C41. A window that does not prove which branch it ran
+
+**Trap.** Tier M15 (allocation of `mpmc()`) has a window in which every job ends later, by done(). In its first form nothing in the window said so: with that branch swapped for the plain one, all readings stayed good.
+**Evidence.** 2026-12-25, review round 1 of M15, blinded row `r-asyncissync`: "async" passes on all 5 isolates while it runs the sync op (`.handoff/m5/U5/T6/review/M15-out/logs/blind.log`).
+**Verdict.** Closed in 73fa709: each worker counts its done() calls, 51,000 before the result and 51,000 after it in the async window and none in the others, and the GC rows count that each op took its branch. A gate that reads "nothing happened" needs a count of what did happen. Laws 4 and 5.
+**Source.** `test/torture/mq-alloc.mjs`, header "Pins"; `.handoff/m5/U5/NEXT-U5b.md`.
+**Reopen only if:** the async window passes without a done().
+
+### C42. A test's ledger that is fed by the engine's own message moves with the fault
+
+**Trap.** Tier M14 keeps a ledger of jobs, ends and places and compares the queue with it after every event. Its count of the places in use went down when the worker's `done` message arrived. An engine that sends `done` too early moves the ledger as well, and both agree.
+**Evidence.** 2026-12-25, review round 1 of M14: the variant `asyncDoneAtOnce` (a job that goes on after onJob frees its place at once) passed the tier; tier MF and four unit tests were red (`.handoff/m5/U5/T6/review/M14-out/mut1.log`, `surv.log`).
+**Verdict.** Closed in 73fa709: the worker counts its own open jobs and says when it has more than places. For each word that a verdict reads, ask who writes it. Laws 4 and 5.
+**Left.** Three edits of mode "transfer" pass MF and the unit tests: `doneSaysOne` (two places are freed, the message says one), `oneEndDies` (only the first end of a lost handle counts for maxReissues), `passFlushOnlyWatching` (an end that does not watch does not try an owed `back` again by itself). M14 passes the last two. On `doneSaysOne` it stops with "source drifted" (the edit is in the text of one of its anchors); by its header no `done` for more than one place comes there, so its rows would not see it. Open at 0f33f44.
+**Source.** `.handoff/m5/U5/NEXT-U5b.md`, Open items; the edits in `.handoff/m5/U5/T6/review/M14-out/`.
+**Reopen only if:** a verdict of M14 rests on a word that only the engine writes.
+
+### C43. A control that was red only when the timing helped
+
+**Trap.** The control `asyncDoneAtOnce` of tier M14 first ran in the plain load. There the fault shows only when a worker gets a further job while the earlier ones still run, and the event loop decides that.
+**Evidence.** 2026-12-25, wave 10 lane T6, 28 runs: red each time, but after anything from 3 to 155 of 300 settled jobs (`.handoff/m5/U5/T6/work/M14/runs2/`). In a load of its own, `C_SLOW` in `test/torture/mq-fallback.mjs`, 31 runs: after 0 to 5 (`runs3/`).
+**Verdict.** A control that is red in every run so far can still be red by luck. How far the run got before it was red shows it: a wide spread is timing. Law 4; compare C40.
+**Source.** `.handoff/m5/U5/NEXT-U5b.md`, LEDGER candidates.
+**Reopen only if:** (a rule, nothing to reopen).
+
+### C44. The proof of a jam needs two words of the memory, not one
+
+**Trap.** C5-r runs a build whose claim is racy on purpose. Now and then it jams the ring before a job runs twice, and such a run may be counted as "retired" only with proof in memory. "The cell at DEQ is not published" looks like that proof, but a ring that is simply drained shows the same: its next cell is not published either.
+**Evidence.** By reading, and held by canned reports of the self-check: DEQ 98, ENQ 100, seq 102 is "stuck"; DEQ 100, ENQ 100, seq 100 and 102 are INVALID, and so is a published cell at DEQ (`test/torture/mq-firing.mjs`). A host that stopped the workers, a lost wake and a job claimed and never run, 4 runs of each on real threads, 2026-12-25: INVALID.
+**Verdict.** The proof is both: DEQ is not ENQ, and the seq of the cell at DEQ is not DEQ + 1. It is read after the threads have ended. For a proof by state, list the healthy states that look the same.
+**Source.** `.handoff/m5/U6/NEXT-BR.md`, unit B and item 7; decisions/0003 T-06.
+**Reopen only if:** the correct build leaves such a state.
+
+### C45. A scene for a duplicate ticket that never claimed the duplicate
+
+**Trap.** Checks of done() with one ticket held twice need a worker that has claimed both. With fewer places than jobs the second claim never happens, and the check passes on any engine.
+**Evidence.** By the hand-back of wave 10 lane U4c, 2026-12-25: the scene had 3 places and needs 4. No log of it was found, and the tests are parked, not reviewed.
+**Verdict.** A scene first shows that it is set up (here: how many jobs are held), then judges. Same class as C25 and C41.
+**Source.** `.handoff/m5/U4c/NEXT-U4c.md`, "For other lanes".
+**Reopen only if:** (a rule, nothing to reopen).
 
 ---
 
@@ -2218,7 +2262,7 @@ The variants that bump with a load and a store are red: main's two in `test/mpmc
 ### D48. A loop can throw the stack-limit error, although nothing is called in it
 
 **Trap.** Code was made safe at the stack limit by the rule "no call between the writes that belong together". V8 also checks the stack at the back edge of a loop, so a loop without any call can be left between two turns.
-**Evidence.** 2026-12-25, wave 10 lane U4, mpmc() without shared memory, the loop that takes back the jobs of a lost end. Check A12, whole test file, cold code: red in 7 of 10 runs on Node v24.22.1 before; after, in 0 of 30 (10 each on v24.15.0, v24.22.1, v26.8.2; one of the 30 was red in another check, A5 tracker.size(), not explained). With a name filter it did not show. Seen on v24.15.0 and v26.8.2 too. A probe that throws between two turns of each loop, by a change of the text, needs no luck: 114 of its cases red before, 0 of 828 after.
+**Evidence.** 2026-12-25, wave 10 lane U4, mpmc() without shared memory, the loop that takes back the jobs of a lost end. Check A12, whole test file, cold code: red in 7 of 10 runs on Node v24.22.1 before; after, in 0 of 30 (10 each on v24.15.0, v24.22.1, v26.8.2; one of the 30 was red in another check, A5 tracker.size(), not explained). With a name filter it did not show. Seen on v24.15.0 and v26.8.2 in other runs (`.handoff/m5/U4/OPEN-ITEMS.md`); in these runs the old build was red in 0 of 10 on each. A probe that throws between two turns of each loop, by a change of the text, needs no luck: 114 of its cases red before, 0 of 828 after.
 **Verdict.** The rule is "no call and no loop". A flag that says "done" is written after the loop, and a call that was cut short can be made again. Mode "transfer" holds it (6c0c679); shared mode does not yet: F44.
 **Source.** `.handoff/m5/SPEC.md` A13; `.handoff/m5/U7/evidence/d48-ten.log`; `.handoff/m5/U4/review-1/edge.mjs`; `test/mpmc-fallback.test.js`, A12.
 **Reopen only if:** a text in this engine rests on "it has no call, so it cannot throw".
@@ -2247,6 +2291,31 @@ The variants that bump with a load and a store are red: main's two in `test/mpmc
 **Verdict.** Read the trace before believing a FAIL, and re-run after a fix. The old behaviour stays as the control `markWriteSealed` (red on `kill2s`, 201,374 states): after the seal, main writes nothing into that job table.
 **Source.** `.handoff/lanes-w9/M/PROPOSAL.md` P1; `.handoff/lanes-w9/M/NEXT-M.md`; `.handoff/lanes-w9/M/probes/p1-model.mjs`.
 **Reopen only if:** the engine writes a sealed job table.
+
+### D52. In code that is not optimized yet, a gate on collections counts numbers
+
+**Trap.** A gate that wants 0 collections runs its op 4,000,000 times with the JIT on. Until V8 has optimized the op, reading a float from a typed array makes a number object of 16 B. That can be the test's own check, or the engine's copy loop. A slow compiler thread makes the window red with nothing wrong.
+**Evidence.** 2026-12-25, wave 10 lane T6, one run each with `--concurrent-recompilation-delay`. The frame row of T6 read back f32 values in its check: red on Node v22.23.4 at 100 ms (14 minor collections), on v22.23.4 and v24.22.1 at 500 ms (62; 7 on main); green at 20 ms on v22, v24 and v26 (`.handoff/m5/U5/T6/review/A-out/run2.log`). With the check changed: 0 at 0, 100 and 500 ms (`run5.log`).
+**Left.** The rows of tier M9 with an f64 lane go red at 100 and 500 ms too, on the unbroken engine: push() reads each f64 element as a number in its copy loops. For `mpmc()` that is 128 B per job of 4 words, twice 16 B an element, until the loop is optimized, 0 afterwards; i32 makes none. Garbage, nothing is kept. Without the flag no run was red.
+**Verdict.** Run a new gate on collections once with that flag at 100 and 500 before it lands. A check inside the window compares integers. M15 has no f64 row, because it would judge how fast V8 compiles.
+**Source.** `.handoff/m5/U5/NEXT-U5b.md`; `test/torture/mq-alloc.mjs`, "What it cannot see".
+**Reopen only if:** such a row is red without the flag.
+
+### D53. A browser row that ends while its workers still start loses the page
+
+**Trap.** Playwright's Firefox can lose the whole page when a worker is ended while another one starts. The row then says "the page crashed", which reads like a fault of the engine.
+**Evidence.** 2026-12-25, review of wave 10 lane BR, Firefox 153, control "watch() always says no" of the row "every job once", which ends at its first look: 17 of 200 runs lost the page. With all three workers up before anything is judged: 0 of 200 (`.handoff/m5/U6/BR/A/review-1/tmp/logs/m8.log`).
+**Verdict.** A row judges, and ends, only when every worker that it started has answered. When `ctx.mpmc()` itself throws the page can still be lost: red either way, only the text is wrong.
+**Source.** `.handoff/m5/U6/NEXT-BR.md`, unit A; `test/browser/rows.mjs`.
+**Reopen only if:** a page is lost with all workers up.
+
+### D54. "300 looks" were timer ticks, not answers
+
+**Trap.** The browser rows for `mpmc()` give up when nothing new comes in 3 s and in 300 looks, so that a slow host is not taken for a queue that stopped. In two rows a look was a timer tick of the page. The page ticks on while the worker is held up.
+**Evidence.** 2026-12-25, the same review: with a worker held up for 4 s and the engine unbroken, the row "a dead worker's late writes" was red in Chromium and Firefox, "ran 0 of 8 jobs" (`.handoff/m5/U6/BR/A/review-1/tmp/logs/m5.log`). After the fix it is green with the same 4 s (`m7.log`).
+**Verdict.** A look counts only when it is a round trip with every worker that the row waits for. A worker in an endless task answers nothing: that row waits without a count. A test of the give-up rule holds up the worker, not the page.
+**Source.** `.handoff/m5/U6/NEXT-BR.md`, unit A; the comment at `JOBS` in `test/browser/rows.mjs`.
+**Reopen only if:** a correct engine is red because a worker was slow.
 
 ---
 
@@ -2996,7 +3065,7 @@ FIXED in 264bf81: see B44.
 **Found.** 2026-12-24, wave 10 lane T5, engine 9ec45e31, shared mode; the line is unchanged in c280b291. mpmc() is unreleased.
 **What happens.** A worker with a job whose handler threw is woken for a new job. It delivers the old one first and passes the wake on only when that handler has returned. Until then the new job lies in the ring beside a free, sleeping worker. Nothing is lost and nothing runs twice.
 **Evidence.** 2026-12-24, real threads, 3 of 3 runs (`.handoff/m5/U5/work/B2/x1.log`).
-**State.** OPEN at bf69be2. RULED 2026-12-24 "Fix it": round 5, lane U4c, with the tried fix of `.handoff/m5/U5/BATON-FIX.md`.
+**State.** OPEN at 0f33f44. RULED 2026-12-24 "Fix it", with the tried fix of `.handoff/m5/U5/BATON-FIX.md`. Round 5 did not reach it (it stands on the fix of F44); round 6, lane U4d.
 **Gate of a fix.** the other worker is notified before the handler runs again; red on 9ec45e31.
 **Source.** `.handoff/m5/U5/BATON-FIX.md`; C39.
 **Reopen only if:** (open).
@@ -3006,7 +3075,32 @@ FIXED in 264bf81: see B44.
 **Found.** 2026-12-25, wave 10 lane U4, from D48. Older than that unit (a81ca0b). mpmc() is unreleased.
 **What happens.** The commit of a recovery was built on "no call in it, so it cannot throw", but it is made of loops. Cut in the one that frees settled slots, the retry frees them a second time, and two jobs get one slot: a wrong payload. Other loops: an end never gets a later memory, or a claimed job is lost to its worker.
 **Evidence.** 2026-12-25, a throw put in between two turns of a loop: "TWO JOBS IN SLOT 1", and "not settled 3, workers 0" (`.handoff/m5/U4/review-1/shared-edge.mjs`, `r3b.txt`). Whether V8 cuts there by itself was not seen; it was for a loop of the same shape in mode "transfer" (D48).
-**State.** OPEN at bf69be2: round 5, lane U4c, `.handoff/m5/U4/U4c-BRIEF.md`.
+**More of it (2026-12-25, lane U4c).** A probe that cuts every call, callback entry and loop of the shared text, one at a time: 1,343 of 6,600 cases red on c280b291 (`.handoff/m5/U4c/cuts-before4.txt`). Found that way: a join() cut short took another, healthy end off the list; a worker that leaves was forgotten; a `left` after a cut dispose() opened the queue again; a claim was cut before its OWNER word. And a job's finished mark and its free place were written in two steps: a cut between them gives a wrong payload. A mark and its bookkeeping are one step, or the retry must be able to tell. Also there, by reading: a cut in the brand check of onGen() is taken for "memory", and the end refuses for good.
+**State.** OPEN at 0f33f44. A fix was built (0 of 7,248 cases red, `cuts-a1.txt`) and is parked: its review found F45. Round 6, lane U4d.
 **Gate of a fix.** shared-edge.mjs and a probe over every loop of the shared text: no job lost, none twice, no slot on two lists.
 **Source.** `.handoff/m5/U4/OPEN-ITEMS.md`, "NEW CLASS".
+**Reopen only if:** (open).
+
+### F45. mpmc(): a late `lw:mq:end` can end the end of a new worker
+
+**Found.** 2026-12-25, review of wave 10 lane U4c. mpmc() is unreleased.
+**What happens.** The message names the end it is for by the queue's id and by k, the number of the end in its thread. After terminate() and spawn() the new worker's end has the same k. An `lw:mq:end` that is still owed to the old one ends the new one for good, and nothing tells the caller. No "no call" and no "no loop" rule helps here: the message outlives the thing it names.
+**Evidence.** 2026-12-25, main's dispose() cut at one point, then terminate(), spawn() and a new join() (`.handoff/m5/U4c/review-a/r/h1.base.txt`, `h1.head.txt`), red cases:
+- on c280b291: shared 132 of 316, "transfer" 269 of 292; a failed join() cut in its catch, shared, 16 of 600;
+- on the parked fix of F44: 136 of 324, 208 of 308 and 25 of 664.
+On the real stack, shared mode, warm Node 22, dispose() left the queue off the handle and the end untold in 32 of 108 cuts on c280b291 and in 8 of 150 on the parked fix (`ds.base.warm.22.txt`, `ds.head.warm.22.txt`); a new end was not tried there. The parked fix has a third way that needs no stack limit: a post() of `lw:mq:end` that terminates its own handle and then throws.
+**Tried.** A number per join, carried by `gen` and `end`; an end hears only its own: 0 red in all four rows (`h1.proto.txt`). A prototype, not reviewed.
+**State.** OPEN at 0f33f44. Round 6, lane U4d, `.handoff/m5/U4c/BRIEF-5-tag.md`.
+**Gate of a fix.** h1.mjs reads 0 red in its four rows, and the third way as a test in both modes.
+**Source.** `.handoff/m5/U4c/NEXT-U4c.md`, Blocker B1.
+**Reopen only if:** (open).
+
+### F46. mpmc() without shared memory: an end whose request for jobs fails twice never asks again
+
+**Found.** 2026-12-25, by the model of wave 10 lane BR (preset `f2`), then on the engine c280b291. Mode "transfer" only. mpmc() is unreleased.
+**What happens.** The post() of `lw:mq:want` throws twice in a row, first when the end hears from main, then in the pass it had queued. The second error is swallowed and nothing is queued any more. `watching` and `attached` stay true, `workers` stays 1, and the end gets no job until it calls watch() again (run) or drain() (by reading). No job is lost: they stay `pending`.
+**Evidence.** 2026-12-25, a script on the engine (`.handoff/m5/U6/BR/C/tmp/limits.log`): want throws once, 1 of 1 jobs ran; twice, 0 of 1, and 1 after another watch().
+**State.** OPEN at 0f33f44. RULED 2026-12-25 "Fix it later (Recommended)": after the stack-limit unit, before the docs and the release (round 6, lane U4d). The model pins `f2` as a known fault; the pin moves with the fix.
+**Gate of a fix.** red on c280b291; throws 1, 2, 3 times and always; watch() and drain(). A post() that always throws must not queue passes for ever.
+**Source.** `.handoff/m5/U6/BR/ENGINE-want-twice.md`; `test/tools/mq-model-fallback.mjs`, LIMITS.
 **Reopen only if:** (open).

@@ -854,8 +854,8 @@ export interface MpmcQueue {
   /**
    * Slots of settled jobs that push() cannot use yet: a worker still reads the job,
    * or has not taken it from the ring (it then still runs). One that never falls: no
-   * worker takes jobs, or one did not call {@link MpmcWorker.done}. Always 0 in mode
-   * `"transfer"`.
+   * worker takes jobs, or one did not call {@link MpmcWorker.done} or did not go on
+   * after its onJob threw. Always 0 in mode `"transfer"`.
    */
   readonly held: number;
   /** settle() calls that returned false. */

@@ -162,7 +162,7 @@ From `RESEARCH.md` section 3:
   22 / 24 / 26; the shipped-API tests alone on Node 18. Of three quick pushes to
   `main` the middle one may not run: GitHub keeps one waiting run per group.
 - `.github/workflows/nightly.yml`: the long lanes, each night and by hand, never a
-  required check. Firing rates of C1-r, C2-r and C10-r (REPORTED), 20 passes of
+  required check. Firing rates of C1-r, C2-r, C10-r and C5-r (REPORTED), 20 passes of
   torture tier FT on macOS (arm64), and `npm run orders` on both runners.
 - Neither gates a STATISTICAL claim, and nothing else does: every timing number of this
   package is REPORTED (maintainer, 2026-12-16, Q-T1).
@@ -176,7 +176,7 @@ DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 `test/mpmc-worker.test.js`, `test/mpmc-recovery.test.js`, `test/mpmc-fallback.test.js`,
 `test/mpmc-fallback-mutants.test.js`; 1,496 tests at bf69be2: the count of the gate logs of 2026-12-25, run at
 ff0a7fd; bf69be2 adds no test),
-`npm run torture` (`node --expose-gc test/torture.mjs`, 25 tiers) and `npm run import-audit`
+`npm run torture` (`node --expose-gc test/torture.mjs`, 31 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
 
@@ -202,7 +202,7 @@ M-12; design in decisions/0003:
   gated every run; its real-thread twin gates only after 100/100, measured in
   M3 (M5 for MPMC).
 - Allocation: the lite-gc-profiler retention gate (T6 shape:
-  `maxBytesPerOp: 8`, `maxMajorsPerKOp: 0`) on the SAB steady state, counted on
+  `maxBytesPerOp: 8`; no limit on major collections, LEDGER C35) on the SAB steady state, counted on
   the main isolate and on each worker isolate (in-worker probe); a probe that
   cannot run FAILS. 0 B/message is the target (expected), not the gate
   (superseded: tier M9 gates 0 GC events).
@@ -221,9 +221,8 @@ STATISTICAL tier: none. No timing claim is gated (maintainer, 2026-12-16, Q-T1).
 once per release under `quiet-lock.mjs`, and REPORTED:
 
 - Interleaved A/B against `postMessage`, K rounds, with the host's state.
-- C5-r / C6-r (M5; firing rates, not timing; not measured yet): if they miss 100/100 after
-  tuning, K = 5, HOST exit 2.
-  (2026-12-25, Amendment M5: C6-r is void, there is no bitmap; C5-r is not measured.)
+- C5-r (M5; a firing rate, not a timing): measured, REPORTED (decisions/0003 T-06, 2026-12-25). C6-r is
+  void, there is no bitmap.
 - CPU time reported next to messages/s.
 - A browser run as well as Node.
 
@@ -234,7 +233,7 @@ REPORTED tier:
   (`RESEARCH.md` 7).
 - `Atomics.waitAsync` engine coverage and bytes per arm (engine-owned), with
   provenance.
-- C1-r / C2-r / C10-r firing rates, if they miss 100/100.
+- C1-r / C2-r / C10-r firing rates, if they miss 100/100. C5-r: 99 fired and 1 retired of 100.
 - `npm run suite-run -- --before FROZEN.js --after Worker.js`: V8 bytecode,
   deopt, shape and inlining diffs of the mailbox `push` / `drain` between two
   builds (`bench/lite/mailbox/`). Its verdicts are never a gate.
@@ -261,7 +260,7 @@ in a later minor.
 6. **M5:** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for
    the opt-in lite-worker-pool pull-mode set (M-D2a; the pool builds that set
    in its own session).
-   (2026-12-25, Amendment M5: built on `main`, unreleased. Left: docs, browser rows, audit,
+   (2026-12-25, Amendment M5: built on `main`, unreleased. Left: LEDGER F43 to F46, docs, audit,
    release.)
 7. After M5, an engine unit of its own: `mailbox()` positions wrap at 2^30 (LEDGER F39).
    Beside it a small one: `produce()` inside a `fill()` of its own `frameChannel` (LEDGER F42).

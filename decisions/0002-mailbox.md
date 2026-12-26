@@ -463,7 +463,7 @@ Lanes:
 - **L6** contended: an MPMC tiny ring (N x N) and a 32-slot slab (every slot
   in one bitmap word, `RESEARCH.md` 4.4). DETERMINISTIC.
   (2026-12-25, Amendment M5: the MPMC ring has one pusher, main, so it is 1 x N; there is no
-  MPMC slab. Tier M11, `test/torture/mq-race.mjs`, run by its own command.)
+  MPMC slab. Tier M11, `test/torture/mq-race.mjs`.)
   (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's
   L6 is built since: tier M6, B6a, 2026-12-15.)
 - **L7** respawn: fresh generation, old-gen writes ignored, push after retire
@@ -488,7 +488,8 @@ Lanes:
 - **L8** transfer fallback under the same oracle, including FULL via the
   credit window, plus the spoof control (C8). DETERMINISTIC.
 - **L9** (G6) allocation: the T6 retention gate (`maxBytesPerOp: 8`,
-  `maxMajorsPerKOp: 0`, stabilize; `t6Run()` in `test/torture.mjs`) on EACH isolate:
+  stabilize; `t6Run()` in `test/torture.mjs`; `maxMajorsPerKOp: 0` stood here too and is out
+  since 2026-12-25, it could not fail: LEDGER C35) on EACH isolate:
   main, and every worker through an in-worker probe under the same
   `--expose-gc` process. A probe that cannot run is a FAIL, never 0.
   "0 B/message" stays the design target, labelled expected. DETERMINISTIC.
@@ -516,7 +517,7 @@ Controls (each must make its gate fail):
   with 38 violations and 1,499,772 missing (Apple M4 Pro, Node v26.8.2,
   load ~2.6-2.9, one run, PRELIMINARY).
   (2026-12-25, Amendment M5: gated today by a scripted order, `claimLoadStore` in tier M11; the
-  firing rate of a real-thread C5 is not measured.)
+  firing rate of a real-thread C5 is in decisions/0003 T-06, REPORTED.)
 - **C6** plain read-modify-write instead of CAS on the slab bitmap, in L6
   (real threads, probabilistic; `sab-alloc.mjs` already has a `racy` mode).
   Tier pending M2 firing rate. (SPSC part changed by B5a, 2026-12-15, see 0003 T-02: void for a
@@ -1403,6 +1404,13 @@ in README, llms.txt and CHANGELOG, come with the docs of `mpmc()`.
   (`test/torture/mq-orders.mjs`) assume sequential consistency and report a plain access that no
   Atomics pair orders. Nothing weaker is walked, and no hardware run is built to provoke a
   reordering.
-- The stack limit: open in shared mode (LEDGER F44); engines other than V8 not looked at.
-- Browsers with two real ends (planned).
+- The stack limit: open in shared mode (LEDGER F44). Open too (F45) where it cuts a `dispose()` short
+  (both modes) or a failing `join()` (shared mode), before `terminate()` and `spawn()`. Engines other
+  than V8 not looked at.
+- Mode `"transfer"`, a `post()` of `lw:mq:want` that throws twice in a row: open (F46).
+- Browsers: five rows of `npm run browser` run both real ends in Chromium 151 and Firefox 153
+  (Playwright, 2026-12-25): every job once, an end driven by `drain()`, `terminate()` and `spawn()`,
+  a dead worker's late writes, a ticket value that comes back. They do not see which waiting job an
+  end gets, main's count of places after `done` and `back`, or a wake that is handed on: the Node
+  tests hold these. Safari is not run.
 - Several pushers: main is the only one, so no test on the public build can fail its ENQ CAS.

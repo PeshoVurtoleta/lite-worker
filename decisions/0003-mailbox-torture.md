@@ -33,8 +33,8 @@ Precedents in `test/torture.mjs` that this design reuses (by name since
 - serialized-producer SPLICE and the "source drifted" failure: the T3/T5 seqlock
   control in `t9()`;
 - spoofed handshake plus its positive half: the W-10 control in `t9()`;
-- T6 retention gate, `maxBytesPerOp: 8`, `maxMajorsPerKOp: 0`: `t6Run()`,
-  `T6_LIMITS`;
+- T6 retention gate, `maxBytesPerOp: 8`: `t6Run()`, `T6_LIMITS` (`maxMajorsPerKOp: 0`
+  stood here too; it could not fail and is out since 73fa709, 2026-12-25: LEDGER C35);
 - heap delta after settle over a fixed count (transfer path): "T6 over
   the real thread (transfer mode)" in `t3()`;
 - pinned-handle retention control: the T7 retention control in `t9()`;
@@ -115,8 +115,9 @@ needs it is blocked and M3 must say so.
   wake paths and C10-s. Its own worker entry, mode `wake`. `wakeOk` is in
   mailbox.mjs.
 - `test/torture/mb-firing.mjs` (2026-12-13, a24d22d): the G4 runner (T-06) for
-  C1-r and C2-r, and since 2026-12-15 (B6b) C10-r. NOT part of `npm run torture`.
-  It refuses C6-r (void for an SPSC slab lane, which has no free bits; kept for M5)
+  C1-r and C2-r, since 2026-12-15 (B6b) C10-r, and since 2026-12-25 C5-r (its run and its
+  verdict are in mq-firing.mjs). NOT part of `npm run torture`.
+  It refuses C6-r (void for an SPSC slab lane, which has no free bits)
   with exit 64. (2026-12-25, Amendment M5: void for M5 too, there is no bitmap.) Before every set it
   checks itself: the fault forced by hand on one thread, canned reports, a
   silent, a crashed and a hung child, and the correct build in the mutant's
@@ -208,7 +209,7 @@ process of torture.mjs (T-04).
   `slabRestOk` (popcount at rest) has nothing to count on an SPSC lane and is kept for M5's bitmap, if M5
   builds one. M5 adds the MPMC CAP 4 queue with 4 x 4 threads.
   (2026-12-25, Amendment M5: no bitmap, so `slabRestOk` is void. The MPMC queue of capacity 4 is
-  built with one pusher, main, and 4 workers: tier M11, `test/torture/mq-race.mjs`, own command.)
+  built with one pusher, main, and 4 workers: tier M11, `test/torture/mq-race.mjs`.)
   Built here (B5a): the thread legs of
   test/mailbox-slab-copy.test.js "B5a A1" (36 cells, a producer on a thread); the L6 tier lane is tier M6
   (B6a, 2026-12-15, test/torture/mb-stamp.mjs): id 18, CAP 32, words 2, slotWords 16, i32; record k carries k in every
@@ -326,7 +327,7 @@ process of torture.mjs (T-04).
 - MPMC (M5): CAS TAIL then exit; a consumer that CASes HEAD then exits. The
   layout is D5.
   (2026-12-25, Amendment M5: main is the only pusher, so there is no producer death. Workers die
-  at five steps of a job in tier M13, `test/torture/mq-death.mjs`, own command.)
+  at five steps of a job in tier M13, `test/torture/mq-death.mjs`.)
 - Built (B4, 2026-12-13) as tier M5, forward direction first. The worker keeps
   the SAB of its own outgoing `lw:mb:sab` in a local variable (it wraps its
   transport's `post`); there is no `self.__mbTap`. The raw record holds the
@@ -368,7 +369,8 @@ M-09), so an unpublished partial write is invisible for every interleaving.
   100,000 it is 2.6. The controls keep one Set entry per op (lowest reading
   seen 17.01 B/op; they must read >= 12). `maxMajorsPerKOp` is not judged
   here: measureOps reads its summary before the GC observer runs. The GC
-  lane's major leg holds that rule.
+  lane's major leg holds that rule. (2026-12-25, 73fa709: the limit is gone from every
+  measureOps() gate. "0 major" is judged where nothing is allocated: the GC lanes of T6, M9 and M15.)
 - (2026-12-14) "One reading" is now one JUDGED reading. lite-gc-profiler 1.16.0
   gives no number when the heap ended the window below its start (verdict
   "inconclusive", reason "bracket_inverted"); 1.15.0 called it 0.00 B/op and
@@ -467,11 +469,11 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C3 | SPLICE | `(a-b)\|0` replaced by `<`, run on L3's schedule, single thread (B3-L, 2026-12-13: the push compares are `>>> 0` on A_CACHE and A_WRAP; the `<` mutant is cut from A_WRAP, the HEAD re-read; A_CACHE has C3c) | `oracleOk` (wrap) | DETERMINISTIC |
 | C3c | SPLICE (B3-L, 2026-12-13) | A_CACHE made `if (((t - i32[34]) \| 0) === cap) {`: the HEAD re-read happens only when the copy is exactly CAP behind, so a copy that lags by more (word 34 = 0 beside a TAIL near 2^31) never reloads and an unread record is overwritten | `oracleOk` | DETERMINISTIC |
 | C4 | SPLICE | the FULL return removed | `fullAcctOk` | DETERMINISTIC |
-| C5-s | MODEL (M5) | racy MPMC claim interleaving | `oracleOk` (exactly-once results) | DETERMINISTIC. (2026-12-25, Amendment M5: stands as `claimLoadStore`, a scripted order on an edited `Worker.js`, tier M11; own command) |
-| C5-r | SPLICE (M5) | load + store claim in L6, 4 x 4 | `oracleOk` dup / missing | after G4. (2026-12-25, Amendment M5: rate NOT measured; open) |
+| C5-s | MODEL (M5) | racy MPMC claim interleaving | `oracleOk` (exactly-once results) | DETERMINISTIC. (2026-12-25, Amendment M5: stands as `claimLoadStore`, a scripted order on an edited `Worker.js`, tier M11) |
+| C5-r | SPLICE (M5) | the worker's claim in `mpmc()` by load + store instead of a CAS; main pushes to 4 workers, capacity 4, one job each at a time | a job was executed twice, by counts per job in shared memory, never by settle() | REPORTED (T-06, 2026-12-25: 7 of 4,600 runs jammed before a job ran twice; was "after G4"). C5-s gates. Run by mb-firing.mjs, not by `npm run torture` |
 | C6-s | MODEL | writer loads the bitmap word, the real drain frees a slot, the writer stores word\|bit; popcount ends at 1 | `slabRestOk` | DETERMINISTIC. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. (2026-12-25, Amendment M5: void, there is no bitmap) |
 | C6-r | SPLICE | plain read-modify-write on the bitmap in L6 | `slabRestOk` / stamp / unreachable SLAB_EXHAUSTED | after G4. Void for SPSC lanes (B5a, 2026-12-15); kept for M5. Their place on the slab lane: two splices, headFirst (HEAD stored before the callback) and sealFrees (the seal moves HEAD up to TAIL). headFirst: tier MO row sSteady1, control sHeadFirst; sealFrees: test/mailbox-slab.test.js "A2 row 2". L6's stamp check on them: tier M6 (B6a, 2026-12-15), the consumer on main spliced, N 2,048: headFirst fails on the stamp with the held record bad and hold code 0 ("stamp: record 2048 carries id 2080" in 6 of 6 runs; the phase-A race never fired); sealFrees fails with exactly "stamp: record 2080 carries id 2112", seal codes 0,0,0,0. (2026-12-25, Amendment M5: C6-r is void, there is no bitmap) |
-| C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC. (2026-12-25, Amendment M5: stands as `noDedupe` in tier M12, rows "live window" and "two deaths"; own command) |
+| C7 | MODEL (M5) | settling without dedupe + one injected duplicate settles twice; the positive half expects `dupes === 1` | `settledOnceOk` | DETERMINISTIC. (2026-12-25, Amendment M5: stands as `noDedupe` in tier M12, rows "live window" and "two deaths") |
 | C8 | MODEL | spoofed `lw:mb:sab` (plain ArrayBuffer, matching layout) leaves the consumer on the fallback; T9 shape, the W-10 control in `t9()` | mode === "transfer" | DETERMINISTIC |
 | C9 | MODEL (T9 shape) | a drain on main that RETAINS one allocation per op (T9 T6-control shape, `t9Read()`; an op is one drain that delivers; ruled 2026-12-13, was "per message") must fail L9, plus C9w per isolate | the L9 gate (T-04) | DETERMINISTIC |
 | C10-s | MODEL | writer reads ARMED before the real consumer arms, stores TAIL and skips notify; the stranded probe returns 1. Positive half: re-load after the TAIL store; probe returns 0 (built in tier M10, 2026-12-15: stale 1, reload 0, and `early`, ARMED read before the store but after the arm, 0; without a probe 0 / 1 / 1 of 1 delivered after 64 turns, and a notify by the test then delivers the stale one) | `wakeOk` | DETERMINISTIC |
@@ -499,8 +501,8 @@ and C10 each have -s and -r twins. C3, C3c, C4, C7, C8, C9, C11 have no
 real-thread twin.
 
 C5-r and C6-r are L6's contention witnesses (`RESEARCH.md` 4.4): a scripted
-twin cannot replace them. (B5a, 2026-12-15: C6-r is void for an SPSC slab lane; M5 may need it.)
-(2026-12-25, Amendment M5: C6-r is void, M5 has no bitmap.) Precedent, not a firing rate: `RESEARCH.md` 7.2's
+twin cannot replace them. (B5a, 2026-12-15: C6-r is void for an SPSC slab lane; 2026-12-25,
+Amendment M5: void for good, M5 has no bitmap. So C5-r is the one left.) Precedent, not a firing rate: `RESEARCH.md` 7.2's
 racy control (3 producers x 500 k) delivered 228, with 38 violations and
 1,499,772 missing (Apple M4 Pro, Node v26.8.2, load ~2.6-2.9, one run,
 PRELIMINARY).
@@ -521,13 +523,15 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
 - DETERMINISTIC needs all three: 100/100 fired on the mutant, 0/100 false
   fires on the correct build, 0 invalid runs. It then gates with the same
   parameters. A retired run of C1-r (2026-12-14, "C1-r stop rule" below) is not
-  a fire: one of them and the set is REPORTED.
+  a fire: one of them and the set is REPORTED. The same holds for C5-r (2026-12-25, below).
 - If C1-r, C2-r or C10-r miss that, they become REPORTED and their -s twin
   gates.
 - If C5-r or C6-r miss it, tune L6 for up to 3 rounds; if still short, they
   become STATISTICAL: K = 5 rounds, fired 5/5 passes, 1-4 fired exits 2
   (HOST, inconclusive), 0 fired fails.
-- Expected (not measured): C1-r and C5-r fire 100/100; C2-r and C10-r do not
+  (2026-12-25: not used. C5-r missed it by a retired run and is REPORTED, as C1-r would be; C5-s
+  gates in every case. C6-r is void.)
+- Expected (written before the measurements below): C1-r and C5-r fire 100/100; C2-r and C10-r do not
   (nanosecond windows); C6-r is uncertain (one allocator against one freer).
   (2026-12-15: for C10-r this was a guess about the plain shape, CAP 16 / W 3 with
   the ARMED load right before the TAIL store, and a trial of 10 agrees, 0/10.
@@ -536,8 +540,7 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   the reference host (Apple M4 Pro, Node v26.8.2, QUIET at the start, load1
   2.34 and 2.40), `Worker.js` 81ce2778, runner 7819ed79. Both fired 100/100 on
   the mutant and 0/100 on the correct build, 0 INVALID: DETERMINISTIC. The
-  guess above was wrong for C2-r. C5-r and C6-r are still not measured.
-  (2026-12-25, Amendment M5: C5-r is still not measured; C6-r is void.)
+  guess above was wrong for C2-r. C5-r was measured on 2026-12-25, below; C6-r is void.
   (History: push() changed after that build, B3-L. Cite the next measurement.)
 - Measured again 2026-12-15, after the "retired" outcome (2026-12-14) and on the
   engine of cbc2f4b: C1-r and C2-r, N = 100, 3e5 ops, one set each on a private copy
@@ -555,8 +558,37 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
   Mutant fired 100/100, each within the first 5 records; correct build 0/100,
   300,000 ops each, 1050 to 1602 ms; 0 INVALID: DETERMINISTIC. It gates with the
   same parameters (CAP 1, W 1024).
+- Measured 2026-12-25, C5-r: N = 100, 3e5 jobs, on a private copy of bf69be2 (Apple M4
+  Pro, Node v26.8.2, host PRELIMINARY), `Worker.js` c280b291. Four sets that day, in order:
+  1. mutant 99/100, 1 INVALID (killed after 30 s), correct 0/100. The tool's own fault: it called
+     main's dispose() on a ring that the racy claim had broken, and seal() looped there for ever.
+     Since then dispose() is called, and judged, only on an empty ring at the end of a full run.
+  2. and 3. mutant 100/100, correct 0/100, 0 INVALID.
+  4. on the final text (mb-firing.mjs 8de422ec, mq-firing.mjs 1c10db30, load1 4.86 at the start,
+     4.71 at the end): mutant fired 99/100, retired 1, correct 0/100, 0 INVALID: REPORTED.
+  In set 4 a mutant run that fired had 4 to 38 jobs pushed at its end (median 8), so the rate is
+  that of cold code. The correct build ran all 300,000 jobs in 187 to 213 ms, each worker at
+  least 70,680.
+- C5-r, "retired" (maintainer, 2026-12-25: count such a jam as stuck). The racy claim can jam the
+  ring before a job runs twice: the claim position goes back to a cell that is in use again, or a
+  late store wipes a published cell. The run's signal is "stuck: ...". It counts as C1-r's early end
+  does: not a fire, not an error, and it blocks DETERMINISTIC. Only on the mutant, only when it
+  stands still, and only with proof in memory, read after the threads have ended: DEQ is not ENQ,
+  and the seq of the cell at DEQ is not DEQ + 1. A CAS claim cannot leave that; mq-firing.mjs says
+  why. A host that stopped the workers, a lost wake and a job that was claimed and never run were
+  tried on the mutant's slot, 4 runs of each: INVALID.
+  - How often, 4 workers x capacity 4: 7 of 4,600 runs (0 of 400, 0 of 100, 0 of 100, 4 of 1,900, 1 of
+    100, 2 of 2,000; set 1 is not counted, its killed run gave no report). The four of 1,900 ran before the state existed.
+  - Lane shape 4 x 4, as planned. 400 runs each gave 0 jams at 4 x 4, 2 at 8 workers x 4, 1 at 4 x 2
+    and 4 at 8 x 2: too few to rank them.
+  - INVALID on the mutant though the claim is the cause: a jam after an execution of a job that main
+    had not pushed (a refused push() leaves its payload in the slot, and a late claimer read it): 1
+    of 2,500 runs at 8 x 2, 0 of 2,100 at 4 x 4. INVALID otherwise: the 20 s cap, or no push and no
+    result for 40 looks and 2 s with no double run and without that proof.
+  - Linux (arm64 VM, 4 cores, Node v26.8.2), N = 3, before the state existed: 3/3 and 0/3.
+    Correctness only.
 - Runner, built (2026-12-13, a24d22d): `test/torture/mb-firing.mjs`, C1-r and
-  C2-r; C10-r since 2026-12-15 (B6b). C6-r is refused with exit 64.
+  C2-r; C10-r since 2026-12-15 (B6b); C5-r since 2026-12-25 (mq-firing.mjs). C6-r is refused with exit 64.
   - Lane shape: CAP 16, W 3, i32 (L2's CAP and W), not tuned. C1-r: 2 writers,
     ops / 2 each, both on lane 0; the correct twin runs the same 2 writers on
     two lanes of the same build, and main drains both lanes in both variants.
@@ -1246,18 +1278,22 @@ rows named above.)
 
 ## Wave 10 note (2026-12-25): the tiers of mpmc()
 
-"Own command" below: `npm run torture` does not run it on 2026-12-25 (a later unit moves them).
+`npm run torture` runs all of these tiers since 73fa709 (2026-12-25). The two models and the replay are `npm run model`.
 
 | Tier, file | Holds | Started by | Cannot see |
 |---|---|---|---|
 | MF, test/torture/mpmc-fallback.mjs | mode "transfer": what a job keeps, 64 queue cycles, 4 threads with deaths | `npm run torture` | garbage rate, optimized code in `kept`, a leak of 8 B per job or less, a browser |
-| M11, test/torture/mq-race.mjs | many claims at once; take-back against claims | own command | a race this host's timing never makes, weak memory, a dying worker that holds a job |
-| M12, test/torture/mq-script.mjs | one scripted interleaving per row, on real threads | own command | orders that no row scripts |
-| M13, test/torture/mq-death.mjs | a death at each step of a job, leave, soak, old memories and dispose() | own command, with `--expose-gc` | a death between two plain writes, a browser, maxReissues, a recovery that fails |
-| MQO, test/torture/mq-orders.mjs | the orders of small scenarios over the real text, recovery included | own command | mode "transfer"; `bound` rows stop at that many forced switches |
-| model, test/tools/mq-model.mjs | the design as a model, all states | own command | a slip in the text of Worker.js; mode "transfer" |
+| M11, test/torture/mq-race.mjs | many claims at once; take-back against claims | `npm run torture` | a race this host's timing never makes, weak memory, a dying worker that holds a job |
+| M12, test/torture/mq-script.mjs | one scripted interleaving per row, on real threads | `npm run torture` | orders that no row scripts |
+| M13, test/torture/mq-death.mjs | a death at each step of a job, leave, soak, old memories and dispose() | `npm run torture` | a death between two plain writes, a browser, maxReissues, a recovery that fails |
+| M14, test/torture/mq-fallback.mjs | mode "transfer": main's ledger of jobs, ends and places against the queue after every message, push(), settle() and loss | `npm run torture` | the unit tests' gaps in LEDGER C42; a browser |
+| M15, test/torture/mq-alloc.mjs | mode "shared": what a job keeps, main + 4 workers; 0 collections in 4,000,000 ops, main and one worker | `npm run torture` | f64, watch(), recovery, a CAS that loses, code before it is optimized |
+| MQO, test/torture/mq-orders.mjs | the orders of small scenarios over the real text, recovery included | `npm run torture` (`--long` by hand) | mode "transfer"; `bound` rows stop at that many forced switches |
+| model, test/tools/mq-model.mjs | the design as a model, all states | `npm run model` | a slip in the text of Worker.js; mode "transfer" |
+| fallback model, test/tools/mq-model-fallback.mjs | mode "transfer" as a model, all states | `npm run model` | a slip in the text of Worker.js; which worker gets a job |
+| replay, test/tools/mq-replay.mjs | random walks of the fallback model, each step done by the real ends of Worker.js too | `npm run model` | a fault that model and engine share; mode "shared"; real threads; LEDGER F46 |
 
-Each file's header says the whole of it. C5-r has no measured rate; C6 is void (no bitmap).
+Each file's header says the whole of it. C5-r's rate is in T-06; C6 is void (no bitmap).
 
 ## Open items (the plan is silent; not decided here)
 
