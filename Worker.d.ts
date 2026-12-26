@@ -848,7 +848,8 @@ export interface MpmcQueue {
   /**
    * Accept the result of a job. True once per accepted job; anything else is false
    * and counted in `dupes`. A duplicate that arrives after the ticket value has
-   * come back (see `ticket`) settles the wrong job.
+   * come back (see `ticket`) settles the wrong job. This does not cancel a job: one
+   * that has not started can still run, and settle() is false for its result.
    */
   settle(ticket: number): boolean;
   /** Jobs accepted and not settled; null after dispose(). `null` is not zero. */
@@ -980,11 +981,12 @@ export interface ContextMpmc {
  *
  * A job is settled once. When a worker is lost its unsettled jobs are issued
  * again, so a job can run more than once and its result can come twice: inside
- * the window of {@link MpmcQueue.ticket} it runs at least once, unless `maxReissues`,
- * settle() or dispose() ends it first, no joined worker takes jobs, or the end that
- * has it stops calling drain() or ends unseen (see {@link MpmcQueue.join}). Results come back on a
- * {@link mailbox} lane of yours, one per worker, with the ticket in the record;
- * pass it to {@link MpmcQueue.settle}. Message types `lw:mq:*` are reserved.
+ * the window of {@link MpmcQueue.ticket} it runs at least once, unless `maxReissues`
+ * or dispose() ends it first, you settle it before it has started (it can still run
+ * then), no joined worker takes jobs, or the end that has it stops calling drain() or
+ * ends unseen (see {@link MpmcQueue.join}). Results come back on a {@link mailbox}
+ * lane of yours, one per worker, with the ticket in the record; pass it to
+ * {@link MpmcQueue.settle}. Message types `lw:mq:*` are reserved.
  *
  * The ring follows Dmitry Vyukov's bounded MPMC queue:
  * https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue

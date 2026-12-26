@@ -48,9 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 11 new tests: five clauses of 1.6.1 that were shown red on 1.6.0 only by a probe, the
   producer's `mode` after a failed attach, and two documented limits.
-- `mpmc()`: five test files, seven torture tiers (31 in all), five rows in `npm run browser`,
-  and `npm run model`, which walks two models of the queue in every order, and then one of them
-  beside the text of `Worker.js`: 50,000 pinned random walks, and 33 broken variants that must be red.
+- `mpmc()`: six test files, one of them written from the documents alone, seven torture tiers
+  (31 in all), five rows in `npm run browser`, and `npm run model`, which walks two models of
+  the queue in every order, and then one of them beside the text of `Worker.js`: 50,000 pinned
+  random walks, and 33 broken variants that must be red.
 - The quick start of `mpmc()` in the README is run as printed, in both modes, with one worker
   replaced.
 - The size limit of `Worker.js` in `npm run gate` is 224 KiB; it was 160.

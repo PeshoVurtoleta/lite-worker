@@ -413,8 +413,10 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
 - A job runs AT LEAST once and is settled ONCE: a lost worker's jobs run again, also when only the
   result was lost. Limit: a ticket value comes back after 2^30 / capacity uses of its slot
   (1,048,576 at 1,024; 16,384 at 65,536); a duplicate later than that settles the wrong job. Not
-  run at all: settled or disposed first, no joined worker takes jobs, given up by maxReissues before
-  it started, or the end that has it stops calling drain(), or ends and nobody calls terminate().
+  run at all: disposed first (without shared memory: before it is sent to a worker), no joined
+  worker takes jobs, given up by maxReissues before it started, or the end that has it stops calling
+  drain(), or ends and nobody calls terminate(). settle() does NOT cancel a job: one that has not
+  started can still run, and settle() is false for its result.
 - maxReissues: after that many repeats caused by terminate() a job is given up. It keeps its slot
   until settle(): ignore takeExhausted() and push() ends at FULL. Ask it in your loop too: when a recovery had
   no memory, a job can be given up later. Counted per ticket value.

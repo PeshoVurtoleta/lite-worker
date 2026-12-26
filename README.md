@@ -545,7 +545,7 @@ function replace(member) {
 
 - **The queue does not see a worker die.** It hears of `terminate()`, and of `dispose()` of the worker's end. A browser reports neither a `ctx.close()` nor a hang, so keep a time limit of your own, longer than your longest job, and call `terminate()`. The queue does not say which worker has a job: let `onJob` post a message when it starts. If you run it in Node with a `Worker` of your own, call it when the thread's `exit` event comes.
 - **A join ends with `terminate()`.** After `spawn()`, join again.
-- **At least once, settled once.** A job whose worker is lost runs again, also when only its result was lost, so a handler can run twice for one job. `settle(ticket)` is `true` for the first result and `false` for later ones, within this limit: a ticket value comes back after 2^30 / `capacity` uses of its slot (1,048,576 at capacity 1,024, 16,384 at 65,536), and a duplicate that arrives later than that settles the wrong job. A job does not run at all if `settle()` or `dispose()` ends it first, if no joined worker takes jobs, if `maxReissues` gives it up before it started, or if the end that has it stops calling `drain()`, or ends and nobody calls `terminate()`.
+- **At least once, settled once.** A job whose worker is lost runs again, also when only its result was lost, so a handler can run twice for one job. `settle(ticket)` is `true` for the first result and `false` for later ones, within this limit: a ticket value comes back after 2^30 / `capacity` uses of its slot (1,048,576 at capacity 1,024, 16,384 at 65,536), and a duplicate that arrives later than that settles the wrong job. A job does not run at all if `dispose()` ends it first (without shared memory: before it is sent to a worker), if no joined worker takes jobs, if `maxReissues` gives it up before it started, or if the end that has it stops calling `drain()`, or ends and nobody calls `terminate()`. **`settle()` does not cancel a job**: one that has not started when you settle it can still run, and `settle()` is `false` for its result.
 - **`maxReissues` is for a job that kills its workers.** After that many repeats it is given up: it runs no more, but it keeps its slot until you `settle()` it. If you set the option and never ask `takeExhausted()`, such jobs fill the queue and `push()` ends at `FULL`. Ask in your loop too: if there was no memory for the recovery at `terminate()`, a job can be given up later. The count belongs to the ticket value, so a much later job with the same value can inherit it.
 - **Catch inside `onJob`** and send an error result. A throw is not a lost worker, and `maxReissues` does not count it. It ends the `watch()`, so that worker takes no more jobs until it calls `watch()` or `drain()` again; the job then comes again, first, with what the handler had written into the view. Under `watch()` the error surfaces as an unhandled rejection in the worker, and the queue does not hear of it: `workers` still counts that end. In Node the thread ends with it. In a browser the worker lives on, without the watch, and only the developer console shows the error (Chromium 151, Firefox 153).
 
@@ -617,7 +617,7 @@ A real `Worker` hardly ever does this; a transport of your own can, and so can a
 | main: `end` | `dispose()` throws | you: call `dispose()` again |
 | worker: `hello`, when the end is built | `ctx.mpmc()` throws, and there is no end | you: build it again |
 | worker: `hello`, as the answer to `join` | the listener that got `join` | **nobody**. It matters only if main had not heard the first `hello`, because the end was built before `join()`: then `workers` does not count this end, and its `watch()` returns `true` all the same. Build a new end in that worker, or `terminate()`, `spawn()`, `join()` |
-| worker: `no`, a refusal | the listener that got `gen` | a pass, once, if the end watches; else, or after that, its next `drain()` or `watch()` |
+| worker: `no`, a refusal | the listener that got `gen`; if the pass throws too, an unhandled rejection in the worker (a Node thread ends) | a pass, once, if the end watches; else, or after that, its next `drain()` or `watch()` |
 | worker: `left` | `dispose()` of that end throws | you: call it again, or `terminate()` |
 | worker, without shared memory: `want`, `stop`, `done`, `back` | see the next table | see the next table |
 
@@ -718,10 +718,10 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the full release history and [`llms.txt
 
 ## Testing
 
-**1,723 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
+**2,004 deterministic `node:test` cases, all pass.** Most connect the two ends in one process over a small test transport. The `defineWorker` tests use a loopback Blob/URL/Worker mock that runs both the main-side handle and the serialized worker-side runtime. Some run on real worker threads or in a child process.
 
 ```
-npm test              # 1,723 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, mpmc, README quick starts)
+npm test              # 2,004 node:test cases (transports, lifecycle, frameChannel, SAB, canvas, MP parity, mailbox, mpmc, README quick starts)
 npm run check         # node --check Worker.js + tsc --strict over Worker.d.ts and test/types/
 npm run torture       # 31-tier torture suite, leak + zero-retention gates
 npm run orders        # the MO torture tier, then its long rows (minutes)
