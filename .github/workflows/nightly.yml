@@ -22,8 +22,13 @@
 # (exit 3; exit 1 in the self-check, "forced correct: fired" or "swap: fired"). An INVALID row of the correct build (exit 2, or
 # exit 1 in the swap) accuses mpmc() too, but for what a slow or stopped runner gives as well: "cap: not done", "stands still"
 # (2 s), "gave no answer after dispose()" (1 s), "exit 1" with "only N workers joined" (15 s). Find out which before any re-run.
-# A mutant run "retired", signal "stuck: ...", is no reason for red: its racy claim jammed the ring before a job ran twice,
-# and the memory shows it. A mutant run that stands still without that proof is INVALID.
+# A mutant run "retired" is no reason for red: its racy claim ended the run before a job ran twice, and the memory shows it.
+# Two kinds, counted in the job summary: "stuck: ..." (the cell at the claim position is in use again or was wiped: the ring
+# is jammed) and "late: ..." (since 2026-12-27: a ticket ran twice, the second time with another payload, that of the job
+# push() had just refused or half of two, and its cell was given back twice; the first hosted run, 51933712361, was red for 6
+# rows of these shapes). A mutant run that ends early without such a proof is INVALID, and so is the same report of the
+# correct build. An INVALID mutant row is a fault of the tool or the host, or an end of the racy claim that has no proof yet:
+# read its signal, do not excuse it.
 #
 # frame-tear: torture tier FT (readInto() against a real producer thread), 20 passes, macOS only: x64 cannot show the ARM
 # fault, and ci.yml runs FT once on both CPUs. Red: read the line. "live: torn frame" is an engine fault. "live: not enough

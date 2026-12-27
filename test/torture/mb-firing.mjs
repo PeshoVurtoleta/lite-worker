@@ -35,7 +35,8 @@
 // "retired" is a C1-r mutant run in which push() saw a TAIL it cannot trust and ended the lane
 // (code 4) before a record was lost. Not a fault and not a fire: the set is then REPORTED. The
 // same report on the correct build is INVALID. A C5-r mutant run has the same state, its signal
-// "stuck: ...", when its racy claim jammed the ring before a job ran twice (mq-firing.mjs).
+// "stuck: ..." or "late: ...", when the memory proves that its racy claim ended the run before a job ran twice (mq-firing.mjs).
+// The last line then says how many of each.
 //
 // "0 fired" speaks only of this window on this host: how much the writers overlap is not
 // measured. selfCheck() runs first and proves that the fault and the detector both work.
@@ -364,8 +365,14 @@ const count = (rows, build, state) => rows.filter((r) => r.build === build && r.
 const per = (rows, b) => ({ fired: count(rows, b, "fired"), retired: count(rows, b, "retired"), clean: count(rows, b, "clean"),
   invalid: count(rows, b, "INVALID") });
 const invalidLine = (x) => "  INVALID " + x.build + " run " + x.run + " seed " + x.seed + ": " + x.signal;
+/** The retired rows of C5-r by the first word of their signal: " (late 6, stuck 3)"; "" for the other controls. */
+const kindsOf = (rows) => {
+  const n = {};
+  for (const r of rows) if (r.state === "retired") { const k = /^(late|stuck): /.exec(r.signal); if (k) n[k[1]] = (n[k[1]] ?? 0) + 1; }
+  return Object.keys(n).length === 0 ? "" : " (" + Object.keys(n).sort().map((k) => k + " " + n[k]).join(", ") + ")";
+};
 /** The last stderr line. nightly.yml greps ", correct fired 0/100, INVALID 0 -- ": keep those words together. */
-const lastLine = (id, m, c, N, text) => "mb-firing " + id + ": mutant fired " + m.fired + "/" + N + ", retired " + m.retired +
+const lastLine = (id, m, c, N, text, kinds = "") => "mb-firing " + id + ": mutant fired " + m.fired + "/" + N + ", retired " + m.retired + kinds +
   ", correct fired " + c.fired + "/" + N + ", INVALID " + (m.invalid + c.invalid) + " -- " + text;
 /** A retired row is not a fire: it blocks DETERMINISTIC. */
 function verdict(rows, N, ops) {
@@ -565,6 +572,12 @@ async function selfCheck(id, B, ops, seed) {
     if (line !== wantLine) throw new Error("self-check canned summary: '" + line + "', not '" + wantLine + "'");
   }
 
+  const kinds = kindsOf([["late: x", "retired"], ["stuck: x", "retired"], ["late: y", "retired"], ["late: z", "INVALID"],
+    ["accepted 1+2, x", "retired"]].map(([signal, state]) => ({ state, signal })));
+  const kindLine = lastLine(id, { fired: 96, retired: 4, invalid: 0 }, { fired: 0, invalid: 0 }, G4_RUNS, "x", kinds);
+  if (!kindLine.endsWith(": mutant fired 96/100, retired 4 (late 2, stuck 1), correct fired 0/100, INVALID 0 -- x") ||
+    kindsOf([{ state: "fired", signal: "x" }]) !== "") throw new Error("self-check canned kinds: '" + kindLine + "'");
+
   for (const [self, limit, why] of [["silent", KILL_MS, "0 report lines"], ["crash", KILL_MS, "exit 1"], ["hang", HANG_MS, "signal SIGKILL"]]) {
     must(self, judge(id, await runChild({ self }, limit), { ...correct, ops }), "INVALID", why);
   }
@@ -631,7 +644,7 @@ async function cli(argv) {
   const left = { dirs: existsSync(dir) ? 1 : 0 };
   emit({ type: "summary", control: id, N, ops, mutant, correct, verdict: text, left, end: hostNow() });
   if (fd !== null) closeSync(fd);
-  log(lastLine(id, mutant, correct, N, text));
+  log(lastLine(id, mutant, correct, N, text, kindsOf(rows)));
   return left.dirs !== 0 ? 1 : invalid > 0 ? 2 : 0;
 }
 

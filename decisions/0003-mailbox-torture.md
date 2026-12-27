@@ -583,10 +583,33 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
     and 4 at 8 x 2: too few to rank them.
   - INVALID on the mutant though the claim is the cause: a jam after an execution of a job that main
     had not pushed (a refused push() leaves its payload in the slot, and a late claimer read it): 1
-    of 2,500 runs at 8 x 2, 0 of 2,100 at 4 x 4. INVALID otherwise: the 20 s cap, or no push and no
+    of 2,500 runs at 8 x 2, 0 of 2,100 at 4 x 4. (2026-12-27: not rare on a busy or small host; it has its
+    own class now, "late", below.) INVALID otherwise: the 20 s cap, or no push and no
     result for 40 looks and 2 s with no double run and without that proof.
   - Linux (arm64 VM, 4 cores, Node v26.8.2), N = 3, before the state existed: 3/3 and 0/3.
     Correctness only.
+- C5-r, "late" (2026-12-27). The first hosted run (51933712361 on f3f5812, 2026-12-26) gave on x64 fired
+  89, retired 9, INVALID 2 and on arm64 fired 84, retired 12, INVALID 4; correct build 0 of 100 on
+  both. The 6 INVALID rows made the job red and had one cause, which is the racy claim. Two workers claim
+  one ticket, and the second one goes on only after main has settled the job and used its slot and its cell
+  again. It gives the cell back with the seq of its old position: main is told "full" and the workers
+  "empty", for ever. Then it runs the ticket once more, with what lies in the slot by then: the payload
+  of the job that push() has just refused (five rows, "1 executions beyond it"), or half of two (one row,
+  "wrong payloads 2").
+  - Counted as "stuck" is: retired, only on the mutant, only with proof. Every execution that is not of
+    its ticket's job must be the second one of that ticket, by the workers' results; and the ring is empty,
+    every job ran and is settled, and the seq of the cell at ENQ is ENQ - 4, - 8, ..., or the job after the
+    last one ran twice. mq-firing.mjs says why a CAS claim cannot leave that. The same report of the
+    correct build is INVALID, and so is a mutant run without the proof.
+  - Why it was missed: one process at a time on 12 cores hardly shows it. With 6 to 12 processes at once
+    (M4 Pro, 2026-12-27) 55 of 1,840 mutant runs were INVALID under the old rules, in both shapes (two more
+    gave no report, a fault of the probe). Judged again: 52 late, 2 fired, 1 stuck; as reports of the
+    correct build all 55 stay INVALID.
+  - Measured 2026-12-27, N = 100, 3e5 jobs, on a private copy of 07320cb (Apple M4 Pro, Node v26.8.2,
+    host PRELIMINARY, load1 8.16), `Worker.js` 0a95f4fe, mb-firing.mjs b1a7cd0c, mq-firing.mjs 23658379:
+    mutant fired 98/100, retired 2 (stuck 2, late 0), correct 0/100, 0 INVALID: REPORTED. Then six such
+    sets at once with other seeds (load1 6 to 17), 600 mutant runs: fired 510, stuck 75, late 15,
+    correct 0/600, 0 INVALID. Not yet run on a hosted runner.
 - Runner, built (2026-12-13, a24d22d): `test/torture/mb-firing.mjs`, C1-r and
   C2-r; C10-r since 2026-12-15 (B6b); C5-r since 2026-12-25 (mq-firing.mjs). C6-r is refused with exit 64.
   - Lane shape: CAP 16, W 3, i32 (L2's CAP and W), not tuned. C1-r: 2 writers,
