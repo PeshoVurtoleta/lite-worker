@@ -3,7 +3,7 @@
  * @copyright Zahary Shinikchiev
  */
 
-/** Package version (1.6.1). Kept in three-place sync with package.json and CHANGELOG.md. */
+/** Package version (1.7.0). Kept in three-place sync with package.json and CHANGELOG.md. */
 export declare const VERSION: string;
 
 /** Options passed to {@link defineWorker}. */
@@ -801,7 +801,7 @@ export interface MpmcOptions {
    * often, then it is given up: it runs no more and stays `pending` until
    * settle(). See {@link MpmcQueue.takeExhausted}. An end that left by its own
    * dispose() does not count. The count is kept per ticket value: a new job that
-   * gets the same value can inherit it. On shared memory a terminate() can also count
+   * gets the same value can inherit it (by reading, not pinned by a test). On shared memory a terminate() can also count
    * against a job that another worker had only just claimed; in mode `"transfer"`
    * it also counts a job that was posted to the dead worker and had not started.
    */
@@ -856,7 +856,7 @@ export interface MpmcQueue {
   readonly pending: number | null;
   /**
    * Slots of settled jobs that push() cannot use yet: a worker still reads the job,
-   * or has not taken it from the ring (it then still runs). One that never falls: no
+   * or has not taken it from the ring (it can then still run). One that never falls: no
    * worker takes jobs, or one did not call {@link MpmcWorker.done} or did not go on
    * after its onJob threw. Always 0 in mode `"transfer"`.
    */
@@ -981,7 +981,7 @@ export interface ContextMpmc {
 }
 
 /**
- * Build main's end of a pull-mode queue (not yet in a released version): main
+ * Build main's end of a pull-mode queue (since 1.7.0): main
  * pushes jobs, whichever joined worker is free takes the next one. A worker's end
  * is {@link WorkerContext.mpmc}.
  *

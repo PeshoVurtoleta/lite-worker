@@ -48,7 +48,7 @@
  */
 
 /** Package version. Kept in three-place sync with package.json and CHANGELOG.md. */
-export const VERSION = "1.6.1";
+export const VERSION = "1.7.0";
 
 // Reused across every handle: an empty transfer list. postMessage reads it
 // synchronously, so a shared frozen instance is safe and allocates nothing.
@@ -3305,10 +3305,10 @@ defineMailboxCodes(mailbox);
  * When a worker is lost, by terminate() of its handle or by dispose() of its end, its
  * jobs go to the others: those it had claimed are issued again (`reissued` counts them),
  * with the payload as it was pushed. So a job runs AT LEAST ONCE, unless maxReissues or
- * dispose() ends it first, no joined worker takes jobs, or the end that has it stops
- * calling drain(), or ends and nobody calls terminate(). It is settled ONCE: a result
- * that comes twice gives settle() false. settle() does not cancel a job: one that has not
- * started can still run, and settle() is false for its result. The queue sees no other death: where a
+ * dispose() ends it first, you settle it before it has started (settle() does not cancel it:
+ * it can still run, and settle() is false for its result), no joined worker takes jobs, or the
+ * end that has it stops calling drain(), or ends and nobody calls terminate(). It is settled
+ * ONCE: a result that comes twice gives settle() false. The queue sees no other death: where a
  * worker can end by itself (Node), call terminate() then. Also when that dispose() threw:
  * main may not have heard of it. The lost worker's result lane is yours: drain it BEFORE
  * terminate(), each result that is still in it costs another run of its job. A result that

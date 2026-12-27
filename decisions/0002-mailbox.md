@@ -1262,9 +1262,9 @@ Not covered: LEDGER F30 to F35. Tests W9-F24-1 to 10.
 Where this amendment and M-02, M-06, M-10, M-11 or M-12 above differ, this amendment holds.
 
 **State.** Built on `main` in five commits: c047a70 (main's end), 5cbf80d (the worker's end),
-a81ca0b (recovery), 264bf81 (the stack limit), 6c0c679 (without shared memory), and three fixes:
-2f1f4f2, 345f313, 5dfa7a6 (LEDGER B45 to B48). `mpmc()` is
-UNRELEASED: no published version has it.
+a81ca0b (recovery), 264bf81 (the stack limit), 6c0c679 (without shared memory), and four fixes:
+2f1f4f2, 345f313, 5dfa7a6, 5c78904 (LEDGER B45 to B49). `mpmc()` is
+released in 1.7.0.
 
 **Surface.** `mpmc(layout, options)` is a public export and `ctx.mpmc(layout, options)` is the
 worker's end (maintainer, 2026-12-22). There is no `handle.mpmc()`; main attaches a handle with

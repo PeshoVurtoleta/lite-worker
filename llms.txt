@@ -18,7 +18,7 @@
 > falling back to the transferable ring when cross-origin isolation is absent.
 > Since 1.5.0: mailbox, a lossless, bounded, single-producer /
 > single-consumer record lane that returns FULL instead of dropping.
-> On main, unreleased: mpmc, a bounded queue of jobs for whichever worker is free.
+> Since 1.7.0: mpmc, a bounded queue of jobs for whichever worker is free.
 
 ## Mental model
 
@@ -35,7 +35,7 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
 
 ## Core API (main thread)
 
-- `VERSION: string` -- the package version constant (currently `"1.6.1"`), kept in
+- `VERSION: string` -- the package version constant (currently `"1.7.0"`), kept in
   three-place sync with package.json and CHANGELOG.md. Named export from Worker.js.
 - `defineWorker(moduleFn, options?) -> WorkerHandle`
   - `moduleFn(ctx)` is `.toString()`-serialized into a Blob URL. It MUST be
@@ -225,9 +225,10 @@ of queueing, so a slow consumer cannot make memory grow.
   size: a new consumer can attach to the other channel's producer, a kept one whose producer
   ended takes the next producer of its size, two rebuilt in the other order are swapped.
 - Use one version of lite-worker at both ends (`ctx.frameChannel()` has the page's). With 1.4.0
-  at one end and 1.5.0 or 1.6.1 at the other, a channel whose ends are replaced can stop; beside
-  1.6.1 a "transfer" consumer of an "auto" or "shared" producer gets no frame while produce()
-  returns true, with no error (seen in runs, not pinned by a test; other pairs not run).
+  at one end and 1.5.0 or later at the other, a channel whose ends are replaced can stop; beside
+  1.6.1 or later a "transfer" consumer of an "auto" or "shared" producer gets no frame while
+  produce() returns true, with no error (seen in runs of 1.5.0 and 1.6.1, not pinned by a test;
+  1.7.0 has the frameChannel code of 1.6.1; other pairs not run).
 - Both expose `role`, `kind` ("f32"|"bytes"), `stride`, `capacity`, `byteLength`, `count`.
 - Wire protocol: direction carries meaning (no tag/envelope) -- a raw buffer at the
   consumer is a fresh frame; at the producer it is a recycle. So a frameChannel OWNS
@@ -267,11 +268,11 @@ the producer sends its newest frame again, on the ring).
   memory left for its views throws where the offer arrives and reads no frame, while produce()
   returns true: dispose() it and build it again (probes; LEDGER F36).
 - Measured (`npm run gate`; reported, not gated, one unpaired reading per run): shared ran at
-  about 1.2-1.7x the ring's throughput in some 40 runs of December 2026 on one Apple M4 Pro, up
-  to about 2.1x in August (machine- and load-dependent, not a fixed figure). NOTE retention is
+  about 1.2-1.7x the ring's throughput in some 40 runs of December 2026 on one Apple M4 Pro,
+  0.97-1.70x in 27 more on 2026-12-27 with the machine busy, up to about 2.1x in August (machine- and load-dependent, not a fixed figure). NOTE retention is
   NOT lower -- the ring's per-hop view header is transient garbage, not retained: the gate reads
-  0.13 B/frame for the ring and 0.65 for shared (1.6.1, 2026-12-22), both far under its 8 B/frame
-  limit. The win is throughput + no message traffic, not retained bytes.
+  0.13 B/frame for the ring and 0.65 for shared (1.7.0, 2026-12-27), both far under its 8 B/frame
+  limit (run it alone: on a busy machine it can fail as "inconclusive", or read too much, with nothing retained). The win is throughput + no message traffic, not retained bytes.
 
 ## mailbox (since 1.5.0) -- lossless, bounded records
 
@@ -366,7 +367,7 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   A consumer that can use shared memory allocates 384 bytes when it is built; if it cannot,
   mailbox() throws a RangeError and nothing is registered.
 
-## mpmc (on main, unreleased) -- jobs for whichever worker is free
+## mpmc (since 1.7.0) -- jobs for whichever worker is free
 
 `mpmc(layout, options?)` on main (an export; there is NO `handle.mpmc()`), `ctx.mpmc(layout,
 options)` in each worker, `queue.join(handle)` connects them. Main pushes jobs into one bounded
@@ -404,8 +405,8 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   `if (queue.settle(ticket)) use(value)`.
 - Replace a worker, in this order: drain its result lane, `handle.terminate()`, loop over
   `takeExhausted()` with `settle()`, `spawn()`, a new result lane, `join()` again.
-- The queue sees no death but terminate() and dispose() of the worker's end. A browser reports
-  none (ctx.close(), a hang): keep a time limit longer than the longest job, then terminate().
+- The queue sees no death but terminate() and dispose() of the worker's end. A ctx.close()
+  and a hang tell it nothing: keep a time limit longer than the longest job, then terminate().
   The queue does not say which worker has a job: let onJob post a message when it starts.
 - A job runs AT LEAST once and is settled ONCE: a lost worker's jobs run again, also when only the
   result was lost. Limit: a ticket value comes back after 2^30 / capacity uses of its slot
@@ -416,7 +417,8 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   started may run or not, and settle() is false for its result.
 - maxReissues: after that many repeats caused by terminate() a job is given up. It keeps its slot
   until settle(): ignore takeExhausted() and push() ends at FULL. Ask it in your loop too: when a recovery had
-  no memory, a job can be given up later. Counted per ticket value.
+  no memory, a job can be given up later. Counted per ticket value: a new job
+  that gets the same value can inherit the count (by reading, not pinned by a test).
 - onJob throws: not a lost worker, not counted by maxReissues. The watch ends (that worker takes no
   more jobs until watch() or drain()), the job comes again first, with what the handler wrote into
   the view. Catch inside onJob and send an error result. Under watch() the error is an unhandled
@@ -449,11 +451,11 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   the next push(), join() or lost worker.
 - Allocation, shared memory: push(), drain(), settle(), done() allocate nothing themselves (gated:
   0 GC events in 4,000,000 jobs or calls, Node, i32, after a warm-up). "f64": push() leaves
-  short-lived numbers until V8 has optimized it. watch() allocates per wait, mode "transfer" one
+  short-lived numbers until V8 has optimized it (not gated). watch() allocates per wait, mode "transfer" one
   message per job.
 - On shared memory push() wakes every sleeping worker (main cannot know whose thread is free); one
   that finds nothing sleeps again: 20 to 40 us of CPU each (3 runs, Apple M4 Pro, Node 26.8.2, not
-  gated). Under full load nobody sleeps.
+  gated). Under full load 60,000 jobs took as long as when a push() woke one worker only.
 - A lost worker costs a new shared memory, as large as the first. The old one is given back only when
   every thread that used it, main too, has collected garbage or ended; an idle worker may never
   collect, so many replacements can keep many old memories, and after dispose() the last one stays in
@@ -498,7 +500,8 @@ gets, with the OffscreenCanvas and a control `ctl`:
 
 Rules:
 - A pause (from either side) holds through hide / show until a resume() from either side or
-  a new canvas. A message of your own does not end it: only adoption.resume(), ctl.resume()
+  a new canvas. A message of your own does not end it (seen in Chromium and Firefox on
+  1.6.1, not pinned by a test): only adoption.resume(), ctl.resume()
   or a new canvas does. resume() in a hidden tab waits until the tab is shown.
 - A second adoptCanvas() on a live worker ends the first adoption and runs `cb` again with
   the new canvas. Listeners added inside `cb` are dropped first; so are those `cb` added on
@@ -596,7 +599,7 @@ thread or another worker; adoptCanvas is for when the worker owns the pixels.
 
 ## Files
 
-- Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, `mailbox`, `mpmc` (unreleased), and the default export `defineWorker`; methods `handle.frameChannel`, `handle.mailbox`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.mailbox`, `ctx.mpmc`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
+- Worker.js -- single-file ESM source (runtime exports `VERSION`, `defineWorker`, `frameChannel`, `mailbox`, `mpmc`, and the default export `defineWorker`; methods `handle.frameChannel`, `handle.mailbox`, `handle.adoptCanvas`; worker-side `ctx.frameChannel`, `ctx.mailbox`, `ctx.mpmc`, `ctx.onCanvas`). Type `WorkerHandle` is declared in Worker.d.ts only.
 - Worker.d.ts -- full strict TypeScript declarations.
 - demo/oscilloscope.html -- off-thread waveform synthesis; tab 1 dogfoods `frameChannel` (worker produces, main draws, latest-wins), tab 2 dogfoods `adoptCanvas` (worker draws to a transferred canvas, main idle). In the repository, not shipped in the npm tarball.
 - bench/frame-soak.mjs -- fast-producer/slow-consumer soak: reports memory, latest-wins and throughput over a long run (not gated;

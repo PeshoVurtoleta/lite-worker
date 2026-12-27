@@ -3,10 +3,10 @@
 - **Status:** research record, not a plan. The plan is `ROADMAP.md` (track M);
   the settled design is `decisions/0002-mailbox.md` (2026-10-18). Notes
   marked "Settled 2026-10-18" are later additions; the rest is the record.
-- **Status at 1.6.1 (2026-12-22):** the SPSC lanes shipped (1.5.0, `mailbox()`);
-  the MPMC queue (M5) is not built. Where the record and what shipped differ, a
-  "Superseded" note says so (4.1, 4.2, 4.9, 5.1, 5.2, 7.2, 8). The record itself
-  is not rewritten.
+- **Status at 1.7.0 (2026-12-28):** the SPSC lanes shipped in 1.5.0 (`mailbox()`),
+  the MPMC queue in 1.7.0 (`mpmc()`). Where the record and the SPSC lanes differ, a
+  "Superseded" note says so (4.1, 4.2, 4.9, 5.1, 5.2, 7.2, 8); for `mpmc()` read
+  `decisions/0002-mailbox.md`, Amendment M5. The record itself is not rewritten.
 - **Date:** 2026-10-18.
 - **Baseline:** lite-worker 1.4.0 (`7558bac`), lite-worker-pool 1.1.0 (`f53c98c`).
 - **Sources:** `../Research/BITWISE_RESEARCH.md` section 2 (candidate A) and its

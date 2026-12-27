@@ -1,7 +1,7 @@
 {
   "name": "@zakkster/lite-worker",
-  "version": "1.6.1",
-  "description": "Per-frame worker channel, zero-GC in shared mode. Define a worker inline from a function, message it with transferables, keep the main thread clean at 60fps. Zero dependencies, single file.",
+  "version": "1.7.0",
+  "description": "Define a worker inline from a function and keep the main thread clean: a per-frame channel, a lossless record mailbox and a job queue for whichever worker is free, zero-GC in shared mode. Zero dependencies, single file.",
   "type": "module",
   "main": "./Worker.js",
   "module": "./Worker.js",

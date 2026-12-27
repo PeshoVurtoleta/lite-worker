@@ -79,7 +79,7 @@ own reports are not published here. What this article uses from them, in our wor
 | A16 | 1 | Firefox: batches 1.45 .. 1.48 | `../../bench/results/mailbox-ab.md:729` | bench 6e2f80b2 | REPORTED |
 | A17 | 1 | an unbounded arm's rate includes the time after its producer stopped, which favours postMessage | `../../bench/results/mailbox-ab.md:1047` | bench 6e2f80b2 | REPORTED |
 | A18 | 3 | every accepted record once and in order (real workers, both browsers) | `release-gate/browser.log:83` | 1.6.0 ff9a4777 | DETERMINISTIC |
-| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:591` | 082daed | REPORTED |
+| A19 | 3 | an accepted limit written from reasoning was silent loss | `../../LEDGER.md:598` | 082daed | REPORTED |
 | A20 | 3 | E1: a wrong position inside the valid range: 7 and 8 never delivered, no code says so | `probes/limits/limit-e1-ff9a4777.log:3` | 1.6.0 ff9a4777 | REPORTED |
 | A21 | 3 | E1, the same on the build after it | `probes/limits/limit-e1-64dc30e0.log:3` | 64dc30e0 | REPORTED |
 | A22 | 3 | E1, control: a value outside the range ends the lane (code 4, RETIRED) | `probes/limits/limit-e1-ff9a4777.log:5` | 1.6.0 ff9a4777 | REPORTED |
@@ -91,7 +91,7 @@ own reports are not published here. What this article uses from them, in our wor
 | A28 | 4 | a producer that dies after its claim: 0 received, the queue stuck at 1,024 (run 1) | `probes/wedge/wedge-first-1.log:2` | prototype | REPORTED |
 | A29 | 4 | a producer that dies after its claim: 0 received, the queue stuck at 1,024 (run 2) | `probes/wedge/wedge-first-2.log:2` | prototype | REPORTED |
 | A30 | 4 | a producer that dies after its claim: 0 received, the queue stuck at 1,024 (run 3) | `probes/wedge/wedge-first-3.log:2` | prototype | REPORTED |
-| A31 | 4 | prior art: Vyukov, Lamport 1983, Adenot's ringbuf.js | `../../decisions/0002-mailbox.md:411` | - | credit |
+| A31 | 4 | prior art: Vyukov, Lamport 1983, Adenot's ringbuf.js | `../../decisions/0002-mailbox.md:425` | - | credit |
 | A32 | 5 | 8,738 of 20,000 consumers asleep for ever with the proposed order | `probes/wake/p1-wake-model.txt:9` | model | REPORTED |
 | A33 | 5 | 0 of 20,000 with the order that shipped | `probes/wake/p1-wake-model.txt:10` | model | REPORTED |
 | A34 | 5 | "wake if it was empty": 3 stuck end states | `probes/wake/f3-wake-model.log:2` | model | DETERMINISTIC (model) |
@@ -141,11 +141,11 @@ own reports are not published here. What this article uses from them, in our wor
 | A78 | 9 | 16 KiB, Node: 1.65 to 1.92 with 1 number in 16 | `../../bench/results/mailbox-ab.md:1642` | bench 6e2f80b2 | REPORTED |
 | A79 | 9 | 16 KiB, Firefox, batches: 0.82 to 0.85 read in full | `../../bench/results/mailbox-ab.md:894` | bench 6e2f80b2 | REPORTED |
 | A80 | 9 | 16 KiB, Firefox, batches: 2.01 to 2.12 with 1 number in 16 | `../../bench/results/mailbox-ab.md:915` | bench 6e2f80b2 | REPORTED |
-| A81 | 9 | minified and gzipped: lite-worker 1.6.0, 12.6 KB | `probes/size/size-ff9a4777.log:6` | 1.6.0 ff9a4777 | REPORTED |
-| A82 | 9 | minified and gzipped: mailbox alone, 9.7 KB | `probes/size/size-ff9a4777.log:7` | 1.6.0 ff9a4777 | REPORTED |
-| A83 | 9 | minified and gzipped: sabcom, 2.7 KB | `probes/size/size-ff9a4777.log:13` | npm latest 2026-12-17 | REPORTED |
-| A84 | 9 | minified and gzipped: Comlink, 2.0 KB | `probes/size/size-ff9a4777.log:9` | npm latest 2026-12-17 | REPORTED |
-| A85 | 9 | minified and gzipped: ringbuf.js, 1.5 KB | `probes/size/size-ff9a4777.log:11` | npm latest 2026-12-17 | REPORTED |
+| A81 | 9 | minified and gzipped: lite-worker 1.7.0, 22.6 KB | `probes/size/size-10a202f5.log:6` | 1.7.0 10a202f5 | REPORTED |
+| A82 | 9 | minified and gzipped: mailbox alone, 10.9 KB | `probes/size/size-10a202f5.log:7` | 1.7.0 10a202f5 | REPORTED |
+| A83 | 9 | minified and gzipped: sabcom, 2.7 KB | `probes/size/size-10a202f5.log:13` | npm latest 2026-12-17 | REPORTED |
+| A84 | 9 | minified and gzipped: Comlink, 2.0 KB | `probes/size/size-10a202f5.log:9` | npm latest 2026-12-17 | REPORTED |
+| A85 | 9 | minified and gzipped: ringbuf.js, 1.5 KB | `probes/size/size-10a202f5.log:11` | npm latest 2026-12-17 | REPORTED |
 | A86 | 10 | Node, main -> worker: rb | `../../bench/results/compare.md:273` | bench 6e2f80b2 | REPORTED |
 | A87 | 10 | Node, main -> worker: rb-batch | `../../bench/results/compare.md:274` | bench 6e2f80b2 | REPORTED |
 | A88 | 10 | Node, main -> worker: sab | `../../bench/results/compare.md:275` | bench 6e2f80b2 | REPORTED |
@@ -199,13 +199,13 @@ own reports are not published here. What this article uses from them, in our wor
 | A136 | 8 | the lane is drained every 4 ms; ringbuf.js too, but its new worker reads on in the same ring | `../../bench/results/compare.md:650` | bench 6e2f80b2 | REPORTED |
 | A137 | 8 | the step is 1,000 records | `../../bench/compare/PREREG.md:69` | - | rule |
 | A138 | 8 | Comlink in the stall, Node: never refused, not told | `../../bench/results/compare.md:585` | bench 6e2f80b2 | REPORTED |
-| A139 | 9 | minified and gzipped: ringbuf.js, RingBuffer alone, 926 bytes | `probes/size/size-ff9a4777.log:12` | npm latest 2026-12-17 | REPORTED |
+| A139 | 9 | minified and gzipped: ringbuf.js, RingBuffer alone, 926 bytes | `probes/size/size-10a202f5.log:12` | npm latest 2026-12-17 | REPORTED |
 | A140 | 10 | Node: sabcom blocking the main thread, in batches 1.9x | `../../bench/results/compare.md:278` | bench 6e2f80b2 | REPORTED |
 | A141 | 12 | a batch with a window is not measured | `../../bench/mailbox-ab/PREREG.md:161` | - | rule |
 | A142 | 12 | a record on a lane is only valid inside the callback; a consumer that keeps it pays a copy | `../../bench/mailbox-ab/PREREG.md:178` | - | rule |
-| A143 | 3 | pushSlab() code 3: a wrong length | `../../README.md:310` | - | doc |
-| A144 | 3 | push() code 5: the consumer refused the shared memory | `../../README.md:312` | - | doc |
-| A145 | 3 | FULL before a consumer has replied | `../../README.md:308` | - | doc |
+| A143 | 3 | pushSlab() code 3: a wrong length | `../../README.md:312` | - | doc |
+| A144 | 3 | push() code 5: the consumer refused the shared memory | `../../README.md:314` | - | doc |
+| A145 | 3 | FULL before a consumer has replied | `../../README.md:310` | - | doc |
 | A146 | 6 | Firefox, round 1, b-ref, at once: 50472138 records delivered, longest frame 89.8 ms | `probes/browser-wake/wake3d-firefox.txt:13` | prototypes, one session | REPORTED, PRELIMINARY |
 | A147 | 6 | Firefox, round 1, c, a task of its own: 31800355 records delivered, longest frame 83.0 ms | `probes/browser-wake/wake3d-firefox.txt:14` | prototypes, one session | REPORTED, PRELIMINARY |
 | A148 | 6 | Firefox, round 2, b-ref, at once: 51425922 records delivered, longest frame 153.0 ms | `probes/browser-wake/wake3d-firefox.txt:15` | prototypes, one session | REPORTED, PRELIMINARY |
@@ -213,4 +213,4 @@ own reports are not published here. What this article uses from them, in our wor
 | A150 | 6 | Firefox, round 3, b-ref, at once: 49973514 records delivered, longest frame 146.9 ms | `probes/browser-wake/wake3d-firefox.txt:17` | prototypes, one session | REPORTED, PRELIMINARY |
 | A151 | 6 | Firefox, round 3, c, a task of its own: 31543673 records delivered, longest frame 66.6 ms | `probes/browser-wake/wake3d-firefox.txt:18` | prototypes, one session | REPORTED, PRELIMINARY |
 | A152 | 10 | no sabcom write timed out in the speed tests: 0 invalid runs (one of nine such logs) | `bench-logs/out/s1-node-1.txt:25` | bench 6e2f80b2 | REPORTED |
-| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2275` | prototype, the same at 9ce3052 | REPORTED |
+| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2464` | prototype, the same at 9ce3052 | REPORTED |

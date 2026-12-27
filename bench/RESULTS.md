@@ -1,6 +1,6 @@
 # Results: the mailbox against postMessage, Comlink, ringbuf.js and sabcom
 
-Measured on 2026-12-17 on one machine; the last section, bytes per message, on 2026-12-21 (its line on 1.6.1 on 2026-12-22), and the sizes of scenario 6 on 2026-12-22, on the same one, each with its own builds and runs. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
+Measured on 2026-12-17 on one machine; the last section, bytes per message, on 2026-12-21 (its line on 1.6.1 on 2026-12-22), and the sizes of scenario 6 on 2026-12-27 (lite-worker 1.7.0), on the same one, each with its own builds and runs. REPORTED tier: nothing here is a gate, and nothing here is a law. On another machine the ratios move; run it on yours.
 
 Every ratio is printed here, also where lite-worker loses. The two reports these tables were cut from, word for word, with long frames, CPU per thread, GC events, refusals and the idle row:
 [`results/mailbox-ab.md`](results/mailbox-ab.md) and [`results/compare.md`](results/compare.md). No measured number in a table is typed by hand. Scenario 6 is the output of `compare/size.mjs`, and the last section is cut from the log of a probe of its own.
@@ -614,9 +614,9 @@ esbuild 0.28.2, Node v26.8.2, zlib 1.2.12, gzip level 9. Bytes.
 
 | Library | What is imported | min | min + gzip | licence comments in min |
 |---|---|---:|---:|---:|
-| lite-worker | whole module | 35445 | 12763 | 497 |
-| lite-worker | mailbox | 27301 | 9822 | 497 |
-| lite-worker | defineWorker | 35387 | 12731 | 497 |
+| lite-worker | whole module | 61815 | 22630 | 2554 |
+| lite-worker | mailbox | 29479 | 10895 | 2554 |
+| lite-worker | defineWorker | 47256 | 17133 | 2554 |
 | comlink | whole module | 4400 | 1996 | 88 |
 | comlink | wrap + expose | 4088 | 1887 | 88 |
 | ringbuf | whole module | 5230 | 1467 | 0 |
@@ -628,16 +628,16 @@ Comlink, ringbuf.js and sabcom ship an ESM build and a CommonJS or UMD build, li
 
 | Library | Version | Licence | Runtime dependencies | sha256 of the module |
 |---|---|---|---|---|
-| lite-worker | 1.6.1 | MIT | 0 | 94848612f11a16d26b4d7052facbca789ce93be5e62abbf6eddc172a11fc01ad |
+| lite-worker | 1.7.0 | MIT | 0 | 10a202f5fa70575a46d534b70b632e09691d2a796933e2dd40d947ef7890564e |
 | comlink | 4.4.2 | Apache-2.0 | 0 | ba9d0de49a44aa9f42c70d6e98e2f00ef3836ca11b785dccd707917d6a4c719b |
 | ringbuf | 0.4.0 | MPL-2.0 | 0 | 7e7d18cf45872b3c45bbd600b721daeeae0c80dab1b1a5b95b7a9d52c5716beb |
 | sabcom | 0.1.232 | Apache-2.0 | 0 | c6689a59d43dd3109ea13f5253ad867032393ceb1b3185c689abba4aee3fdfc6 |
 
 | Library | To set up | | Source |
 |---|---|---|---|
-| lite-worker | headers | none; COOP and COEP for the shared-memory path, without them records go as messages | README.md:351 |
-| lite-worker | worker file | none: the worker is a function, which cannot use anything around it | README.md:543 |
-| lite-worker | receiving | a callback: watch() wakes by itself, or drain() in the application's own loop | README.md:449 |
+| lite-worker | headers | none; COOP and COEP for the shared-memory path, without them records go as messages | README.md:354 |
+| lite-worker | worker file | none: the worker is a function, which cannot use anything around it | README.md:753 |
+| lite-worker | receiving | a callback: watch() wakes by itself, or drain() in the application's own loop | README.md:453 |
 | comlink | headers | none: its README asks for none | README.md says nothing about it |
 | comlink | worker file | yes | README.md:41 |
 | comlink | receiving | nothing: the worker's functions are called | README.md:64 |

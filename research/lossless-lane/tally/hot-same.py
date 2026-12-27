@@ -25,7 +25,7 @@ def body(src, name):
 tab = {}
 for c in commits:
     raw = subprocess.run(["git", "-C", repo, "show", c + ":Worker.js"], capture_output=True, check=True).stdout; src = raw.decode()
-    src = src[src.index("function makeMailbox("):]; tab[c] = (hashlib.sha256(raw).hexdigest()[:8], {n: body(src, n) for n in NAMES})
+    src = src[src.index("function makeMailbox("):]; src = src[:src.index("\n}\n") + 3]; tab[c] = (hashlib.sha256(raw).hexdigest()[:8], {n: body(src, n) for n in NAMES})
 print("functions of makeMailbox, comments and white space removed; build =", ", ".join(f"{c} ({t[0]})" for c, t in tab.items()))
 for n in NAMES:
     base = tab["24cddcc"][1][n]

@@ -4,8 +4,8 @@
 and the short laws they produced. Nothing here is re-litigated without a **new mechanism** that
 clears **every** gate the entry names.*
 
-Scope: `@zakkster/lite-worker` (frameChannel, post / call / on, and the unreleased `mailbox()`
-lane of track M), state at ba40d8d (2026-12-13);
+Scope: `@zakkster/lite-worker` (frameChannel, post / call / on, `mailbox()` since 1.5.0 and `mpmc()`
+since 1.7.0); begun at ba40d8d (2026-12-13);
 A11, B5, C4, D7 and F4 come from wave 2 (B3b-1, af7b911), A12 to A15, C5, D8 and F5 from wave 3.
 A16, A17, B6, C6 to C9, D9, D10, E3 to E5 and F6 to F8 come from wave 3b (PR-1 ae59ab5, a24d22d).
 A18, B7, B8, C10, D11, E6, E7 and F9 come from wave 3c, three commits of 2026-12-13, named here by
@@ -26,7 +26,7 @@ on 2026-12-15. "B5b B2" is lane O's engine unit: comments and one fix in defer()
 C17, C18, D19, D20, the closing of C3 (2), the updates of C16, D11, D12 and E12 come from wave 6 (2026-12-15): 033870d (B6b,
 lane P: tier M10, L5 d3 under a watched consumer, C10-r), ea1b8cd (the ci fix), bd2134c (the size budget) and the
 hosted nightly and ci on ac52340; folded in by lane S. M5 was a design then; `mpmc()` is on main since
-c047a70 (2026-12-23), unreleased.
+c047a70 (2026-12-23) and released in 1.7.0.
 D21, the closing of D17 and the 2026-12-15 updates of C18, D10, D11, D15 and D18 come from wave 6 lane T (the torture
 gates).
 B14, C19, the closing of F18, the 2026-12-15 update of A5 and the end of C18 come from wave 6 lane R: 2032085 (test waits)
@@ -65,6 +65,7 @@ B45 to B48 and the closing of F43 to F46, C46 to C48, D55, E27 to E30 and the up
 U4e (345f313, 5dfa7a6) and D13, and from the probes of lane DQ; folded in by lane DQ (2026-12-26).
 B49, C49, D56, E31, the closing of E30, and the updates of B45, C31, C39, C44, C47, D45, E26 and E28 come from the hand-backs of wave 10 lanes VM (the audit of mpmc(), re-run), DQ2 (07320cb),
 C5 (5cb9dc5) and FX (5c78904), and from lane FD's own runs; folded in by lane FD (2026-12-27).
+The 2026-12-27 updates of C3, C32, D2 and D42 come from wave 10 lane Z10 (the preparation of 1.7.0).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -202,7 +203,7 @@ was wrong too: 205 tickets, not 256 (CAP 1024, 32 B, stride 5).
 **Source.** `AV/laneb/RESULT.md` L-41, L-42; `AV/resources/RESULT.md` R-44, R-45, R-46.
 **Reopen only if:** (a) the waited word is written after the publish and 0 waiters strand;
 (b) the map is one-to-one over each lap and a probe at CAP >= 64 beats plain padding.
-**Update, 2026-12-25.** mpmc() (unreleased) does neither. A sleeping worker waits on EPOCH, a word of its own that main bumps after the publish (only when WAITERS is not 0), and the worker looks at the ring again after it has read EPOCH. Ring cells are plain 8-byte pairs (seq, ticket), with no stride. Model P1, 2026-12-22, Node v26.8.2: the design leaves no job stranded on its presets; the bump before the publish does (`base markBumpEarly`, 49 steps, 40,153 states), and so does no second look (`base markNoRecheck`, 18 steps, 33,296 states) (`.handoff/lanes-w9/M/probes/p1-designC.txt`; `.handoff/m5/SPEC.md` C-7, C-15).
+**Update, 2026-12-25.** mpmc() (since 1.7.0) does neither. A sleeping worker waits on EPOCH, a word of its own that main bumps after the publish (only when WAITERS is not 0), and the worker looks at the ring again after it has read EPOCH. Ring cells are plain 8-byte pairs (seq, ticket), with no stride. Model P1, 2026-12-22, Node v26.8.2: the design leaves no job stranded on its presets; the bump before the publish does (`base markBumpEarly`, 49 steps, 40,153 states), and so does no second look (`base markNoRecheck`, 18 steps, 33,296 states) (`.handoff/lanes-w9/M/probes/p1-designC.txt`; `.handoff/m5/SPEC.md` C-7, C-15).
 
 ### A5. Two push() bodies, or a plain type branch, for i32 and f64
 
@@ -561,13 +562,13 @@ windows 1 to 5; re-run 3 times on 80f542ed (the 1.6.0 code), the same B/op each 
 **Design.** A worker's end takes at most 128 jobs, then gives its thread back to the event loop. The obvious place for the count is the pass: start it at 0 each time a pass begins.
 **Why not.** With async jobs whose done() comes in a microtask, all places are taken, the pass ends, and each done() queues the next pass as a microtask. A count per pass starts again each time, so with jobs always waiting the thread never gets back to its event loop (the endless case is by reading).
 **Evidence.** 2026-12-23, `test/mpmc-worker.test.js` check 34: 300 jobs whose done() comes in a microtask; the build runs 128, 256 and 300, one turn between. The variant that counts per pass (`usedPerPass`) passed the first 39 checks (`.handoff/m5/U2/review-r1/muttests.txt`) and fails check 34 (`review-r1/r2/r2m.txt`).
-**Verdict.** The count runs over all passes of one task and starts again at a wake and at a turn. It counts jobs, not time. mpmc() is unreleased.
+**Verdict.** The count runs over all passes of one task and starts again at a wake and at a turn. It counts jobs, not time. mpmc() came with 1.7.0.
 **Source.** `.handoff/m5/U2/CONTRACT-U2.md`, section 12, pick 1.
 **Reopen only if:** done() no longer queues a pass as a microtask.
 
 ### A36. mpmc(): the payload in the ring cell, the cell held for the length of the job, and recovery in place
 
-**Tried.** (a) The job in the ring cell, read in place, so the worker holds its cell until the job ends. (b) Recovery that repairs the old memory, with no new SharedArrayBuffer. mpmc() is unreleased.
+**Tried.** (a) The job in the ring cell, read in place, so the worker holds its cell until the job ends. (b) Recovery that repairs the old memory, with no new SharedArrayBuffer. mpmc() came with 1.7.0.
 **Evidence.** 2026-12-22, M4 Pro, Node v26.8.2. (a) Probe P4, scripted: while one job runs, a held cell accepts 7 of 80 pushes at capacity 8, 63 of 640 at 64 and 1,023 of 10,240 at 1,024; a released cell accepts all (`p4.txt`). (b) Model P1, `kill1 markInPlace`: FAIL, wrong payload, 34 steps, 76,815 states. Browsers, P7: a terminated worker can still write (E25).
 **Verdict.** Both refused. The cell carries a ticket and is released at once; the job lies in a job table; a lost worker means a new memory, and main never writes the old job table again. A copy of the payload out of the cell before release passed the model with dedupe (design B); it lost on cost, by reasoning (PROPOSAL section 3).
 **Source.** `.handoff/lanes-w9/M/PROPOSAL.md` P1, P4, P7, section 3; `.handoff/lanes-w9/M/probes/`; `.handoff/m5/SPEC.md` C-7, C-8.
@@ -575,7 +576,7 @@ windows 1 to 5; re-run 3 times on 80f542ed (the 1.6.0 code), the same B/op each 
 
 ### A37. mpmc(): wait for all survivors before the new generation, and free the slot at settle
 
-**Tried.** (a) After a death, main waits until every survivor has answered, so no owner is unknown. (b) The slot of a settled job is free at once, with no finished mark from the worker. mpmc() is unreleased.
+**Tried.** (a) After a death, main waits until every survivor has answered, so no owner is unknown. (b) The slot of a settled job is free at once, with no finished mark from the worker. mpmc() came with 1.7.0.
 **Evidence.** 2026-12-22, M4 Pro, Node v26.8.2. Probe P3, real threads, 3 runs a cell, 600 deaths a row: (a) 0.00 to 1.00 re-executions a death, 15 reads of a reused slot; unknown owner re-issued, slot freed at settle: 20; finished mark: 0 (`p3.txt`). Handler that reads on after its result, 2 runs, 80 deaths a policy: 6,776 and 6,603 wrong reads, 0 with the mark. Model P1: (a) `none` passes, and fails with a result settled after the re-issue (`kill1 lateLane`); (b) `markNoFree` fails. Threads MP3, `freeAtSettle`, 4 runs: 2,443 to 3,722 wrong reads (`threads.txt`).
 **Verdict.** Both refused. Main waits for no survivor, and a slot is reused only after the finished mark, or when its ticket is not in the ring of the current generation.
 **Source.** `.handoff/lanes-w9/M/PROPOSAL.md` P1, P3, section 3; `.handoff/m5/probes/threads.txt`; `.handoff/m5/SPEC.md` C-20, C-23.
@@ -583,7 +584,7 @@ windows 1 to 5; re-run 3 times on 80f542ed (the 1.6.0 code), the same B/op each 
 
 ### A38. mpmc() without shared memory: the worker counts its own places ("want n")
 
-**Tried.** The worker sends "want n", the number of free places it offers, and main posts that many jobs. mpmc() is unreleased.
+**Tried.** The worker sends "want n", the number of free places it offers, and main posts that many jobs. mpmc() came with 1.7.0.
 **Evidence.** 2026-12-22, a model of the fallback, Node v26.8.2, M4 Pro (`.handoff/m5/probes/mp2-wantn.txt`): 3 presets fail, each "a worker with a free place idles beside a job": `unwr` after 11 steps, 2,792 states; `thr3` after 14 steps, 5,916 states; `unwr2` after 14 steps, 16,102 states.
 **Why.** By the spec: the worker cannot see the job that is already on its way to it, so its count is wrong.
 **Verdict.** Refused. Main counts the places (jobs posted and not had back by done / back); the worker only says want / stop. The design so built passes 20 presets, and 11 broken variants fail (`mp2b-design.txt`, `mp2b-controls.txt`, SPEC EVIDENCE).
@@ -1153,14 +1154,14 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 **Found.** 2026-12-23, M5 unit U3 (F40). The unit that fixed it found the worse half: cut between the CAS on the ring position and the publish, push() left a position that no worker can pass, and the whole queue stood still. Cut after the publish, it threw although the job ran.
 **Cause.** A call between a state write and its partner. Any call can throw at the stack limit, an Atomics call and one of our own functions included.
 **Evidence.** 2026-12-24, correctness only, Node v26.8.2: a throw put in at each call of push() and settle(): 892 of 1,016 cases wrong on 9ec45e31, 0 of 952 on e4cf5a8f. The calls to Atomics of an undisturbed run are the same 177,822. On the real stack, 2026-12-23, one run a build, on 5cbf80d (e3c2b791), f0ab1084 and 19b2b140: with a sleeping worker 2 of 398 depths lost a slot, without one 0 (`.handoff/m5/U3/probes/run-19b2b140.txt`). Not run on 9ec45e31; by the lane's note its push() is byte-equal to that of 19b2b140.
-**Verdict.** RULED 2026-12-23 "Fix both in U4". FIXED in 264bf81 (Worker.js e4cf5a8f, unreleased). A push() that throws has queued nothing; one that has published returns 0, and a wake-up it could not send is owed (gate -2) and sent by the next push(), join() or lost worker. The writes that move a slot stand together with no call between them; a check reads the text for that, because no sweep of depths meets so narrow a window on every Node version.
+**Verdict.** RULED 2026-12-23 "Fix both in U4". FIXED in 264bf81 (Worker.js e4cf5a8f, before the release of mpmc()). A push() that throws has queued nothing; one that has published returns 0, and a wake-up it could not send is owed (gate -2) and sent by the next push(), join() or lost worker. The writes that move a slot stand together with no call between them; a check reads the text for that, because no sweep of depths meets so narrow a window on every Node version.
 **Source.** `.handoff/m5/U4/CONTRACT-U4a.md`, section 1; `.handoff/m5/U4/NEXT-U4.md`, Unit U4a; `test/mpmc.test.js`, the U4a rows.
 **Reopen only if:** a push() that throws changes `pending`, `ticket` or the number of free slots. A loop can throw too: D48, B46.
 
 ### B44. mpmc(): a burial cut short left a handle that could never join again (was F41)
 
 **Found.** 2026-12-23, review of M5 unit U3 (F41): an entry already taken off the list of the dead, but still in the registry of its handle.
-**Verdict.** RULED 2026-12-23 "Fix both in U4". FIXED in 264bf81 (Worker.js e4cf5a8f, unreleased), not with the reviewer's candidate (`{ const e = dead.pop(); unreg(e); hush(e, []); }` in the loop of bury(); 0 bad of 4,000 simulator runs against 27, `.handoff/m5/U3/review-r1/r2/sim-bury*.txt`): the entry stays in the list until it is out of the registry and its listeners are off, and leaves it by one assignment. A burial cut short is finished by the next one.
+**Verdict.** RULED 2026-12-23 "Fix both in U4". FIXED in 264bf81 (Worker.js e4cf5a8f, before the release of mpmc()), not with the reviewer's candidate (`{ const e = dead.pop(); unreg(e); hush(e, []); }` in the loop of bury(); 0 bad of 4,000 simulator runs against 27, `.handoff/m5/U3/review-r1/r2/sim-bury*.txt`): the entry stays in the list until it is out of the registry and its listeners are off, and leaves it by one assignment. A burial cut short is finished by the next one.
 **Evidence.** 2026-12-24, the reviewer's sweep, 18,000 to 20,000 trials a run, one run a line (`.handoff/m5/U4/review-0b/out/bury3-*.txt`): 9ec45e31 is BAD on Node v22.23.4 and on v26.8.2 with two sets of compiler flags, and ok on v26.8.2 as it is; e4cf5a8f is ok in all four.
 **Limit.** A listener whose own off() throws at once stays on the transport: it is foreign code that may have run half way, so it is not called again. It does nothing there. Seen from a run (30 to 154 cases a scenario in the two runs with compiler flags).
 **Source.** `.handoff/m5/U4/CONTRACT-U4a.md`, section 2; `test/mpmc-recovery.test.js`.
@@ -1169,7 +1170,7 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 ### B45. mpmc(): a worker that delivered a job again kept a wake that was meant for another job (was F43)
 
 **Found.** 2026-12-24, wave 10 lane T5, engine 9ec45e31, shared mode. A worker with a job whose handler threw was woken for a new job. It delivered the old one first and passed the wake on only when that handler had returned: until then the new job lay in the ring beside a free, sleeping worker. Nothing was lost. Real threads, 3 of 3 runs (`.handoff/m5/U5/work/B2/x1.log`).
-**Verdict.** RULED 2026-12-24 "Fix it". FIXED in 345f313 (Worker.js 839aad35, unreleased): step() passes the wake on before it completes or runs the job again. If that throws, the job and the wake both stay for the next call.
+**Verdict.** RULED 2026-12-24 "Fix it". FIXED in 345f313 (Worker.js 839aad35, before the release of mpmc()): step() passes the wake on before it completes or runs the job again. If that throws, the job and the wake both stay for the next call.
 **Since 5c78904 (2026-12-27).** The hand-over is gone: a push() wakes every sleeping worker (B49), so no worker holds a wake that another one needs.
 **Evidence.** 2026-12-26, correctness only (`.handoff/m5/U4e/NEXT-U4e.md`, Numbers). Orders with handlers that keep their thread: 0 of 1,394,688 wrong, 5 of 465,664 on the engine before; the reviewer's stricter judge 0 of 1,401,088 and 0 of 2,718,208. A probe that cuts every step of a redelivery: 0 bad, 3,680 before. The trace of the Atomics calls differs only at a redelivery with a wake owed.
 **Limits.** E28.
@@ -1180,7 +1181,7 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 
 **Found.** 2026-12-25, wave 10 lane U4, from D48: the commit of a recovery was built on "no call in it, so it cannot throw", but it was made of loops. Cut in the one that frees settled slots, the retry freed them a second time.
 **Evidence of the fault.** 2026-12-25: "TWO JOBS IN SLOT 1", and "not settled 3, workers 0" (`.handoff/m5/U4/review-1/r3b.txt`). A probe that cuts every call, callback entry and loop of the shared text, one at a time: 1,343 of 6,600 cases red on c280b291 (`.handoff/m5/U4c/cuts-before4.txt`): a join() cut short took another, healthy end off the list; a worker that leaves was forgotten; a `left` after a cut dispose() opened the queue again; a job's finished mark and its free place were written in two steps. Whether V8 cuts there by itself was not seen; it was for a loop of the same shape in mode "transfer" (D48).
-**Verdict.** FIXED in 2f1f4f2 (Worker.js 7db4f516, unreleased). plan() builds everything new beside the old, and the commit is plain writes with no call and no loop; a claim that was cut short is finished by the next call; a cut ends the watch.
+**Verdict.** FIXED in 2f1f4f2 (Worker.js 7db4f516, before the release of mpmc()). plan() builds everything new beside the old, and the commit is plain writes with no call and no loop; a claim that was cut short is finished by the next call; a cut ends the watch.
 **Refused.** A guard in onGen() that called a function before it had saved the message: cut inside that call, the newer of two memories was lost. The guard was the reviewer's literal fix, and the coder found the hole before it went in (law 7). The line is written without a call now.
 **Evidence.** 2026-12-26, on 7db4f516: 0 red of 7,324 cuts; the trace of the Atomics calls is equal, 55,876 lines; 0 collections in 3 x 4,000,000 jobs (`.handoff/m5/U4d/NEXT-U4d.md`).
 **Limits.** E28, E29. V8 only.
@@ -1191,7 +1192,7 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 
 **Found.** 2026-12-25, review of wave 10 lane U4c. The message named the end it is for by the queue's id and by k, the number of the end in its thread. After terminate() and spawn() the new worker's end has the same k, so an `lw:mq:end` that was still owed to the old one ended the new one for good, and nobody was told.
 **Evidence of the fault.** 2026-12-25, main's dispose() cut at one point, then terminate(), spawn() and a new join() (`.handoff/m5/U4c/review-a/r/h1.base.txt`): on c280b291 132 of 316 cases in shared mode, 269 of 292 in "transfer". On the real stack, shared mode, warm Node 22, dispose() left the end untold in 32 of 108 cuts on c280b291 (`ds.base.warm.22.txt`). No stack limit is needed: a post() of `lw:mq:end` that terminates its own handle and then throws does it too.
-**Verdict.** FIXED in 2f1f4f2 (Worker.js 7db4f516, unreleased): the message carries the worker id w, which is counted over the handle and never given twice. A `left` or `lw:mq:end` whose post() threw is owed, and a second dispose() sends it (RULED 2026-12-25 "Send it again, both modes (Recommended)").
+**Verdict.** FIXED in 2f1f4f2 (Worker.js 7db4f516, before the release of mpmc()): the message carries the worker id w, which is counted over the handle and never given twice. A `left` or `lw:mq:end` whose post() threw is owed, and a second dispose() sends it (RULED 2026-12-25 "Send it again, both modes (Recommended)").
 **Refused.** A number per join(): two orders broke it in the plan. w counted per queue: two queues on one handle broke that. An owed state that is still set while its own post() runs: a call from inside that post() sends the message a second time; it is marked as being sent.
 **Evidence.** 2026-12-26: 0 red of 1,748 on 7db4f516 (`.handoff/m5/U4d/NEXT-U4d.md`). dispose() with one post() that throws, both ends, both modes, on 0a95f4fe: the first call throws, the second sends the message, a third sends nothing (`.handoff/m5/U8/logs/p5.txt`).
 **Seen by a caller.** An end that was not told refuses another queue with this id on that handle: join() succeeds, `workers` stays 0 for it, and the end is over (same log). The same when a join() fails after its end was connected, told or not, and join() is called again (`.handoff/m5/U8/review-a/r3.txt`; run with a transport that delivers inside on()).
@@ -1201,7 +1202,7 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 ### B48. mpmc() without shared memory: an end whose request for jobs failed twice never asked again (was F46)
 
 **Found.** 2026-12-25, by the model of wave 10 lane BR (preset `f2`), then on the engine c280b291. The post() of `lw:mq:want` threw when the end heard from main and again in the pass it had queued; the second error was swallowed. `watching` stayed true, `workers` 1, and the end got no job until watch() was called again. No job was lost (`.handoff/m5/U6/BR/C/tmp/limits.log`). The same held for `done`, `stop` and `back` in a pass.
-**Verdict.** RULED 2026-12-25 "Fix it later (Recommended)". FIXED in 5dfa7a6 (Worker.js 0a95f4fe, unreleased): a pass that could not say everything queues the next one. The fourth in a row ends the watch, and the post()'s error leaves the pass. The number 4 is the lane's.
+**Verdict.** RULED 2026-12-25 "Fix it later (Recommended)". FIXED in 5dfa7a6 (Worker.js 0a95f4fe, before the release of mpmc()): a pass that could not say everything queues the next one. The fourth in a row ends the watch, and the post()'s error leaves the pass. The number 4 is the lane's.
 **Evidence.** 2026-12-26 (`.handoff/m5/U4e/NEXT-U4e.md`, Numbers; `.handoff/m5/U4e/review-c/r/`): real main, real ends, a transport that fails at random, 0 bad of 30,000 walks; on the engine before 61 bad of 114. The replay: 50,000 walks, 0 differ. Mode "shared": a trace of 92,187 entries is equal.
 **What the fourth failure does.** 2026-12-26, Node v26.8.2, Chromium 151, Firefox 153, one run each, real workers whose postMessage() throws (`.handoff/m5/U8/probes/node4.mjs`, `browser4.mjs`; `logs/node4.txt`, `browser4.txt`). Three failed passes: every job ran. Four: `watching` false, the jobs stay `pending`, `workers` stays 1, no "error" message and no onError on main. The Node thread ends (`error`, then `exit` with 1) unless it listens for unhandledRejection. In both browsers the worker lives, and watch() goes on when the transport works again. The same as for a throw in onJob under watch(), in both modes. After terminate(), spawn() and join() every job ran.
 **Source.** SPEC C-39, A18; `.handoff/m5/U4e/CONTRACT-c.md`; `test/mpmc-fallback.test.js`.
@@ -1213,7 +1214,7 @@ The same holds when the listener goes to ANOTHER control: pinned by W8-E6-limit-
 **Evidence.** On 0a95f4fe, Node 22.23.4, 24.22.1 and 26.8.2, 4 workers, one of them busy 20 of every 40 ms with a timer of its own: 74 to 77 of 400 single jobs started more than 5 ms late, 0 of 400 with none busy. With a worker that hangs, the job had not started after 3 s; the next push(), a join() or a lost worker freed it. Seen in Chromium 151 and Firefox 153 too (`.handoff/audit-m5/VERIFY.md` sections 1 and 2, `verify/log/browser.log`).
 The same cause under E30's number: after a drain() by hand, or a second watch(), a job waited 498 or 499 ms for a handler of 600 ms. E30 said that with one watch() and no drain() by hand "it does not happen (by reading)". That was false (law 2).
 **Refused, each run on a copy.** Waking two: 60 of 400 late when two of four are busy. Waking all only when older jobs wait: 76 of 400 late. Waking one, and a second look by main after 2 ms: at most 2.6 ms late, but it needs a timer on main, has a state that a cut call can leave set, and gives a bound instead of a rule.
-**Verdict.** RULED 2026-12-26 "Wake all workers (Recommended)". FIXED in 5c78904 (Worker.js 5136851b, unreleased). A sleeper that main has not notified has then seen an empty ring, so the hand-over of a wake (B45) had nothing left to do and is gone. Tier MQO without it: 55 rows, 0 bad orders (gate of 2026-12-27); its larger rows run with `--long` only and were not judged.
+**Verdict.** RULED 2026-12-26 "Wake all workers (Recommended)". FIXED in 5c78904 (Worker.js 5136851b, before the release of mpmc()). A sleeper that main has not notified has then seen an empty ring, so the hand-over of a wake (B45) had nothing left to do and is gone. Tier MQO without it: 55 rows, 0 bad orders (gate of 2026-12-27); its larger rows run with `--long` only and were not judged.
 **Evidence of the fix.** `test/mpmc-wake.test.js`, real threads: 7 of 7 rows red on 0a95f4fe. 2026-12-27, Node v26.8.2, `.handoff/m5/U9/fd/log/facts.log`: 0 of 400 late, 2 runs, against 76 and 77; 0 of 400 with two of four busy; the second watch() 0 ms, 6 of 6.
 **Cost, REPORTED.** 2026-12-27, Apple M4 Pro, Node v26.8.2, host PRELIMINARY (load1 2.3 to 3.1), 3 runs, 1,200 single pushes a cell and run, interleaved, all workers asleep before each (`.handoff/m5/U9/fd/log/cost.log`); lowest and highest of the 3 runs, 0a95f4fe -> 5136851b:
 
@@ -1287,6 +1288,8 @@ is 216,226 bytes at 6c0c679. It was 208 KiB between (maintainer, 2026-12-22, "Ra
 shape: one 256 KB page reads as 26 B/op (D9), and 1.16.0 gives no number when the heap shrank (D11), which fails here at
 once. T6 holds the same 8 B line there. So the size, the file list and the empty `dependencies` are checked only when
 somebody runs `npm run gate`.
+**Update, 2026-12-27 (wave 10 lane Z10): a red of this gate on a busy host, compared.** 1.7.0 failed in 2 of 3 runs, both "inconclusive (bracket_inverted)". Then 12 rounds of 1.6.1 and 1.7.0 in turn, one process at a time, load average 10, with the
+same gate, profiler and `frameChannel` text: 1.6.1 failed in 4 of 12 (3 inconclusive, one reading of 35.78 B in shared mode), 1.7.0 in 0 of 12. So the red says nothing about a build. Compare with the last release before you judge; do not repeat it for a green (`.handoff/lanes-w10/Z10/gate-ab.sh`, `m1/`, `ab1/`).
 **Update, 2026-12-15 (wave 6c lane V).** `npm run check` has its compiler now: `typescript` 7.0.2, pinned (D11), and a ci
 step on every leg but Node 18. It compiles `test/types/` too: the old command saw Worker.d.ts only, so it could not see a
 correct program that is refused, or a wrong one that is not.
@@ -1612,7 +1615,7 @@ ended 0 (review of wave 8 lane G). Then 25 and 18 controls were due on the isola
 
 ### C30. A mutant table with every row red, and three orders that no test held
 
-**Trap.** The first test file of `mpmc()` (M5 unit U1, unreleased) had 25 broken variants of the engine, each red for its stated reason. The table shows that the tests hold those 25 rules; it does not say which rules have no row.
+**Trap.** The first test file of `mpmc()` (M5 unit U1) had 25 broken variants of the engine, each red for its stated reason. The table shows that the tests hold those 25 rules; it does not say which rules have no row.
 **Evidence.** 2026-12-23, Node v26.8.2, correctness only. The reviewer wrote 22 variants of its own from the code: 20 passed the 43 tests run on each (`.handoff/m5/U1/review-r1/run1.log`). Among them the publish order (payload, length, owner and ticket before the cell's
 sequence word: three variants), the seal order of dispose() (STATE first) and the first-in, first-out list of free slots. The engine was right in all of them. With the tests that the reviewer proposed 6 of the 22 still passed (`run5.log`).
 **Verdict.** Law 4, as in C24: a second table, written from the code by someone who did not write the first. The file has 39 variants since c047a70; the five named here are among them. `npm test` does not run the file yet (U2 adds it).
@@ -1621,7 +1624,7 @@ sequence word: three variants), the seal order of dispose() (STATE first) and th
 
 ### C31. A second mutant table with every row red, and fifteen gaps
 
-**Trap.** C30 again, on the worker's end of `mpmc()` (M5 unit U2, unreleased): the first test file had 49 broken variants, each red, and the reviewer's own 50 found 22 that no test caught.
+**Trap.** C30 again, on the worker's end of `mpmc()` (M5 unit U2): the first test file had 49 broken variants, each red, and the reviewer's own 50 found 22 that no test caught.
 **Evidence.** 2026-12-23, Node v26.8.2, correctness only (`.handoff/m5/U2/review-r1/muttests.txt`, both mpmc files run on each). 15 of the 22 were real gaps, 7 equal to the original or minor. Seven were of three kinds: races that the end under test LOSES (another worker acts between two of its steps, 5); a payload shorter than `words` (1); and a check whose 0 came from another rule (1: drain() inside onJob returned 0 because `inflight` was 1 and the place was taken, not because it was nested).
 The other eight were rules that no check held: a second claim of a held ticket (4), unwatch() inside onJob, an older generation, the budget over passes (A35), and a sealed memory that is polled. With 10 more checks all 15 are red; the other 7 still pass (`review-r1/r2/r2m.txt`).
 **Verdict.** Law 4. For every compareExchange, a test in which it fails. For every "returns 0", a set-up in which only the rule under test can give the 0. The table has 66 rows since 5cbf80d.
@@ -1633,7 +1636,7 @@ The other eight were rules that no check held: a second claim of a held ticket (
 **Trap.** "Our packages' tests pass on the new lite-worker" says nothing when the tests never start it.
 **Evidence.** 2026-12-23, Node v26.8.2 (`.handoff/lanes-w10/DEP/logs/*-dead-*.log`). In copies, lite-worker 1.6.1 was given a defineWorker() that throws. All the same: LiteAmbientFX 319 of 319 tests and its torture, LiteWorkerPool 77 of 77 and its gate, torture and torture:set, LitePick live 56 of 56, smoke and shutdown:real, rc 0 each.
 Only LitePick live's browser smoke failed, as it should. Browser rows written for that lane found the one behavior that got worse for LiteAmbientFX between 1.2.0 and 1.6.1; its own suite passes on both.
-**Verdict.** Law 5. Before a consumer's suite counts as evidence for a version, run it once on an engine that throws; it must fail.
+**Verdict.** Law 5. Before a consumer's suite counts as evidence for a version, run it once on an engine that throws; it must fail. **2026-12-27:** two do now. On 1.7.0 with such a defineWorker() LiteWorkerPool 1.2.0 fails 7 of 225 tests and LiteAmbientFX 1.9.0 52 of 371, and no row of their browser runners holds. The pool's torture, torture:set and torture:shared still pass there: they say nothing about the engine. LitePick live was not run again. On 1.6.1 and on 1.7.0 all pass (`.handoff/lanes-w10/Z10/consumers/REPORT.md`). The rule stays.
 **Source.** `.handoff/lanes-w10/DEP/NEXT-DEP.md`.
 **Reopen only if:** those suites fail on the throwing engine: then they do start lite-worker, and their pass counts.
 
@@ -1698,7 +1701,7 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 
 ### C40. mpmc(): two controls that fire too rarely on real threads
 
-**Trap.** `markFirst` (a ticket claimed again keeps its mark on the old memory) and `unwatchKeeps` (unwatch() keeps the jobs that have not started) can pass a soak on real threads. mpmc() is unreleased.
+**Trap.** `markFirst` (a ticket claimed again keeps its mark on the old memory) and `unwatchKeeps` (unwatch() keeps the jobs that have not started) can pass a soak on real threads. mpmc() came with 1.7.0.
 **Evidence.** 2026-12-22, prototype probes on real threads, M4 Pro, Node v26.8.2, one JSON line a run (`.handoff/m5/probes/threads.txt`): `markFirst` left a slot held in 1 of 2 runs (by the spec, a later death heals it); `unwatchKeeps` was red in 0 of 2 runs (4,000 settled, 0 missing, 3 unwatch() calls each). The later runs in `threads-f2.txt` do not hold `unwatchKeeps`.
 **Verdict.** Each is held by one scripted order, not by a rate. By reading `test/`, not run for this entry: `markFirst` by check `a2SameTicket` in `test/mpmc-recovery.test.js`, check `secondGen` in `test/mpmc-worker.test.js` and row "mark moves" of torture tier M12 (`test/torture/mq-script.mjs`); `unwatchKeeps` by check `a2Unwatch` in `test/mpmc-fallback.test.js`, its row in `test/mpmc-fallback-mutants.test.js`.
 **Source.** `.handoff/m5/SPEC.md`, GATE RULES.
@@ -1815,6 +1818,7 @@ carried numbers the gate never printed (556K and 758K frames/s); the CHANGELOG c
 lead over postMessage moved from 7.5-9x to about 3.2x.
 **Update 2026-12-22 (wave 9, lane D2).** The kept gate logs of 2026-12-12 to 2026-12-22 (some 40 readings, one Apple M4 Pro, load not controlled, several builds) read 1.17x to 1.69x, a few of them
 below 1.3x: "typically ~1.3-2.1x", the wording until then, was itself breached. The logs of August were not kept.
+**Update 2026-12-27 (wave 10 lane Z10).** 27 readings on a busy machine (12 of 1.6.1, 15 of 1.7.0; load average 8 to 10) read 0.97x to 1.70x, 5 of them below 1.2x (`.handoff/lanes-w10/Z10/m1/`, `ab1/`).
 **Verdict.** Retention is the claim, as "under 8 B/frame", with a reading only beside its build and date. Throughput is worded "several million frames/s", "usually faster than the ring",
 reported, with the runs it comes from; "re-run it yourself".
 **Source.** 816d7e2, `CHANGELOG.md` [1.3.4] W-01; auto-memory note
@@ -2308,13 +2312,14 @@ tell(kept), which gives a waiting control's onVisibility listener `true` and res
 mode; 1.16.0 read 0.13 and 0.62 in 10 of 10 (`.handoff/lanes-w3d/E/prof/logs/gate/115-*.out`, `116-*.out`). On 1.16.0 every kept run of 2026-12-15 to -18 read 0.62 in shared mode and
 every one of 2026-12-20 to -22 up to Worker.js 64dc30e0 read 0.65 (a build padded to the size limit read 0.42); why 0.62 became 0.65 was not looked into. The gate on 8c37fbbe (2026-12-22) read 0.52, and
 1.6.1 (94848612, the same file but for the `VERSION` string) 0.65 in 3 of 3 runs the same evening: so the figure moves by 0.13 with no change of the engine.
+**1.7.0, 2026-12-27** (10a202f5, `frameChannel` text of 1.6.1, load average 10): 0.65 in 12 of 12 runs, the ring 0.00 to 0.15 (`.handoff/lanes-w10/Z10/ab1/sum.log`). Right after another lane's benchmark (load 8) it read 1.18 on the ring once and 1.25 in shared mode once (`Z10/m1/gate-1.log`, `gate-2.log`). The 1.18 meets the condition below (the 12 runs read at most 0.15), as does 35.78 in shared mode on 1.6.1 (C3); the 1.25 does not. Looked at, and closed again: in its other 11 runs that evening 1.6.1 read 0.52 to 0.65 in shared mode, and 1.7.0 has the same `frameChannel` text.
 **Verdict.** Compare two readings only on one profiler version. Quote a reading with its build and date; the claim is the 8 B limit.
 **Source.** `.handoff/lanes-w3d/E/prof/BRIEF.md`; `.handoff/lanes-w8/Z/gate1/gate.log`; `.handoff/lanes-w9/E/gate/gate.log`; `.handoff/lanes-w9/E2/gate/gate.log`; `.handoff/lanes-w9/Z9/m1/gate-1.log` to `gate-3.log`; README "What it actually buys you".
 **Reopen only if:** the figure moves by more than 1 B/frame on one profiler version.
 
 ### D43. An allocation gate in Node cannot see what a position past 2^30 costs in another engine
 
-**Trap.** The first ring of `mpmc()` (c047a70, unreleased) let its positions run through all 32 bits. push() and settle() read 0 GCs in 1,000,000 jobs a row on Node v26.8.2, at positions from 0 (`.handoff/m5/U1/probes/alloc.txt`, run on 40997725, the same code). Where a small integer has 31 bits, a value past 2^30 is a heap number, and each
+**Trap.** The first ring of `mpmc()` (c047a70, before its release) let its positions run through all 32 bits. push() and settle() read 0 GCs in 1,000,000 jobs a row on Node v26.8.2, at positions from 0 (`.handoff/m5/U1/probes/alloc.txt`, run on 40997725, the same code). Where a small integer has 31 bits, a value past 2^30 is a heap number, and each
 atomic that returns one can allocate. Node's small integers have 32 bits, so past 2^30 it would read 0 too (by reading for `mpmc()`; run for `mailbox()`, F39: 0).
 **Evidence.** 2026-12-23, the V8 shell 15.7.37 with 31-bit small integers, capacity 1,024, 2,000,000 jobs a row, 3 runs, all equal (`.handoff/m5/U1/probes/pos30/out.txt`): 0 scavenges at low positions, 91 across 2^30, 184 past it. With positions that wrap at 2^30 in push(): 0, 0 and 0.
 Control, one object per job: 31. The reviewer's own program read 0, 183 past 2^30, 183 past -2^30 and 31 (`review-r1/run3.log`, one run). No browser was run.
@@ -2338,7 +2343,7 @@ with a timer beside the wait 2 of 2 passed, 3 of 3. Node v24.22.1 and v26.8.2: 2
 **Evidence.** 2026-12-23, the V8 shell 15.7.37, 2,000,000 wakes a row, 3 runs, all equal (`.handoff/m5/U2/probes/pos30/epoch.txt`): 0 scavenges low, 11 across 2^30, 23 past it; control, one object per job, 31. With positions and counter kept below 2^30, 0 in every row but the control (`u2.txt`). No browser was run.
 **The wrap.** Atomics.add cannot wrap at 2^30. A load and a store can undo another thread's bump, and a worker that goes to sleep on the old value then misses its wake. One compareExchange without a retry is right: when it fails, someone else bumped after our publish, and that is all a sleeper needs.
 Until 5c78904 the variants that bump with a load and a store were red: main's two in `test/mpmc.test.js`, the worker's in check 27 of `test/mpmc-worker.test.js` (it passed the first 39 checks). Since then only main moves EPOCH (B49), a plain store would do the same, and those variants are gone; the two that bump with Atomics.add stay red (`putEpochAdd`, `sealEpochAdd`).
-**Verdict.** The counter wraps at 2^30 since 5cbf80d (unreleased). Look at every word that only grows, not only at positions. Laws 3 and 5.
+**Verdict.** The counter wraps at 2^30 since 5cbf80d (before the release of mpmc()). Look at every word that only grows, not only at positions. Laws 3 and 5.
 **Source.** `.handoff/m5/SPEC.md` C-7, A10.
 **Reopen only if:** a run shows a lost wake with the single compareExchange.
 
@@ -2384,7 +2389,7 @@ Until 5c78904 the variants that bump with a load and a store were red: main's tw
 
 ### D51. A model that writes where the program never does reports a hole that is not there
 
-**Trap.** The model of `mpmc()` (unreleased) failed its own design on `kill2s`: "WRONG PAYLOAD: job 0 read -1". Its `freeSlot()` wrote into the job table of the generation it had just sealed; the design never does that.
+**Trap.** The model of `mpmc()` failed its own design on `kill2s`: "WRONG PAYLOAD: job 0 read -1". Its `freeSlot()` wrote into the job table of the generation it had just sealed; the design never does that.
 **Evidence.** 2026-12-22, M4 Pro, Node v26.8.2. Two runs failed `mark`, 39 steps: 201,374 states (`p1-designC-artifact.txt`) and 202,054 states (`p1-designC-artifact2.txt`, the trace in `p1-trace.txt`). After the fix in `freeSlot()`: PASS, 370,695 states (`p1-designC.txt`).
 **Cost.** The first correction did not remove the FAIL; only the re-run showed it. The number of hours or runs lost has no provenance in the source.
 **Verdict.** Read the trace before believing a FAIL, and re-run after a fix. The old behaviour stays as the control `markWriteSealed` (red on `kill2s`, 201,374 states): after the seal, main writes nothing into that job table.
@@ -2714,7 +2719,7 @@ The handle and the worker's ctx only add to a Set. (b) With an ended consumer re
 
 ### E24. mpmc(): the value of a ticket comes back
 
-**Limit.** A ticket is slot and use counter, below 2^30. A slot gives the same value again after 2^30 / capacity uses. A duplicate result that arrives later than that settles the wrong job. mpmc() is unreleased.
+**Limit.** A ticket is slot and use counter, below 2^30. A slot gives the same value again after 2^30 / capacity uses. A duplicate result that arrives later than that settles the wrong job. mpmc() came with 1.7.0.
 **Evidence.** 2026-12-22, scripted, no threads, M4 Pro, Node v26.8.2 (`.handoff/m5/probes/p8b.txt`): with all other slots stuck the value repeats after 1,048,576 pushes at capacity 1,024 and 16,384 at 65,536; with the other slots free, not within 5,000,000. Control with 31 bits: 2,097,152 and 32,768.
 **Also, by reading.** A worker that still holds that value takes the new job for the held one and does not run it. maxReissues is counted per ticket value: a new job with the same value inherits the old count, unless another job of that slot was counted in between (`.handoff/m5/U4/OPEN-ITEMS.md`; Worker.js c280b291).
 **Verdict.** ACCEPTED 2026-12-22, "Accept, document". Holding the slot longer would not be exact: a leaver or a late result lane has no bound.
@@ -2725,13 +2730,13 @@ The handle and the worker's ctx only add to a Set. (b) With an ended consumer re
 
 **Limit.** In a browser, terminate() can return while the worker still writes to shared memory, and a released Web Lock does not show that the writes have stopped.
 **Evidence.** 2026-12-22, headless Playwright, M4 Pro, a worker in a tight loop (`.handoff/lanes-w9/M/probes/p7.txt`, `p7-first.txt`). Chromium 151: 10 of 10 runs, last write after about 2.03 s (median and max), up to 404,816,545 writes; the lock was granted within 2 ms of terminate(). Firefox 153: 2 of 60 and 6 of 60 runs, one write each. After an uncaught throw the lock was not granted. No WebKit, and no worker that returns to its event loop.
-**Verdict.** A fact of the host. For mpmc() (unreleased): a lost worker means a new memory; main never writes the old job table again and never uses the memory for a new generation. A survivor that still holds a job goes on reading it there (by reading). A lock is not the death signal.
+**Verdict.** A fact of the host. For mpmc(): a lost worker means a new memory; main never writes the old job table again and never uses the memory for a new generation. A survivor that still holds a job goes on reading it there (by reading). A lock is not the death signal.
 **Source.** `.handoff/lanes-w9/M/PROPOSAL.md` P7, D-3; `.handoff/m5/SPEC.md` C-6, C-22.
 **Reopen only if:** a run shows no write after terminate() in Chromium.
 
 ### E26. mpmc() without shared memory differs from shared mode
 
-**Limit.** mpmc() is unreleased. In mode "transfer" each job is a message with a copy of the payload (offset 0), `held` is 0, a first drain() normally returns 0, and a worker driven by drain() that stops calling keeps up to `inflight` jobs, also ones pushed after it stopped, until drain(), unwatch(), dispose() or its death. unwatch() does not free a job whose onJob threw.
+**Limit.** Of mpmc() (1.7.0). In mode "transfer" each job is a message with a copy of the payload (offset 0), `held` is 0, a first drain() normally returns 0, and a worker driven by drain() that stops calling keeps up to `inflight` jobs, also ones pushed after it stopped, until drain(), unwatch(), dispose() or its death. unwatch() does not free a job whose onJob threw.
 **Evidence.** 2026-12-24, model MP2c, Node v26.8.2, every order, untimed (`.handoff/m5/U4/model/RESULT.md`). "No job waits beside a free watching worker" FAILS on all 12 presets with a hand-drained worker beside another one; "no job waits in main's queue beside a wanting worker with a free place" passes. Prototype on threads, 2026-12-22: 3 runs each of exit, terminate, leave, unwatch: 0 twice, 0 missing, 0 wrong payload, never over `inflight` (`.handoff/m5/probes/threads-f2.txt`).
 **Jobs behind a long one.** Main posts up to `inflight` jobs to a worker, also while its handler runs. Two workers, `inflight` 2, six jobs pushed in one turn, the first of 700 ms in a handler that returns nothing: one job waited 700 ms behind it, at `inflight` 4 two jobs, at 1 none; on shared memory none. With a handler that returns `true` at once none waits. 2026-12-27, 5136851b, one run a row (`.handoff/m5/U9/fd/log/facts.log`). The same in Chromium 151 and Firefox 153, `inflight` 2: 900 and 901 ms (audit A3, 2026-12-26, 0a95f4fe).
 **Verdict.** ACCEPTED; documented. By reading: maxReissues also counts a job that was posted and not started. A3: RULED 2026-12-26 "A sentence (Recommended)", README and Worker.d.ts at `inflight`; an engine that sends less ahead is A38's ground.

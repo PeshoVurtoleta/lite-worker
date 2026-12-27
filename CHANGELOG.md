@@ -5,7 +5,11 @@ All notable changes to `@zakkster/lite-worker` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.7.0] - 2026-12-28
+
+The engine's only change since 1.6.1 is the new `mpmc()`: one more export, one more member of
+`WorkerContext`, and message types `lw:mq:*` that are now reserved. Nothing was removed. In TypeScript a hand-written
+mock of `WorkerContext` needs the new member `mpmc` (by reading).
 
 ### Added
 
@@ -33,8 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The text that each worker loads holds the worker's end of `mpmc()`, also when you do not use it:
-  108,320 characters for an empty module, not minified; 83,242 in 1.6.1. `Worker.js` is 227,001
-  bytes; 136,421 in 1.6.1.
+  108,320 characters for an empty module, not minified; 83,242 in 1.6.1.
+- `Worker.js` is 227,014 bytes; 136,421 in 1.6.1. Minified and gzipped it is 22.6 KB (12.8 in
+  1.6.1), 17.1 KB with `defineWorker` alone (12.7) and 10.9 KB with `mailbox` alone (9.8);
+  `bench/RESULTS.md`, scenario 6.
 
 ### Known
 
@@ -54,13 +60,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1.4.0 at one end the channel can stop, or `produce()` returns `true` and no frame arrives
   (seen in runs, not pinned by a test; LEDGER B28).
 - README and llms.txt: a message of your own does not end a canvas pause; only
-  `adoption.resume()`, `ctl.resume()` or a new canvas does.
+  `adoption.resume()`, `ctl.resume()` or a new canvas does (seen in Chromium and Firefox on 1.6.1,
+  not pinned by a test).
 - README: `lite-worker-pool` was still called planned; it is a released package.
+- `package.json`: the description names `mailbox()` and `mpmc()` too.
 
 ### Tests
 
-- 11 new tests: five clauses of 1.6.1 that were shown red on 1.6.0 only by a probe, the
-  producer's `mode` after a failed attach, and two documented limits.
+- 11 new tests of the older code: five clauses of 1.6.1 that were shown red on 1.6.0 only by a probe,
+  the producer's `mode` after a failed attach, and two documented limits.
 - `mpmc()`: seven test files, one of them written from the documents alone, seven torture tiers
   (31 in all), five rows in `npm run browser`, and `npm run model`, which walks two models of
   the queue in every order, and then one of them beside the text of `Worker.js`: 50,000 pinned
@@ -979,6 +987,7 @@ Initial release -- the inline worker core.
 - Phosphor oscilloscope demo: off-thread waveform synthesis with double-buffered
   transferable ping-pong and a zero-allocation render loop.
 
+[1.7.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.7.0
 [1.6.1]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.6.1
 [1.6.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.6.0
 [1.5.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.5.0

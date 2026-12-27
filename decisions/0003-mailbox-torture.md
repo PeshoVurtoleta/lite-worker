@@ -609,7 +609,10 @@ C10; M5 measures C5. This overrides decisions/0002 M-12's "M2 records"
     host PRELIMINARY, load1 8.16), `Worker.js` 0a95f4fe, mb-firing.mjs b1a7cd0c, mq-firing.mjs 23658379:
     mutant fired 98/100, retired 2 (stuck 2, late 0), correct 0/100, 0 INVALID: REPORTED. Then six such
     sets at once with other seeds (load1 6 to 17), 600 mutant runs: fired 510, stuck 75, late 15,
-    correct 0/600, 0 INVALID. Not yet run on a hosted runner.
+    correct 0/600, 0 INVALID.
+  - Hosted, 2026-12-27, N = 100, Node 26.8.2, x64 / arm64: nightly 52053839253 (5cb9dc5, `Worker.js` 0a95f4fe) fired
+    81 / 82, retired 19 / 18; 52082413713 and 52095165780 (5c78904, 5136851b) fired 84 / 88 and 86 / 86, retired
+    16 / 12 and 14 / 14; of the 93 retired 6 were "late". Correct 0/100 and 0 INVALID in all six jobs.
 - Runner, built (2026-12-13, a24d22d): `test/torture/mb-firing.mjs`, C1-r and
   C2-r; C10-r since 2026-12-15 (B6b); C5-r since 2026-12-25 (mq-firing.mjs). C6-r is refused with exit 64.
   - Lane shape: CAP 16, W 3, i32 (L2's CAP and W), not tuned. C1-r: 2 writers,

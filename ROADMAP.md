@@ -1,9 +1,9 @@
 # lite-worker roadmap
 
-Baseline: 1.6.1 (tag `v1.6.1`, `Worker.js` sha256 `94848612`) is the last release:
-the fixes of wave 9 (CHANGELOG [1.6.1]). Before it: 1.6.0 (`62b3b73`, `Worker.js`
-sha256 `ff9a4777`), the fixes of wave 8 and of its prerelease audit, and 1.5.0
-(`ab1e9ca`, `9ee37b9a`), the SPSC mailbox of track M (M3 done, M4 measured).
+Baseline: 1.7.0 (tag `v1.7.0`, `Worker.js` sha256 `10a202f5`) is the last release:
+`mpmc()`, M5 of track M (CHANGELOG [1.7.0]). Before it: 1.6.1 (`7adb4fa`, `Worker.js`
+sha256 `94848612`), the fixes of wave 9; 1.6.0 (`62b3b73`, `ff9a4777`), those of wave 8 and of
+its prerelease audit; 1.5.0 (`ab1e9ca`, `9ee37b9a`), the SPSC mailbox of track M.
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -28,7 +28,7 @@ decisions/0002 M-11. The license check at the source (E2) passed on 2026-10-18
 (maintainer, at 1024cores.net; that site has lapsed since, use the archived page).
 Single-producer lanes credit Leslie Lamport's SPSC ring (1983) and Paul
 Adenot's `ringbuf.js`.
-(2026-12-25, Amendment M5: `mpmc()` is built and unreleased. The source header of `Worker.js`
+(Amendment M5: `mpmc()` is released in 1.7.0. The source header of `Worker.js`
 names him and carries his notice; README, llms.txt and CHANGELOG credit him since 2026-12-26.)
 
 ## Settled
@@ -257,12 +257,12 @@ in a later minor.
    A/B against `postMessage` on Node and in browsers, REPORTED (no timing gate, Q-T1). The README, llms.txt,
    `Worker.d.ts` and CHANGELOG text of the SPSC lane is written (2026-12-15) and
    credits Lamport; the credit to Vyukov comes with his queue, in M5.
-6. **M5:** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for
+6. **M5 (done, released in 1.7.0):** the Vyukov MPMC path with its recovery (decisions/0002 M-10) for
    the opt-in lite-worker-pool pull-mode set (M-D2a; the pool builds that set
    in its own session).
-   (2026-12-25, Amendment M5: built on `main`, unreleased. LEDGER F43 to F46 are fixed
+   (Amendment M5: built on `main` from 2026-12-23. LEDGER F43 to F46 are fixed
    and the docs written, 2026-12-26. Audited 2026-12-26; its engine
-   finding is fixed in 5c78904 (LEDGER B49). Left: release, as 1.7.0.)
+   finding is fixed in 5c78904 (LEDGER B49).)
 7. After M5, an engine unit of its own: `mailbox()` positions wrap at 2^30 (LEDGER F39).
    Beside it a small one: `produce()` inside a `fill()` of its own `frameChannel` (LEDGER F42).
 
