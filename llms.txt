@@ -398,10 +398,7 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
 - Worker's end: `watch() -> boolean` (false: no Atomics.waitAsync, in both modes; wake "manual";
   end over: call drain() yourself), `drain(max = capacity) -> count`, `unwatch()`, `done(ticket)`,
   `attached`, `watching`, `dispose()` (leaves; its unsettled jobs run again elsewhere; if it throws,
-  main may not have heard: call it again, or terminate() the worker). On shared memory do not call
-  drain() by hand on an end that also watches if a handler can block: a job pushed meanwhile can
-  wait for that handler while another worker sleeps. A second watch(), also after unwatch(), can do
-  the same.
+  main may not have heard: call it again, or terminate() the worker).
 - Result pattern: `out.push([ticket, value])`; not OK (a new lane is FULL until main has
   answered) -> keep the record, return `true`, push it again later, then `done(ticket)`. On main:
   `if (queue.settle(ticket)) use(value)`.
@@ -416,7 +413,7 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   run at all: disposed first (without shared memory: before it is sent to a worker), no joined
   worker takes jobs, given up by maxReissues before it started, or the end that has it stops calling
   drain(), or ends and nobody calls terminate(). settle() does NOT cancel a job: one that has not
-  started can still run, and settle() is false for its result.
+  started may run or not, and settle() is false for its result.
 - maxReissues: after that many repeats caused by terminate() a job is given up. It keeps its slot
   until settle(): ignore takeExhausted() and push() ends at FULL. Ask it in your loop too: when a recovery had
   no memory, a job can be given up later. Counted per ticket value.
@@ -428,7 +425,9 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
 - Mode "transfer": each job is a message with a copy; `offset` 0, `held` 0. A first drain()
   normally returns 0 (it asks). A drain()-driven end that stops calling keeps up to `inflight`
   jobs until drain(), unwatch(), dispose() or its death. maxReissues also counts a job that was
-  sent and not started.
+  sent and not started. Main sends a worker up to `inflight` jobs ahead, also while its handler
+  runs: if onJob does its work before it returns, keep `inflight` at 1, or a long job holds up the
+  ones behind it while another worker is free.
 - mpmc or one mailbox lane per worker: lanes keep order, you pick the worker, and records it had
   not read are lost with it; mpmc has no order, the free worker picks, jobs survive a lost
   worker but can run twice. No speed comparison was measured.
@@ -450,8 +449,15 @@ mailbox lane per worker that YOU build, with the ticket in the record. Results h
   the next push(), join() or lost worker.
 - Allocation, shared memory: push(), drain(), settle(), done() allocate nothing themselves (gated:
   0 GC events in 4,000,000 jobs or calls, Node, i32, after a warm-up). "f64": push() leaves
-  short-lived numbers until V8 has optimized it. watch() allocates per wait, a lost worker costs a
-  new shared memory, mode "transfer" one message per job.
+  short-lived numbers until V8 has optimized it. watch() allocates per wait, mode "transfer" one
+  message per job.
+- On shared memory push() wakes every sleeping worker (main cannot know whose thread is free); one
+  that finds nothing sleeps again: 20 to 40 us of CPU each (3 runs, Apple M4 Pro, Node 26.8.2, not
+  gated). Under full load nobody sleeps.
+- A lost worker costs a new shared memory, as large as the first. The old one is given back only when
+  every thread that used it, main too, has collected garbage or ended; an idle worker may never
+  collect, so many replacements can keep many old memories, and after dispose() the last one stays in
+  the same way. If you replace workers often, keep the queue small: push an index, not the data.
 - Not covered: memory orders weaker than one order of all atomic operations; Safari. Run in
   Chromium 151 and Firefox 153 (Playwright), both modes.
 - Credit: the ring follows Dmitry Vyukov's bounded MPMC queue,

@@ -890,6 +890,10 @@ export interface MpmcQueue {
    * call it again: that does what is left, and tells the ends whose post() threw. An
    * end that was not told refuses another queue with this id: join() succeeds,
    * `workers` does not count it, and that end is over then.
+   *
+   * The shared memory is given back when every thread that used it, main too, has
+   * collected garbage or ended; an idle worker may not collect for as long as it lives.
+   * The same holds for the old memory after each lost worker.
    */
   dispose(): void;
 }
@@ -898,7 +902,12 @@ export interface MpmcQueue {
 export interface MpmcWorkerOptions<T extends MailboxType = MailboxType> {
   /** Queue id, as on main. Default 0. */
   id?: number;
-  /** Jobs this end may hold unfinished, an integer in [1, capacity]. Default 1. */
+  /**
+   * Jobs this end may hold unfinished, an integer in [1, capacity]. Default 1. In mode
+   * `"transfer"` main sends that many ahead, also while a handler runs: if onJob does its
+   * work before it returns, keep it at 1, or a long job holds up the ones behind it
+   * while another worker is free.
+   */
   inflight?: number;
   /** `"auto"` (default): {@link MpmcWorker.watch} may be used. `"manual"`: `watch()` returns false. */
   wake?: "auto" | "manual";
@@ -934,10 +943,7 @@ export interface MpmcWorker {
    * Take jobs on the caller's stack: up to `max` (default capacity), until there is
    * none here or no place is free. A job whose onJob threw comes first. Returns
    * the calls of onJob; 0 when called inside onJob. Throws if `max` is not an
-   * integer >= 1. On shared memory, do not call it on an end that also watches if a
-   * handler can block: a job pushed meanwhile can wait for that handler while another
-   * worker sleeps. A second watch(), also after unwatch(), can do the same.
-   * In mode `"transfer"` the jobs have to be asked for, so a first
+   * integer >= 1. In mode `"transfer"` the jobs have to be asked for, so a first
    * drain() normally returns 0; an end that stops calling keeps up to `inflight`
    * jobs until drain(), unwatch(), dispose() or its death.
    */

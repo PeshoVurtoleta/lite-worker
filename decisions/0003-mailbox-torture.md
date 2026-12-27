@@ -1307,11 +1307,11 @@ rows named above.)
 |---|---|---|---|
 | MF, test/torture/mpmc-fallback.mjs | mode "transfer": what a job keeps, 64 queue cycles, 4 threads with deaths | `npm run torture` | garbage rate, optimized code in `kept`, a leak of 8 B per job or less, a browser |
 | M11, test/torture/mq-race.mjs | many claims at once; take-back against claims | `npm run torture` | a race this host's timing never makes, weak memory, a dying worker that holds a job |
-| M12, test/torture/mq-script.mjs | one scripted interleaving per row, on real threads | `npm run torture` | orders that no row scripts |
+| M12, test/torture/mq-script.mjs | one scripted interleaving per row, on real threads: 19 rows, 22 controls (2026-12-27) | `npm run torture` | orders that no row scripts |
 | M13, test/torture/mq-death.mjs | a death at each step of a job, leave, soak, old memories and dispose() | `npm run torture` | a death between two plain writes, a browser, maxReissues, a recovery that fails |
 | M14, test/torture/mq-fallback.mjs | mode "transfer": main's ledger of jobs, ends and places against the queue after every message, push(), settle() and loss | `npm run torture` | the unit tests' gaps in LEDGER C42; a browser |
 | M15, test/torture/mq-alloc.mjs | mode "shared": what a job keeps, main + 4 workers; 0 collections in 4,000,000 ops, main and one worker | `npm run torture` | f64, watch(), recovery, a CAS that loses, code before it is optimized |
-| MQO, test/torture/mq-orders.mjs | the orders of small scenarios over the real text, recovery included | `npm run torture` (`--long` by hand) | mode "transfer"; `bound` rows stop at that many forced switches |
+| MQO, test/torture/mq-orders.mjs | the orders of small scenarios over the real text, recovery included: 55 rows, 55 controls, 7 checks (2026-12-27). At every state: no job in the ring beside a free worker that nobody has woken (`unwoken`) | `npm run torture` (`--long` by hand) | mode "transfer"; `bound` rows stop at that many forced switches |
 | model, test/tools/mq-model.mjs | the design as a model, all states | `npm run model` | a slip in the text of Worker.js; mode "transfer" |
 | fallback model, test/tools/mq-model-fallback.mjs | mode "transfer" as a model, all states | `npm run model` | a slip in the text of Worker.js; which worker gets a job |
 | replay, test/tools/mq-replay.mjs | random walks of the fallback model, each step done by the real ends of Worker.js too | `npm run model` | a fault that model and engine share; mode "shared"; real threads; several throws in one step while a job could start |

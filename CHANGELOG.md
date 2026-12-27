@@ -19,9 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mpmc()` and a `post()` that throws: no accepted job is lost, and a `dispose()` that threw can be
   called again, at either end. README, "When a post() throws", says for each message who gets the
   error and who sends it again.
+- `mpmc()` on shared memory: a `push()` wakes every worker that sleeps, so a job does not wait for a
+  worker whose thread is busy while another one is free. Each worker woken for nothing costs 20 to
+  40 us of CPU, and the `push()` itself took 6 us with 2 sleeping workers and 19 to 37 us with 8
+  (medians; 3 runs on one Apple M4 Pro, Node 26.8.2, 2026-12-27; reported, not gated).
+- `mpmc()` on shared memory: a lost worker costs a new memory, and the old one is given back only
+  when every thread that used it has collected garbage or ended. Where you replace workers often,
+  keep the queue small.
 - The ring of `mpmc()` follows Dmitry Vyukov's bounded MPMC queue:
   https://web.archive.org/web/20251123100121/https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue
   His license notice is in the header of `Worker.js` and in the README.
+
+### Changed
+
+- The text that each worker loads holds the worker's end of `mpmc()`, also when you do not use it:
+  108,320 characters for an empty module, not minified; 83,242 in 1.6.1. `Worker.js` is 227,001
+  bytes; 136,421 in 1.6.1.
 
 ### Known
 
@@ -48,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 11 new tests: five clauses of 1.6.1 that were shown red on 1.6.0 only by a probe, the
   producer's `mode` after a failed attach, and two documented limits.
-- `mpmc()`: six test files, one of them written from the documents alone, seven torture tiers
+- `mpmc()`: seven test files, one of them written from the documents alone, seven torture tiers
   (31 in all), five rows in `npm run browser`, and `npm run model`, which walks two models of
   the queue in every order, and then one of them beside the text of `Worker.js`: 50,000 pinned
   random walks, and 33 broken variants that must be red.

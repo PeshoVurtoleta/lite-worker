@@ -1356,14 +1356,15 @@ delivers a job and then throws makes the job run again and again until it is set
 `join()` and whose `hello` in answer to it is lost never joins (LEDGER E27).
 
 **Wake-up** (shared). Main publishes, then loads WAITERS; if it is not 0 it bumps EPOCH and
-notifies one. A worker adds 1 to WAITERS, reads EPOCH, looks at the ring and at STATE again and
+notifies all. A worker adds 1 to WAITERS, reads EPOCH, looks at the ring and at STATE again and
 waits with `waitAsync`. A bump is one load and ONE `compareExchange` to the next value below
-2^30, with no retry (a failed CAS means somebody else has moved EPOCH). No `Atomics.add`: it
+2^30, with no retry: only main moves EPOCH, so it cannot fail. No `Atomics.add`: it
 does not wrap at 2^30, and past 2^30 the value it returns is a heap number on an engine with
-31-bit small integers. A wake that comes to nothing is passed on to another sleeper (the baton).
-A worker that has a job to deliver again passes a wake on before it does that, as the handler may
-keep the thread (2026-12-26, LEDGER B45). What is left: E30, an end that takes a job by
-`drain()` or a second `watch()` while its own wait is outstanding.
+31-bit small integers. All are woken, because the thread of a sleeper can be
+busy with other work and main cannot know which: until 2026-12-27 main woke one, and a wake that
+came to nothing was passed on (LEDGER B49). So a wait that main has not notified began with an empty
+ring (or main still owes that wake: a `push()` cut by the stack limit), and a worker that cannot use
+its wake owes nobody anything.
 A pass of `watch()` gives the thread back after 128 looks at the ring: jobs, not time. `watch()`
 is false, in both modes, with `wake: "manual"` and without `Atomics.waitAsync`, and the caller
 drives `drain()`.
@@ -1405,7 +1406,7 @@ writes only (LEDGER B46). `push()` throws and has queued nothing, or returns 0. 
 **Credit and license** (M-11). The ring is Dmitry Vyukov's bounded MPMC queue. `put()` is a
 statement by statement counterpart of his `enqueue()`, the claim step of his `dequeue()`, so
 his BSD notice is in the source header of `Worker.js`. The README NOTICE section, and the credit
-in README, llms.txt and CHANGELOG, come with the docs of `mpmc()`.
+in README, llms.txt and CHANGELOG, are there since 2026-12-26.
 
 **Rulings** (maintainer).
 
@@ -1415,6 +1416,7 @@ in README, llms.txt and CHANGELOG, come with the docs of `mpmc()`.
   `ctx.mpmc()` are public.
 - 2026-12-23: ring positions wrap at 2^30; the license notice is taken from the archived page.
 - 2026-12-25: the `Worker.js` size limit is 224 KiB (229,376 bytes).
+- 2026-12-26: `push()` wakes every sleeping worker (LEDGER B49).
 
 **Not covered.**
 
@@ -1429,6 +1431,6 @@ in README, llms.txt and CHANGELOG, come with the docs of `mpmc()`.
   browser, 2026-12-26) run both real ends in Chromium 151 and Firefox 153
   (Playwright, 2026-12-25): every job once, an end driven by `drain()`, `terminate()` and `spawn()`,
   a dead worker's late writes, a ticket value that comes back. They do not see which waiting job an
-  end gets, main's count of places after `done` and `back`, or a wake that is handed on: the Node
-  tests hold these. Safari is not run.
+  end gets, main's count of places after `done` and `back`, or a `push()` beside a worker whose
+  thread is busy: the Node tests hold these. Safari is not run.
 - Several pushers: main is the only one, so no test on the public build can fail its ENQ CAS.

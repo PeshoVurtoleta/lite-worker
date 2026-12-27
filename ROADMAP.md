@@ -29,7 +29,7 @@ decisions/0002 M-11. The license check at the source (E2) passed on 2026-10-18
 Single-producer lanes credit Leslie Lamport's SPSC ring (1983) and Paul
 Adenot's `ringbuf.js`.
 (2026-12-25, Amendment M5: `mpmc()` is built and unreleased. The source header of `Worker.js`
-names him and carries his notice; README, llms.txt and CHANGELOG come with its docs unit.)
+names him and carries his notice; README, llms.txt and CHANGELOG credit him since 2026-12-26.)
 
 ## Settled
 
@@ -174,8 +174,8 @@ DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 `test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
 `test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`, `test/mpmc.test.js`,
 `test/mpmc-worker.test.js`, `test/mpmc-recovery.test.js`, `test/mpmc-fallback.test.js`,
-`test/mpmc-fallback-mutants.test.js`, `test/mpmc-edges.test.js`; 2,004 tests: the 1,723 of the
-gate log of 2026-12-26 at 5dfa7a6 and the 281 of the last file),
+`test/mpmc-fallback-mutants.test.js`, `test/mpmc-edges.test.js`, `test/mpmc-wake.test.js`; 1,992
+tests in the gate log of 2026-12-27 at 5c78904),
 `npm run torture` (`node --expose-gc test/torture.mjs`, 31 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
@@ -221,7 +221,7 @@ STATISTICAL tier: none. No timing claim is gated (maintainer, 2026-12-16, Q-T1).
 once per release under `quiet-lock.mjs`, and REPORTED:
 
 - Interleaved A/B against `postMessage`, K rounds, with the host's state.
-- C5-r (M5; a firing rate, not a timing): measured, REPORTED (decisions/0003 T-06, 2026-12-25). C6-r is
+- C5-r (M5; a firing rate, not a timing): measured, REPORTED (decisions/0003 T-06). C6-r is
   void, there is no bitmap.
 - CPU time reported next to messages/s.
 - A browser run as well as Node.
@@ -233,7 +233,7 @@ REPORTED tier:
   (`RESEARCH.md` 7).
 - `Atomics.waitAsync` engine coverage and bytes per arm (engine-owned), with
   provenance.
-- C1-r / C2-r / C10-r firing rates, if they miss 100/100. C5-r: 99 fired and 1 retired of 100.
+- C1-r / C2-r / C10-r firing rates, if they miss 100/100. C5-r: decisions/0003 T-06.
 - `npm run suite-run -- --before FROZEN.js --after Worker.js`: V8 bytecode,
   deopt, shape and inlining diffs of the mailbox `push` / `drain` between two
   builds (`bench/lite/mailbox/`). Its verdicts are never a gate.
@@ -261,7 +261,8 @@ in a later minor.
    the opt-in lite-worker-pool pull-mode set (M-D2a; the pool builds that set
    in its own session).
    (2026-12-25, Amendment M5: built on `main`, unreleased. LEDGER F43 to F46 are fixed
-   and the docs written, 2026-12-26. Left: audit, release.)
+   and the docs written, 2026-12-26. Audited 2026-12-26; its engine
+   finding is fixed in 5c78904 (LEDGER B49). Left: release, as 1.7.0.)
 7. After M5, an engine unit of its own: `mailbox()` positions wrap at 2^30 (LEDGER F39).
    Beside it a small one: `produce()` inside a `fill()` of its own `frameChannel` (LEDGER F42).
 
