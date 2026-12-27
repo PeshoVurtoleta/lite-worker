@@ -679,7 +679,7 @@ C.wake = async (M) => {
   assert.equal(Atomics.load(i32, EPOCH), 0, "nobody waits: EPOCH stays");
   assert.deepEqual(quiet.filter((o) => o.kind === "notify"), [], "nobody waits: no notify");
 
-  // two real waiters: one push wakes exactly one of them
+  // two real waiters: one push wakes both, as main cannot know which of them has a free thread
   const p1 = Atomics.waitAsync(i32, EPOCH, 0, 500), p2 = Atomics.waitAsync(i32, EPOCH, 0, 500);
   assert.ok(p1.async && p2.async);
   Atomics.store(i32, WAITERS, 2);
@@ -687,11 +687,11 @@ C.wake = async (M) => {
   assert.equal(Atomics.load(i32, EPOCH), 1, "a waiter: EPOCH moves");
   const woken = ops.filter((o) => o.kind === "notify");
   assert.equal(woken.length, 1, "a waiter: one notify");
-  assert.deepEqual([woken[0].index, woken[0].result], [EPOCH, 1], "one waiter is notified");
+  assert.deepEqual([woken[0].index, woken[0].result], [EPOCH, 2], "all waiters are notified");
   const loadAt = ops.findIndex((o) => o.kind === "load" && o.index === WAITERS);
   const pubAt = ops.findIndex((o) => o.kind === "store" && o.index === CELLS + 2);
   if (pubAt >= 0) assert.ok(loadAt > pubAt, "WAITERS is loaded after the publish");
-  assert.deepEqual((await verdicts([p1, p2])).sort(), ["ok", "timed-out"]);
+  assert.deepEqual(await verdicts([p1, p2]), ["ok", "ok"], "both waiters wake");
 };
 
 // Positions, seq values and EPOCH wrap at 2^30 (C-7, A8): they stay in [0, 2^30).
@@ -808,21 +808,6 @@ C.epochWrap = (M) => {
   bump(() => q.push([3], 0), 1, "push after the wrap");
   Atomics.store(w.i32, EPOCH, 0x3fffffff);
   bump(() => q.dispose(), 0, "seal at 2^30 - 1");
-};
-
-// Someone else bumps EPOCH (to 50 in the push, to 70 in the seal: each time a value it does not hold) between main's load of it and main's write: the other's value stays
-// (main's CAS fails; it does not retry) and main notifies all the same.
-C.epochAtomic = (M) => {
-  const race = (w, body, other, what) => {
-    const { spy } = withAtomics(body, { n: 1, kind: "load", word: EPOCH, after: true, run: () => Atomics.store(w.i32, EPOCH, other) });
-    assert.equal(spy.fired, 1, what + ": the bump loads EPOCH");
-    assert.equal(Atomics.load(w.i32, EPOCH), other, what + ": the other's bump is not overwritten");
-    assert.ok(spy.ops.some((o) => o.kind === "notify" && o.index === EPOCH), what + ": main still notifies");
-  };
-  const { q, w } = rig(M, { capacity: 4, words: 1 });
-  Atomics.store(w.i32, WAITERS, 1);
-  race(w, () => q.push([1], 0), 50, "raced push");
-  race(w, () => q.dispose(), 70, "raced seal");
 };
 
 // --- A6 dispose() --------------------------------------------------------------
@@ -1203,11 +1188,10 @@ const TESTS = {
   published: "A3 the published job: ticket, OWNER 0, LENGTH, offset, exact f64 (Push)",
   cellNotFree: "A3 cell not yet released: FULL, slot and counter kept (C-4, C-9)",
   wrap: "A4 the ticket repeats after exactly 16,384 uses at capacity 65536 (C-9)",
-  wake: "A5 wake only when WAITERS is not 0, one waiter (C-15)",
+  wake: "A5 wake only when WAITERS is not 0, then all waiters (C-15)",
   positions: "A5 ring positions, seq values in [0, 2^30) across the wrap, ENQ read from the buffer (C-7)",
   sealAcrossWrap: "A6 the seal takes back unclaimed jobs across 2^30, all words in range (C-7, C-22)",
   epochWrap: "A5 EPOCH wraps at 2^30, a notify after each bump (C-7, C-15)",
-  epochAtomic: "A5 the EPOCH bump is one atomic step: a raced bump stays, main still notifies (C-15)",
   disposeState: "A6 after dispose(): 4, false, 0, null, 0, throws, silent (C-37)",
   disposeSeal: "A6 the seal: STATE 1, taken back, EPOCH (C-22)",
   disposeNotifies: "A6 the seal notifies all waiters (C-22)",
@@ -1672,11 +1656,13 @@ test("rig: the spy fires at the n-th matching operation, records, and restores a
 // MUTANTS. `edits` is a list of [anchor, replacement] pairs spliced into Worker.js (each anchor occurs once
 // or splice() throws). The mutant must turn `check` red with a message that matches `reason`.
 // ===========================================================================
-// The statements of Worker.js that more than one row is anchored on. A bump of EPOCH is a load and a CAS.
+// The statements of Worker.js that more than one row is anchored on. A bump of EPOCH is a load and a CAS. Only main
+// moves EPOCH, so nothing can come between the two: a plain store of e + 1 would do the same, and only the checks that
+// list the calls of push() and of the seal by name (sealOrder and the like) would see it.
 const PUT_CAS = "compareExchange(h, 32, p, (p + 1) & 0x3FFFFFFF)";
 const PUT_SEQ = "Atomics.store(h, c, (p + 1) & 0x3FFFFFFF);";
 const PUT_BUMP = "const e = Atomics.load(h, 64);\n      Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);";
-const PUT_WAKE = PUT_BUMP + "\n      Atomics.notify(h, 64, 1);";
+const PUT_WAKE = PUT_BUMP + "\n      Atomics.notify(h, 64);";
 const SEAL_BUMP = "const e = Atomics.load(h, 64);\n    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);";
 const MUTANTS = [
   { id: "freeAtSettle", broken: "settle() frees the slot without waiting for the mark", check: "heldUntilMark", reason: /held: settled before the mark/, edits: [["if (inRing[s] === 1 && Atomics.load(i32, TW + s * SW) >= 0) waits[nheld++] = s;", "if (false) waits[nheld++] = s;"]] },
@@ -1689,6 +1675,7 @@ const MUTANTS = [
   { id: "copyStraightToSab", broken: "src is copied into the SharedArrayBuffer, not the private table", check: "srcDisposesMidCopy", reason: /written after the seal/, edits: [["o = s * PE + P0, m = mine;", "o = s * PE + P0, m = pv;"]] },
   { id: "lengthBeforeRetired", broken: "length is judged before the gate", check: "codeOrder", reason: /retired before length/, edits: [["if (gate !== 0) { const r = reopen(length); if (r !== 0) return r; }", ""], ["n > words) return 3;\n      if (nfree === 0", "n > words) return 3;\n      if (gate !== 0) { const r = reopen(length); if (r !== 0) return r; }\n      if (nfree === 0"]] },
   { id: "noWake", broken: "push() never wakes", check: "wake", reason: /a waiter: EPOCH moves/, edits: [[PUT_WAKE, ""]] },
+  { id: "wakeOne", broken: "push() wakes one sleeper", check: "wake", reason: /all waiters are notified/, edits: [[PUT_WAKE, PUT_WAKE.replace("notify(h, 64)", "notify(h, 64, 1)")]] },
   { id: "enqClosureCopy", broken: "main keeps its own copy of ENQ", check: "positions", reason: /seeded positions/, edits: [["let last = -1, dupes = 0, reissued = 0;", "let last = -1, dupes = 0, reissued = 0, enq = 0;"], ["let p = Atomics.load(h, 32);", "let p = enq;"], [PUT_SEQ, PUT_SEQ + "\n      enq = (p + 1) & 0x3FFFFFFF;"]] },
   { id: "noSeal", broken: "dispose() does not seal", check: "disposeSeal", reason: /STATE 1/, edits: [["if (i32 !== null) seal();", ""]] },
   { id: "sealWithoutNotify", broken: "the seal bumps EPOCH and notifies nobody", check: "disposeNotifies", reason: /all waiters notified/, edits: [["    Atomics.notify(h, 64);\n  };", "  };"]] },
@@ -1727,9 +1714,6 @@ const MUTANTS = [
   { id: "sealCompareInt32", broken: "the seal compares positions in 32 bits", check: "sealAcrossWrap", reason: /every unclaimed job is taken back/, edits: [["const c = 160 + ((p & mask) << 1), d = ((Atomics.load(h, c) - p - 1) << 2) >> 2;", "const c = 160 + ((p & mask) << 1), d = (Atomics.load(h, c) - p - 1) | 0;"]] },
   { id: "putEpochAdd", broken: "push() bumps EPOCH with Atomics.add", check: "epochWrap", reason: /push at 2\^30 - 1: EPOCH in \[0, 2\^30\)/, edits: [[PUT_BUMP, "Atomics.add(h, 64, 1);"]] },
   { id: "sealEpochAdd", broken: "the seal bumps EPOCH with Atomics.add", check: "epochWrap", reason: /seal at 2\^30 - 1: EPOCH in \[0, 2\^30\)/, edits: [[SEAL_BUMP, "Atomics.add(h, 64, 1);"]] },
-  { id: "putEpochLoadStore", broken: "push() bumps EPOCH by load + store", check: "epochAtomic", reason: /raced push: the other's bump is not overwritten/, edits: [[PUT_BUMP, PUT_BUMP.replace(/compareExchange\(h, 64, (\w+), /, "store(h, 64, ")]] },
-  { id: "sealEpochLoadStore", broken: "the seal bumps EPOCH by load + store", check: "epochAtomic", reason: /raced seal: the other's bump is not overwritten/, edits: [[SEAL_BUMP, SEAL_BUMP.replace(/compareExchange\(h, 64, (\w+), /, "store(h, 64, ")]] },
-  { id: "putNotifyOnlyOwnBump", broken: "push() notifies only when its own CAS won", check: "epochAtomic", reason: /raced push: main still notifies/, edits: [[PUT_WAKE, PUT_BUMP.replace(/Atomics\.compareExchange\(h, 64, (\w+), (.*)\);$/, "if (Atomics.compareExchange(h, 64, $1, $2) === $1)") + "\n      Atomics.notify(h, 64, 1);"]] },
   { id: "noDidYouMean", broken: "an unknown key gets no hint", check: "keyErrors", reason: /hint/, edits: [["(near === \"\" ? \"\" : \" (did you mean '\" + near + \"'?)\")","\"\""]] },
   { id: "rollbackNoWrap", broken: "ENQ goes back without the wrap", check: "rollbackWrap", reason: /ENQ is back/, edits: [["const p = (h[32] - 1) & 0x3FFFFFFF;", "const p = h[32] - 1;"]] },
   { id: "payOutsideTry", broken: "a payment that throws escapes serve()", check: "payThrows", reason: /does not fail for it/, edits: [["if (wakeOwed) { try { rouse(i32); wakeOwed = false; } catch (x) { /* still owed */ } }", "if (wakeOwed) { rouse(i32); wakeOwed = false; }"]] },

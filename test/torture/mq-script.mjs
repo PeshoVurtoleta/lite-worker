@@ -51,54 +51,41 @@
 //                  Exactly 16,384 uses later the old ticket settles the new job: pinned, the
 //                  accepted limit of a ticket.
 //                    counterNotMasked   a ticket past 2^30
-//   passed on      a worker that was woken but has stopped watching hands the wake on; main
-//                  bumps EPOCH between its load and its CAS. The CAS fails, the notify must
-//                  go out all the same.
-//                    payOnlyIfCasWon    the third worker sleeps beside the job
-//   main's bump    the same, the other way round: the worker's bump comes between main's load and CAS in push().
-//                    putNotifyOnlyIfWon the third worker sleeps beside the job
+//   busy sleeper   two workers sleep, and the thread of the first one stands still at its wake. A push() has to
+//                  reach the other one all the same: the job runs there meanwhile.
+//                    wakeOne            the other worker sleeps beside the job
+//   unwatched      the first sleeper has stopped watching: its wait is still there, but it takes no job.
+//                    wakeOne            the other worker sleeps beside the job
+//   delivered again  a worker has a job to deliver again, and that handler keeps its thread. The next job runs on the
+//                  other worker meanwhile.
+//                    wakeOne            the other worker sleeps beside the job for as long as the handler runs
 //   look, push     a worker has looked at the ring for the last time and does not wait yet: main pushes.
 //                    waitersAfterLook   it sleeps beside the job
+//                    putNoBump          the same: EPOCH has to move, a notify alone finds nobody
 //   sleep, publish  a worker falls asleep right before main publishes.
 //                    mainLooksFirst     it sleeps beside the job
-//   lost bump      the same worker, held there while main bumps twice; the other one is
-//                  about to wait on the value between the two.
-//                    bumpLoadStore      EPOCH goes back, and it sleeps beside the job
-//   sealed sleep   main seals the memory, by a recovery and by dispose(); between its load
-//                  of EPOCH and its CAS a worker bumps, and is terminated before its notify.
-//                  Nobody may be left asleep on the old memory.
-//                    sealNotifyOnlyIfWon  2 sleepers are left, for ever
-//   debt in job    a wake lands on a worker that has a job to deliver again, and that handler
-//                  keeps the thread. The wake is passed on before the handler begins, so the
-//                  look comes before it ends. The host has a part in this order: a set-up
-//                  that missed it (by its calls) is made again, 5 at most.
-//                    redeliveryKeepsDebt  the other worker sleeps beside the job for as long
-//                                       as the handler runs
+//   sleep, bump    a worker falls asleep behind the publish and main's look at WAITERS, right before the bump.
+//                    putNotifyFirst     it sleeps beside the job
+//   sealed sleep   three workers sleep, the thread of the first one stands still at its wake. Main seals the memory, by
+//                  a recovery and by dispose(). Nobody may be left asleep on the old memory.
+//                    sealWakesOne       2 sleepers are left, for ever
 //
 // Pins that no control reaches: the order in the ring after two deaths, the value of every
 // ticket, the late mark in the old memory.
 //
-// No order found: payNoBump, a worker that hands its wake on without moving EPOCH. A seeded
-// scheduler over the engine's text ran 6,919,424 orders of it and stranded no job; the same
-// search does strand payOnlyIfCasWon and bumpLoadStore. By reading, main has bumped for every
-// job that a sleeper could miss. For unwatchKeepsDebt, an unwatch() that does not hand the wake
-// on, no order is known with push() alone and no call cut short: the same search strands no job
-// with it, and the unit tests have it over a turn and at the stack limit. Both are in no control
-// table.
+// The orders of one push() and one worker that falls asleep are the three rows "look, push", "sleep, publish" and
+// "sleep, bump": it comes to its wait behind the bump, before the publish, or between the two. Every sleeper is woken, so none of
+// them depends on what another worker does with its wake, and there is no row for more than one that falls asleep.
 //
 // What it cannot see:
 //   - any order that is not written here: one order per row is no search (M11 is a soak);
 //   - a step between two plain writes, and weak memory orders (mq-entry.mjs);
 //   - for `sealed table`: no reader of the old OWNER words is left, so a write there harms
 //     nobody today. The row holds the rule, not a harm;
-//   - in `sealed sleep`, a worker that lives on: its own notify wakes one sleeper, which may
-//     wake the next one. Run by hand, the control then left 1 sleeper after a recovery and
-//     none after dispose(), so only the death shows both;
-//   - in `debt in job`, a host that ends the two waits in the other order: the calls look the
-//     same then. The control shows that it does not, or it would pass;
-//   - how long a pass keeps its thread, and STATE stored behind the bump of seal(): engines with these faults pass all
-//     three tiers. The unit tests have them. A load + store in push()'s bump turns `main's bump` red, but only because
-//     the row finds no CAS there: no row shows its harm;
+//   - a bump that is no CAS, or a notify that goes out only when the CAS won: only main moves EPOCH, so there is no
+//     order in which it matters. Engines with these pass, and nothing here holds the CAS;
+//   - how long a pass keeps its thread; and in seal() a STATE stored behind the bump, or no bump at all: engines with
+//     these faults pass all rows. The unit tests have them;
 //   - two deaths that one recovery covers: each terminate() here runs its own;
 //   - the wrap of any slot but one, and of a ring of another capacity.
 
@@ -385,17 +372,6 @@ const ticketWrap = (what, lib) => withCrew(what, { lib, members: WRAP.HOLDERS + 
 // ---------------------------------------------------------------------------
 // Wakes. The judge: a job in the ring, a free worker that watches and sleeps, all at rest.
 // ---------------------------------------------------------------------------
-/** Member 0, the first sleeper, has stopped watching. A push wakes it; it is held in the hand-on, at `at`. */
-async function holdHandOn(crew, at) {
-  await crew.cmd(0, "unwatch");
-  crew.arm(0, at);
-  const e = crew.ring().epoch;
-  pushed(crew);
-  await crew.paused(0);
-  await crew.rest();
-  need(crew.ring().epoch === e + 1 && crew.ring().jobs.length === 1, "main has bumped once, the job is in the ring");
-  return e + 1;
-}
 /** What the members still run is finished; then the counts. */
 async function finishAll(crew) {
   for (const s of await crew.rest()) if (s !== null) for (const t of s.open) await crew.cmd(s.member, "finish", t);
@@ -404,44 +380,56 @@ async function finishAll(crew) {
   return whyOnce(crew.tally());
 }
 
-const passedOn = (what, lib) => withCrew(what, { lib, members: 3, jobs: 2, watch: false, mode: "stay" }, async (crew) => {
-  await sleepers(crew, [0, 1, 2]);
-  const e = await holdHandOn(crew, { on: "epoch.load", when: "after", do: "pause" });
-  pushed(crew);                                          // main's bump; its one wake goes to member 1
-  const s = await crew.rest();
-  need(crew.ring().epoch === e + 1 && s[1].open[0] === crew.ticketOf[0], "member 1 runs job 0, EPOCH has moved under member 0");
-  need(crew.ring().jobs[0] === crew.ticketOf[1] && crew.ring().waiters === 1, "job 1 is in the ring, member 2 sleeps");
-  crew.go(0);
-  return crew.besideWhy(await crew.rest()) || await finishAll(crew);
-});
-
-const lostBump = (what, lib) => withCrew(what, { lib, members: 2, jobs: 3, watch: false }, async (crew) => {
+/** The first sleeper is held at its wake: its thread is busy, as with work of its own. */
+const busySleeper = (what, lib) => withCrew(what, { lib, members: 2, jobs: 1, watch: false }, async (crew) => {
   await sleepers(crew, [0, 1]);
-  const e = await holdHandOn(crew, { on: "epoch.load", when: "after", do: "pause" });
-  crew.arm(1, { on: "epoch.wait", do: "pause" });
+  crew.arm(0, { on: "waiters.sub", do: "pause" });
   pushed(crew);
-  await crew.paused(1);                                  // both jobs are done, it has read e + 1 and seen an empty ring
-  need(crew.ring().epoch === e + 1 && crew.ring().jobs.length === 0 && crew.ring().waiters === 1, "member 1 is about to wait on the second value");
-  pushed(crew);
-  need(crew.ring().epoch === e + 2, "main has bumped for the third job");
+  await crew.paused(0);
+  const why = crew.besideWhy(await crew.rest()) || differs("executions, member while member 0 is held", [crew.runsOf(0), crew.ranBy(0)], [1, 2]);
+  need(crew.isHeld(0), "member 0 is held all the while");
   crew.go(0);
-  await crew.rest();
-  crew.go(1);
-  return crew.besideWhy(await crew.rest()) || await finishAll(crew);
+  return why || await finishAll(crew);
 });
 
-/** passed on, the other way round: member 0's bump wins between main's load and CAS in push(). */
-const mainsBump = (what, lib) => withCrew(what, { lib, members: 3, jobs: 2, watch: false, mode: "stay" }, async (crew) => {
-  await sleepers(crew, [0, 1, 2]);
-  const e = await holdHandOn(crew, { on: "epoch.load", do: "pause" });
-  crew.inside({ on: "epoch.cas" }, () => {
-    crew.arm(0, { on: "epoch.cas", when: "after", do: "pause" });
-    crew.go(0);
+/** The first sleeper has stopped watching: it wakes, and looks at nothing. */
+const unwatched = (what, lib) => withCrew(what, { lib, members: 2, jobs: 1, watch: false }, async (crew) => {
+  await sleepers(crew, [0, 1]);
+  await crew.cmd(0, "unwatch");
+  need(crew.ring().waiters === 2, "the wait of member 0 is still there");
+  pushed(crew);
+  return crew.besideWhy(await crew.rest()) || differs("member of job 0", crew.ranBy(0), 2) || await finishAll(crew);
+});
+
+/** Member 0 takes a job by hand while main is between its publish and its wake, and the handler throws. Then the next job. */
+const deliveredAgain = (what, lib) => withCrew(what, { lib, members: 2, jobs: 2, watch: false }, async (crew) => {
+  await sleepers(crew, [1, 0]);
+  let end = null;
+  crew.inside({ on: "cell.store", when: "after" }, () => {
+    // A command that fails inside the job: the handler throws, the job is to be delivered again. The next command holds
+    // the thread, with two waits outstanding: the engine's, and its own, which calls watch().
+    crew.arm(0, { on: "job.run", when: "after", do: "read", arg: 0x3fffffff });
+    crew.arm(0, { on: "cmd.step", do: "pause", slot: 1 });
+    end = crew.cmd(0, "drain", 1).then(() => "nothing", (x) => x.message);
+    crew.post(0, "watchOn");
     crew.pausedNow(0);
   }, () => pushed(crew));
-  need(crew.ring().epoch === e + 1, "member 0's bump won, main's did not");
+  const threw = await end;
+  need(threw.endsWith("has no open job with ticket 1073741823"), "the handler of job 0 throws (" + threw + ")");
+  await crew.rest();
+  need(crew.isHeld(0) && crew.ring().waiters === 2 && crew.ring().jobs.length === 0, "member 1 has looked and sleeps again, member 0 is held");
+  crew.wakeWatch(0);
+  pushed(crew);
+  crew.arm(0, { on: "job.run", when: "after", do: "pause" });
   crew.go(0);
-  return crew.besideWhy(await crew.rest()) || await finishAll(crew);
+  await crew.paused(0);                                  // in whatever order its waits end, job 0 comes first
+  need(crew.runsOf(0) === 2 && crew.ranBy(0) === 1, "job 0 runs again on member 0");
+  const why = crew.besideWhy(await crew.rest());
+  need(crew.isHeld(0), "the handler still runs");
+  crew.go(0);
+  await crew.rest();
+  crew.drain();
+  return why || differs("executions, member of job 1, settled, dupes, held", [crew.runsOf(0), crew.runsOf(1), crew.ranBy(1), crew.done, crew.q.dupes, crew.q.held], [2, 1, 2, 2, 0, 0]);
 });
 
 /** The worker has looked at the ring for the last time and does not wait yet: main pushes. */
@@ -462,80 +450,42 @@ const sleepThenPublish = (what, lib) => withCrew(what, { lib, members: 1, jobs: 
   return crew.besideWhy(await crew.rest()) || await finishAll(crew);
 });
 
+/** Main has published and seen the worker in WAITERS; the worker falls asleep; main bumps and notifies. */
+const sleepThenBump = (what, lib) => withCrew(what, { lib, members: 1, jobs: 1, watch: false }, async (crew) => {
+  crew.arm(0, { on: "epoch.wait", do: "pause" });
+  crew.post(0, "watch");
+  await crew.paused(0);
+  let at = null;
+  crew.inside({ on: "epoch.load", when: "after" }, () => {
+    crew.arm(0, { on: "epoch.wait", when: "after", do: "pause" });
+    crew.go(0);
+    crew.pausedNow(0);
+    at = crew.ring();
+  }, () => pushed(crew));
+  need(at.epoch === 0 && at.waiters === 1 && at.jobs.length === 1, "it waits on the old value, the job is in the ring");
+  crew.go(0);
+  return crew.besideWhy(await crew.rest()) || await finishAll(crew);
+});
+
 const sealedSleep = (how) => (what, lib) => withCrew(what, { lib, members: 3, jobs: 1, watch: false }, async (crew) => {
   const idle = await joinIdle(crew);
   await sleepers(crew, [0, 1, 2]);
-  const e = await holdHandOn(crew, { on: "epoch.load", do: "pause" });
-  let at = -1;                                           // EPOCH before main's CAS: those it wakes bump again
-  crew.inside({ on: "epoch.cas" }, () => {
-    crew.arm(0, { on: "epoch.cas", when: "after", do: "pause" });
-    crew.go(0);
-    crew.pausedNow(0);
-    at = crew.ring(1).epoch;
-  }, how === "dispose" ? () => crew.q.dispose() : () => idle.down());
-  need(at === e + 1 && crew.ring(1).state === 1, "member 0's bump won, main's did not");
-  // Member 0 is held all the while. The others first end what they do: a second recovery beside their claim could
-  // find the job in the window without an owner, and send it out again (the row "live window").
+  crew.arm(0, { on: "waiters.sub", do: "pause" });
+  if (how === "dispose") crew.q.dispose(); else idle.down();
+  need(crew.ring(1).state === 1, "the memory is sealed");
+  await crew.paused(0);
   await crew.rest();
-  crew.terminate(0);                                     // its notify never comes
-  const s = await crew.rest(), left = Atomics.notify(crew.mem(1), R.EPOCH);
+  const left = Atomics.notify(crew.mem(1), R.EPOCH);
   if (left !== 0) return left + " sleepers left on the sealed memory";
-  if (how === "dispose") return differs("attached", s.map((x) => x !== null && x.attached), [false, false, false]);
-  return crew.besideWhy(s) || await finishAll(crew);
-});
-
-/** One set-up of the row below: its text, or null when the host did not make the order. */
-const debtOnce = (what, lib) => withCrew(what, { lib, members: 2, jobs: 2, watch: false }, async (crew) => {
-  await sleepers(crew, [1, 0]);
-  // Member 1 is woken for job 0, and held. Member 0 takes the job by hand, and its handler throws: a command
-  // that fails inside the job. Its wait stays.
-  crew.arm(1, { on: "waiters.sub", do: "pause" });
-  pushed(crew);
-  await crew.paused(1);
-  crew.arm(0, { on: "job.run", when: "after", do: "read", arg: 0x3fffffff });
-  let threw = "";
-  try { await crew.cmd(0, "drain", 1); } catch (x) { threw = x.message; }
-  need(threw.endsWith("has no open job with ticket 1073741823"), "the handler of job 0 throws (" + threw + ")");
-  crew.go(1);
-  await crew.rest();
-  need(crew.ring().waiters === 2 && crew.ring().jobs.length === 0, "member 1 sleeps again, behind member 0");
-  // Member 0 is held with two waits outstanding, its own first: that one calls watch(). Then the wake for job 1.
-  // Both end in one task, so watch() has run when the engine takes the wake, and its pass delivers job 0 again.
-  crew.arm(0, { on: "cmd.step", do: "pause" });
-  crew.post(0, "watchOn");
-  await crew.paused(0);
-  crew.wakeWatch(0);
-  pushed(crew);
-  need(crew.ring().waiters === 2 && crew.ring().jobs.length === 1, "job 1 is in the ring, its wake is on the way");
-  const calls = () => ["waiters.sub", "waiters.load", "epoch.notify", "job.run"].map((on) => crew.count(0, on)), before = calls();
-  const since = () => calls().map((n, i) => n - before[i]);
-  crew.arm(0, { on: "job.run", when: "after", do: "pause" });
+  need(crew.isHeld(0), "member 0 is held all the while");
   crew.go(0);
-  await crew.paused(0);
-  // By the calls alone: the wake was taken (sub) when the handler began, and it was handed on (load, notify) or not.
-  // Without a sub the redelivery came first, out of a pass of its own.
-  const [taken, looked, sent, ran] = since();
-  if (taken !== 1 || looked !== sent || sent > 1 || ran !== 1) return null;
-  need(crew.runsOf(0) === 2, "job 0 runs again");
-  // Handed on: job 1 runs, wait for that. Not handed on: nothing is on its way, and rest() shows it.
-  if (sent === 1) await crew.until(() => crew.runsOf(1) === 1, "job 1 runs beside the handler");
-  const why = crew.besideWhy(await crew.rest());
-  need(crew.isHeld(0), "the handler still runs");
-  crew.go(0);
-  await crew.rest();
-  crew.drain();
-  return why || differs("executions, member of job 1, settled, dupes, held", [crew.runsOf(0), crew.runsOf(1), crew.ranBy(1), crew.done, crew.q.dupes, crew.q.held], [2, 1, 2, 2, 0, 0]);
+  const s = await crew.rest(), old = crew.ring(1).waiters;
+  if (how === "dispose") return differs("attached, WAITERS", [s.map((x) => x.attached), old], [[false, false, false], 0]);
+  const at = differs("WAITERS old, new", [old, crew.ring(2).waiters], [0, 3]);
+  if (at !== "") return at;
+  pushed(crew);
+  return crew.besideWhy(await crew.rest()) || await finishAll(crew);
 });
-
-const SETUPS = 5;
-/** That two waits end in one task, in the order of their notifies, is the host's doing, not the engine's. */
-async function debtInJob(what, lib) {
-  for (let n = 1; n <= SETUPS; n++) {
-    const why = await debtOnce(what, lib);
-    if (why !== null) { if (n > 1) log("      " + what + ": set-up " + n); return why; }
-  }
-  return need(false, "the host never ended both waits in one task, in " + SETUPS + " set-ups");
-}
 
 // ---------------------------------------------------------------------------
 // The rows: name, script, control -> its exact text.
@@ -552,14 +502,14 @@ const ROWS = Object.freeze([
   ["taken back", takenBack, { sealTakesOne: "ring, re-issued [[2,4,1,3],3], not [[2,3,4,1],1]" }],
   ["same slot", sameSlot, { keyBySlot: "job 2 did not run beside job 0", doneBySlot: "OWNER old, new [-1,1], not [1,-1]" }],
   ["two deaths", twoDeaths, { noDedupe: "job 0 settled twice" }],
-  ["passed on", passedOn, { payOnlyIfCasWon: "member 2 sleeps beside the job" }],
-  ["main's bump", mainsBump, { putNotifyOnlyIfWon: "member 2 sleeps beside the job" }],
-  ["look, push", lookThenPush, { waitersAfterLook: "member 0 sleeps beside the job" }],
+  ["busy sleeper", busySleeper, { wakeOne: "member 1 sleeps beside the job" }],
+  ["unwatched", unwatched, { wakeOne: "member 1 sleeps beside the job" }],
+  ["delivered again", deliveredAgain, { wakeOne: "member 1 sleeps beside the job" }],
+  ["look, push", lookThenPush, { waitersAfterLook: "member 0 sleeps beside the job", putNoBump: "member 0 sleeps beside the job" }],
   ["sleep, publish", sleepThenPublish, { mainLooksFirst: "member 0 sleeps beside the job" }],
-  ["lost bump", lostBump, { bumpLoadStore: "member 1 sleeps beside the job" }],
-  ["sealed sleep, recovery", sealedSleep("recovery"), { sealNotifyOnlyIfWon: "2 sleepers left on the sealed memory" }],
-  ["sealed sleep, dispose()", sealedSleep("dispose"), { sealNotifyOnlyIfWon: "2 sleepers left on the sealed memory" }],
-  ["debt in job", debtInJob, { redeliveryKeepsDebt: "member 1 sleeps beside the job" }],
+  ["sleep, bump", sleepThenBump, { putNotifyFirst: "member 0 sleeps beside the job" }],
+  ["sealed sleep, recovery", sealedSleep("recovery"), { sealWakesOne: "2 sleepers left on the sealed memory" }],
+  ["sealed sleep, dispose()", sealedSleep("dispose"), { sealWakesOne: "2 sleepers left on the sealed memory" }],
   ["ticket wrap", ticketWrap, { counterNotMasked: "ticket 1073807359 of use 16384 is not in [0, 2^30)" }],
 ]);
 

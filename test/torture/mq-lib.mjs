@@ -60,8 +60,7 @@ export function controlWhy(got, want) {
 const CLAIM_CAS = "var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);\n      if (q !== p) { p = q; continue; }";
 const SEAL_CAS = "const q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);\n      if (q !== p) { p = q; continue; }";
 const RUN_JOB = "r = onJob(views[i], (t & mask) * PE + P0, lens[i], t);";
-const PAY = "var e = Atomics.load(h, 64);\n    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64, 1);";
-const PUT = "const e = Atomics.load(h, 64);\n      Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n      Atomics.notify(h, 64, 1);";
+const PUT = "const e = Atomics.load(h, 64);\n      Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n      Atomics.notify(h, 64);";
 const DROP_ALL = "sab = null; i32 = null; pv = null; mineI = null; mine = null;";
 const keeps = (name) => [[DROP_ALL, DROP_ALL.replace(new RegExp("(^| )" + name + " = null;"), "")]];
 
@@ -83,21 +82,17 @@ export const ANCHORS = Object.freeze({
   markWriteSealed: [["h[TW + a] = owner;", "h[TW + a] = owner;\n      i32[TW + a] = -1;"]],
   noDedupe: [["if (cur[s] !== ticket) { dupes++; return false; }", "if (cur[s] !== ticket) { dupes++; return true; }"]],
   counterNotMasked: [["use[s] = (use[s] + 1) & useMask;", "use[s] = use[s] + 1;"]],
-  bumpLoadStore: [[PAY, PAY.replace("compareExchange(h, 64, e,", "store(h, 64,")]],
   reissueFromShared: [["v[o + k] = mine[o + k];", "v[o + k] = pv[o + k];"]],
   sealTakesOne: [["p = (p + 1) & 0x3FFFFFFF;\n    }\n    rouse(h);", "break;\n    }\n    rouse(h);"]],
   keyBySlot: [["if (tix[j] === t) { marks[j]", "if ((tix[j] & mask) === (t & mask)) { marks[j]"]],
   doneBySlot: [["if (tix[i] !== ticket) continue;", "if ((tix[i] & mask) !== (ticket & mask)) continue;"]],
-  putNotifyOnlyIfWon: [[PUT, PUT.replace("Atomics.compareExchange", "if (Atomics.compareExchange").replace("0x3FFFFFFF);\n      ", "0x3FFFFFFF) === e) ")]],
+  wakeOne: [[PUT, PUT.replace("notify(h, 64)", "notify(h, 64, 1)")]],
+  putNoBump: [[PUT, "Atomics.notify(h, 64);"]],
+  putNotifyFirst: [[PUT, "Atomics.notify(h, 64);\n      const e = Atomics.load(h, 64);\n      Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);"]],
   waitersAfterLook: [["Atomics.add(h, 96, 1);\n    try {", "var up = 0;\n    try {"], ["var q = Atomics.waitAsync(h, 64, e);", "Atomics.add(h, 96, 1); up = 1;\n          var q = Atomics.waitAsync(h, 64, e);"],
     ["} catch (x) { Atomics.sub(h, 96, 1); watching = false; throw x; }\n    Atomics.sub(h, 96, 1);", "} catch (x) { Atomics.sub(h, 96, up); watching = false; throw x; }\n    Atomics.sub(h, 96, up);"]],
   mainLooksFirst: [["h[c + 1] = cur[s];\n      Atomics.store(h, c,", "h[c + 1] = cur[s];\n      var asleep = Atomics.load(h, 96);\n      Atomics.store(h, c,"], ["if (Atomics.load(h, 96) !== 0) {\n      const e", "if (asleep !== 0) {\n      const e"]],
-  payOnlyIfCasWon: [[PAY, "var e = Atomics.load(h, 64);\n    if (Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF) === e) Atomics.notify(h, 64, 1);"]],
-  payNoBump: [[PAY, "Atomics.notify(h, 64, 1);"]],
-  unwatchKeepsDebt: [["unwatch: function () { watching = false; pay(); }", "unwatch: function () { watching = false; }"]],
-  redeliveryKeepsDebt: [["} else pay();", "}"]],
-  sealNotifyOnlyIfWon: [["Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64);",
-    "if (Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF) === e) Atomics.notify(h, 64);"]],
+  sealWakesOne: [["(e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64);", "(e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64, 1);"]],
   // M13
   leaveSilent: [["try { ctx.post(\"lw:mq:left\", { id: id, k: k }); }", "try { }"]],
   noReissue: [["enter(s); p.again++;", "carry(s, 0); p.inRing[s] = 1;"]],

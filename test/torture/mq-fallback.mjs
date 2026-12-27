@@ -107,7 +107,7 @@ const EDITS = Object.freeze({
   givenReissued: ["{ at[s] = 3; some = true; continue; }", "{ }"],
   exhaustOnce: ["at[s] = 4; return cur[s];", "at[s] = 4; some = false; return cur[s];"],
   leaveCounts: ["if (killed && most !== undefined) {", "if (most !== undefined) {"],
-  unwatchKeeps: ["if (xfer) { wanting = false; flush(); return; }", "if (xfer) { wanting = false; return; }"],
+  unwatchKeeps: ["if (xfer) { wanting = false; flush(); } }", "if (xfer) { wanting = false; } }"],
   backUnlessWatching: ["else if (!wanting && box.length !== 0) back = box.shift();", "else if (!(wanting && watching) && box.length !== 0) back = box.shift();"],
 });
 /** Worker.js as it is, or with one edit. */

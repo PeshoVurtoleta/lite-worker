@@ -844,8 +844,24 @@ C.owedJoin = (M) => {
   } finally { st.restore(); }
 };
 
-// The ring keeps the lost wake: WAITERS is faked to 0 while main pushes, so it notifies nobody. The failed
-// recovery wakes all sleepers of the old memory.
+// push(v) with every call of Atomics behind its publish cut short: the job is in, and its wake is owed.
+function pushNoWake(q, v) {
+  const real = ["load", "store", "compareExchange", "notify"].map((k) => [k, Atomics[k]]);
+  let published = false, r = null, threw = false;
+  for (const [name, f] of real) {
+    Atomics[name] = (...a) => {
+      if (published) throw new RangeError("injected");
+      if (name === "store" && a[1] === CELLS) published = true;
+      return f.apply(Atomics, a);
+    };
+  }
+  try { r = q.push([v], 0); } catch (e) { threw = true; } finally { for (const [name, f] of real) Atomics[name] = f; }
+  assert.deepEqual([published, threw, r, q.pending], [true, false, 0, 1], "owed wake: push() returns 0");
+  return q.ticket;
+}
+
+// A push() owes a wake, then a terminate() whose recovery finds no memory: nobody pays the wake while that recovery is
+// owed, so it wakes the sleepers of the old memory itself, and the job runs without another call of the queue.
 C.owedSleeper = async (M) => {
   const st = countSab();
   let w2 = null;
@@ -856,15 +872,15 @@ C.owedSleeper = async (M) => {
     const mem = new Int32Array(st.made[0]);
     w2.end.watch();
     await until(() => Atomics.load(mem, WAITERS) === 1, "owed sleeper: asleep");
-    Atomics.store(mem, WAITERS, 0);
-    const t = push(q, 4);
-    Atomics.store(mem, WAITERS, 1);
-    await nap(5);
-    assert.equal(w2.calls.length, 0, "owed sleeper: it slept through the push");
+    const t = pushNoWake(q, 4);
+    await nap(10);
+    assert.deepEqual([w2.calls.length, Atomics.load(mem, WAITERS)], [0, 1], "owed sleeper: it slept through the push");
     st.fail = Infinity;
+    const tries = st.tries;
     w1.h.terminate();
+    assert.equal(st.tries, tries + 1, "owed sleeper: the recovery tried to allocate");
     await until(() => w2.calls.length === 1, "owed sleeper: woken by the failed recovery");
-    assert.equal(w2.calls[0].ticket, t);
+    assert.deepEqual([w2.calls[0].ticket, w2.calls[0].value, st.made.length], [t, 4, 1], "owed sleeper: its job, from the old memory");
   } finally { if (w2) w2.end.dispose(); st.restore(); }
 };
 
@@ -3192,7 +3208,7 @@ const TESTS = {
   owedCodes: "6 owed: the codes of push()",
   owedRetries: "6 owed: who retries",
   owedJoin: "6 owed: join()",
-  owedSleeper: "6 owed: a sleeper is woken",
+  owedSleeper: "6 owed: a recovery that fails pays the wake that a push() owes",
   owedSettle: "6 owed: settle()",
   owedDispose: "6 owed: dispose()",
   owedHello: "6 owed: hello",
@@ -3285,17 +3301,7 @@ C.owedWakeJoin = async (M) => {
     const mem = new Int32Array(st.made[0]);
     w.end.watch();
     await until(() => Atomics.load(mem, WAITERS) === 1, "owed wake: asleep");
-    const real = ["load", "store", "compareExchange", "notify"].map((k) => [k, Atomics[k]]);
-    let published = false, r = null, threw = false;
-    for (const [name, f] of real) {
-      Atomics[name] = (...a) => {
-        if (published) throw new RangeError("injected");
-        if (name === "store" && a[1] === CELLS) published = true;
-        return f.apply(Atomics, a);
-      };
-    }
-    try { r = q.push([4], 0); } catch (e) { threw = true; } finally { for (const [name, f] of real) Atomics[name] = f; }
-    assert.deepEqual([published, threw, r, q.pending], [true, false, 0, 1], "owed wake: push() returns 0");
+    pushNoWake(q, 4);
     await nap(10);
     assert.equal(w.calls.length, 0, "owed wake: it sleeps, the wake is missing");
     const epoch = Atomics.load(mem, EPOCH), spy = spyAtomics();
@@ -4075,7 +4081,7 @@ const MUTANTS = [
   { id: "noAtomicsThrows", check: "rNoSharedMemoryHere", reason: /no Atomics: refused, not thrown/, edits: [["try { if (typeof Atomics !== \"undefined\") len =", "try { len ="]] },
   { id: "drainAlwaysOff", check: "rDrainCutKeepsWatch", reason: /cut before it claimed leaves the watch/, edits: [["catch (x) { if (thrown !== -1) watching = false; throw x; }", "catch (x) { watching = false; throw x; }"]] },
   { id: "soonAlwaysStops", check: "rWatchInStop", reason: /from inside the stop post goes on/, edits: [["if (!turning) pass(); } catch (x) { if (!due) watching = false; throw x; }", "if (!turning) pass(); } catch (x) { watching = false; throw x; }"]] },
-  { id: "wokeSubFirst", check: "cutPassCall", reason: /cut at sub\(\): no job after watch\(\)/, edits: [["    var mine = wv === h;                  // else the wait of a memory that was replaced\n    if (mine) { wv = null; owed = h; used = 0; }\n    try { Atomics.sub(h, 96, 1); if (mine) pass(); }", "    var mine = wv === h;\n    try { Atomics.sub(h, 96, 1); if (mine) { wv = null; owed = h; used = 0; pass(); } }"]] },
+  { id: "wokeSubFirst", check: "cutPassCall", reason: /cut at sub\(\): no job after watch\(\)/, edits: [["    var mine = wv === h;                  // else the wait of a memory that was replaced\n    if (mine) { wv = null; used = 0; }\n    try { Atomics.sub(h, 96, 1); if (mine) pass(); }", "    var mine = wv === h;\n    try { Atomics.sub(h, 96, 1); if (mine) { wv = null; used = 0; pass(); } }"]] },
   { id: "alandNoCatch", check: "cutTurn", reason: /says watching while it stands still @ \d+ queue\(\) \(run \w+, no MessageChannel\)/, edits: [["used = 0; try { queue(); } catch (x) { watching = false; throw x; } }", "used = 0; queue(); }"]] },
   { id: "endGoodbyePlain", check: "keptNoBehindCutLeave", reason: /hears a refusal/, edits: [["    try { leave(); } finally { if (m !== null && m.w > w) missed = m; }\n    if (missed !== null) again();         // of a later join: it is refused, and main has to hear that\n", "    leave();\n    if (m !== null && m.w > w) onGen(m);\n"]] },
   { id: "olderGenTaken", check: "olderGenBehindKept", reason: /memory is not forgotten/, edits: [["    if (missed !== null && (d.w | 0) === d.w && d.w >= 1 && d.w < missed.w) return;\n", ""]] },

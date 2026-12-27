@@ -1852,10 +1852,11 @@ function defineMailboxCodes(fn) {
 //   0 and wraps so that a ticket stays below 2^30, a small integer on every
 //   engine. The value comes back after 2^30 / CAP uses of its slot: a duplicate
 //   that arrives later than that settles the wrong job (accepted limit).
-// Wake: publish, then load WAITERS; not 0: bump EPOCH and notify one. A worker does
-//   it the other way round: WAITERS + 1, read EPOCH, look at the ring again, wait.
-//   A bump is one CAS from the value just loaded, and no second try: when it fails,
-//   somebody else has moved EPOCH since, and that is all a sleeper has to see.
+// Wake: publish, then load WAITERS; not 0: bump EPOCH and notify all. All, because a
+//   worker that waits here can have a busy thread (other work of its own, or a handler
+//   that a drain() by hand runs), and main cannot know which. A worker does it the other
+//   way round: WAITERS + 1, read EPOCH, look at the ring again, wait.
+//   Only main moves EPOCH, so the CAS of a bump cannot fail; Atomics.store would do too.
 //
 // A worker that is lost (its handle was terminated, or its end left) changes the
 // generation. It can have stopped between any two of its steps, and a terminated one
@@ -1994,13 +1995,11 @@ function mpmcShape(layout, options, keys) {
 // so a job is either seen by that second look, or main sees the sleeper and moves
 // EPOCH (the wait then does not start, or it ends).
 //
-// The baton. Main wakes ONE sleeper per job and does not know whether that one can
-// take it: its places may be full by now (a drain() by hand), it may have stopped
-// watching, it may have a job to deliver again. A wait cannot be taken back either. So
-// a wake is a debt (`owed`, the memory it came from) until this end claims something or
-// sleeps again; if it does neither it wakes the next sleeper in its place. Before a job
-// is delivered again it does that at once, as the handler may keep the thread. Without
-// that a job lies in the ring beside a free, sleeping worker.
+// A push() wakes every sleeper. So a wait that main has not notified saw an empty ring
+// after the last publish (or main still owes that wake: wakeOwed), and an end that cannot use its wake (its places are full, it
+// has stopped watching, its handler keeps the thread) owes nobody anything: each of the
+// others looks at the ring by itself. A wait cannot be taken back: the next watch() goes
+// on with it.
 //
 // A pass gives the thread back after 128 looks at the ring, or a busy queue would
 // keep this worker from its messages. The count goes on over passes that a done()
@@ -2067,7 +2066,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
   // free. used: looks at the ring since the last task of the watch's own. wv: the
   // memory a wait is outstanding on. turning: the pass goes on in a task that is on
   // its way; cell / own: its private word, and whether its notify may wake at once.
-  var watching = false, due = false, full = false, used = 0, wv = null, owed = null;
+  var watching = false, due = false, full = false, used = 0, wv = null;
   var turning = false, cell = null, own = false, now = Promise.resolve();
 
   // --- without shared memory -------------------------------------------------
@@ -2152,8 +2151,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
       if (n === inflight) return 3;
       for (i = 0; tix[i] !== -1;) i++;
       if (claim(i) < 0) return 0;
-      owed = null;
-    } else pay();
+    }
     if (cellp !== -1 && place()) return 2;
     run(i); thrown = -1;                  // last: the job of a call that was cut short comes again
     return 1;
@@ -2211,19 +2209,6 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     try { flush(); } catch (x) { /* that pass tries again */ }
   }
 
-  // Hand on what this end does not use: a wake that nothing came of; without shared
-  // memory the jobs that have not started.
-  function pay() {
-    if (xfer) { wanting = false; flush(); return; }
-    var h = owed;
-    if (h === null) return;
-    if (Atomics.load(h, 96) === 0) { owed = null; return; }
-    var e = Atomics.load(h, 64);
-    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);
-    Atomics.notify(h, 64, 1);
-    owed = null;                          // last: a call cut short above is made again
-  }
-
   // Go to sleep. True: asleep, or the memory is sealed (the next one, or the end, is on
   // its way). False: look at the ring again.
   function arm() {
@@ -2237,7 +2222,7 @@ function makeMpmcWorker(ctx, layout, options, shape) {
           var q = Atomics.waitAsync(h, 64, e);
           if (q.async) {
             q.value.then(function () { woke(h); });
-            wv = h; owed = null;
+            wv = h;
             return true;
           }
         }
@@ -2248,12 +2233,12 @@ function makeMpmcWorker(ctx, layout, options, shape) {
   }
   function woke(h) {
     var mine = wv === h;                  // else the wait of a memory that was replaced
-    if (mine) { wv = null; owed = h; used = 0; }
+    if (mine) { wv = null; used = 0; }
     try { Atomics.sub(h, 96, 1); if (mine) pass(); } catch (x) { if (mine && !due) watching = false; throw x; }
   }
 
   function pass() {
-    var later = false, s;
+    var s;
     if (xfer) {
       // No budget: the box grows by messages only, and they come between two passes.
       // Main never asks. So a pass whose post() throws queues the next one. The fourth in a
@@ -2270,14 +2255,13 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     full = false;
     try {
       while (watching && i32 !== null) {
-        if (used === 128) { later = true; turn(); break; }
+        if (used === 128) { turn(); break; }
         used++;
         s = step();
         if (s === 3) { used--; full = true; break; }   // that was no look at the ring
         if (s === 0 && (wv !== null || arm())) break;
       }
     } catch (x) { watching = false; throw x; }
-    finally { if (!later) pay(); }      // also before a throw leaves
   }
   function queue() { if (!due) { now.then(soon); due = true; } }   // then() can throw
   // What leaves soon() or turned() by a throw ends the watch, or `watching` would say true
@@ -2331,7 +2315,6 @@ function makeMpmcWorker(ctx, layout, options, shape) {
     i32 = null; pv = null;
     box = []; back = null; wanting = false; missed = null;
     for (var i = 0; i < inflight; i++) if (tix[i] !== -1) drop(i);
-    pay();
   }
   function int1(x) { return typeof x === "number" && (x | 0) === x && x >= 1; }
   function onJoin(d) { if (d && d.id === id && !over) ctx.post("lw:mq:hello", { id: id, k: k }); }
@@ -2486,8 +2469,9 @@ function makeMpmcWorker(ctx, layout, options, shape) {
       if (xfer) want();
       return true;
     },
-    // A wait that is outstanding cannot be taken back: watch() goes on with it.
-    unwatch: function () { watching = false; pay(); },
+    // A wait that is outstanding stays: watch() goes on with it. Without shared memory the
+    // jobs that have not started go back.
+    unwatch: function () { watching = false; if (xfer) { wanting = false; flush(); } },
 
     // Leaving counts as a death for main: what is held here is not marked. After a throw
     // it can be called again: it does what is left, and sends a `left` whose post() threw.
@@ -3320,9 +3304,11 @@ defineMailboxCodes(mailbox);
  *
  * When a worker is lost, by terminate() of its handle or by dispose() of its end, its
  * jobs go to the others: those it had claimed are issued again (`reissued` counts them),
- * with the payload as it was pushed. So a job runs AT LEAST ONCE, unless maxReissues,
- * settle() or dispose() ends it first or no worker takes jobs, and it is settled ONCE:
- * a result that comes twice gives settle() false. The queue sees no other death: where a
+ * with the payload as it was pushed. So a job runs AT LEAST ONCE, unless maxReissues or
+ * dispose() ends it first, no joined worker takes jobs, or the end that has it stops
+ * calling drain(), or ends and nobody calls terminate(). It is settled ONCE: a result
+ * that comes twice gives settle() false. settle() does not cancel a job: one that has not
+ * started can still run, and settle() is false for its result. The queue sees no other death: where a
  * worker can end by itself (Node), call terminate() then. Also when that dispose() threw:
  * main may not have heard of it. The lost worker's result lane is yours: drain it BEFORE
  * terminate(), each result that is still in it costs another run of its job. A result that
@@ -3460,7 +3446,7 @@ export function mpmc(layout, options) {
     return nfree;
   };
 
-  // Put the ticket of slot s into the ring and wake one worker. False: the cell of
+  // Put the ticket of slot s into the ring and wake every sleeping worker. False: the cell of
   // that position is still in use (a worker has claimed it and not given it back), or
   // the ring is full. ENQ is read from the SAB each time. Main is the only one that
   // pushes, so its CAS does not fail; the loop is the algorithm's. When a call in here
@@ -3484,7 +3470,7 @@ export function mpmc(layout, options) {
     if (Atomics.load(h, 96) !== 0) {
       const e = Atomics.load(h, 64);
       Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);
-      Atomics.notify(h, 64, 1);
+      Atomics.notify(h, 64);
     }
     return true;
   };
@@ -3778,8 +3764,9 @@ export function mpmc(layout, options) {
     const old = i32;
     let p;
     try { p = plan(); } catch (x) {
-      // The lost worker may have used up a wake. The others look again, and go on with the
-      // ring if it is not sealed yet.
+      // A push() can owe a wake (wakeOwed), and while this recovery is owed too nobody else
+      // pays it: push() returns 1 then. The others look again, and go on with the ring if
+      // it is not sealed yet.
       try { rouse(old); } catch (y) { /* the next attempt wakes them */ }
       throw x;
     }

@@ -109,10 +109,10 @@ function forge(layout, { w = 7, g = 1 } = {}) {
       Atomics.store(i32, ENQ, (p + 1) % M30);
       return ticket;
     },
-    // As main's push does it: publish, then look at WAITERS.
+    // As main's push does it: publish, then look at WAITERS, and wake every sleeper.
     push(ticket, values, length) {
       m.publish(ticket, values, length);
-      if (Atomics.load(i32, WAITERS) !== 0) { bump(); Atomics.notify(i32, EPOCH, 1); }
+      if (Atomics.load(i32, WAITERS) !== 0) { bump(); Atomics.notify(i32, EPOCH); }
       return ticket;
     },
     seal() {
@@ -754,7 +754,7 @@ C.sealAtEveryStep = async (M) => {
   assert.ok(n - 1 >= ARM_MIN, "seal at every step: saw " + (n - 1) + " steps");
 };
 
-// --- 11 baton ----------------------------------------------------------------
+// --- 11 a wake that an end hears late, or cannot use ---------------------------
 
 // Holds the delivery of every waitAsync made before stop(): the real waiter is in the futex queue, the
 // end hears of the wake when fire() is called.
@@ -772,7 +772,7 @@ function gateWaits() {
   return { held, stop() { on = false; }, restore() { Atomics.waitAsync = real; } };
 }
 
-// Two ends asleep on one ring, A first: a notify of one wakes A (first in, first out).
+// Two ends asleep on one ring, A first. A hears of its wake when fire() is called: until then its thread is "busy".
 async function two(M, onA, inflight = 1) {   // inflight: end A's
   const mem = forge(L4);
   const callsA = [], callsB = [];
@@ -787,166 +787,86 @@ async function two(M, onA, inflight = 1) {   // inflight: end A's
   const gate = gateWaits();
   try {
     A.end.watch();
-    await until(() => mem.waiters() === 1, "baton: A asleep");
+    await until(() => mem.waiters() === 1, "two ends: A asleep");
     gate.stop();
     B.end.watch();
-    await until(() => mem.waiters() === 2, "baton: B asleep");
+    await until(() => mem.waiters() === 2, "two ends: B asleep");
   } finally { gate.restore(); }
-  assert.equal(gate.held.length, 1, "baton: A's wait is in hand");
+  assert.equal(gate.held.length, 1, "two ends: A's wait is in hand");
   return { mem, A, B, callsA, callsB, fire: gate.held[0] };
 }
 const goesToB = async (x, ticket, what) => {
-  await until(() => x.callsB.includes(ticket), "baton, " + what + ": the job runs on the other end");
-  assert.ok(!x.callsA.includes(ticket), "baton, " + what + ": not on the first");
+  await until(() => x.callsB.includes(ticket), "wake, " + what + ": the job runs on the other end");
+  assert.ok(!x.callsA.includes(ticket), "wake, " + what + ": not on the first");
 };
 
-C.batonControl = async (M) => {
-  const x = await two(M);
-  x.mem.push(1); x.fire();
-  await until(() => x.callsA.length === 1, "baton control: the end that slept first is woken");
-  assert.deepEqual(x.callsB, []);
-  x.A.end.dispose(); x.B.end.dispose();
+// The push() has woken both ends and its job is B's. Then A hears of its wake, with a job in the ring that nobody was
+// told of. A free end takes it. Any other claims nothing. Each of them is out of WAITERS, and none notifies anybody
+// or writes EPOCH: only main does that.
+C.wakeNotUsed = async (M) => {
+  for (const how of ["free", "full", "unwatched", "disposed", "ended"]) {
+    const what = "wake not used, " + how + ": ";
+    const x = await two(M, how === "full" ? () => true : null);
+    try {
+      if (how === "full") { x.mem.publish(0); assert.equal(x.A.end.drain(), 1, what + "a drain() by hand while asleep"); }
+      if (how === "unwatched") x.A.end.unwatch();
+      if (how === "disposed") x.A.end.dispose();
+      if (how === "ended") x.A.main.end();
+      const before = x.callsA.slice();
+      x.mem.push(1);
+      await goesToB(x, 1, how);
+      await until(() => x.mem.waiters() === 2, what + "B asleep again, A still counted");
+      x.mem.publish(2);
+      const spy = spyAtomics();
+      try { x.fire(); await nap(5); } finally { spy.restore(); }
+      const ops = spy.ops.filter((o) => o.buffer === x.mem.sab);
+      assert.deepEqual(x.callsA, how === "free" ? [2] : before, what + "what A claims");
+      assert.equal(x.mem.waiters(), how === "free" ? 2 : 1, what + "WAITERS");
+      assert.ok(ops.length > 0, what + "A heard of it");
+      assert.equal(ops.filter((o) => o.kind === "notify").length, 0, what + "an end wakes nobody");
+      assert.deepEqual(ops.filter((o) => o.index === EPOCH && !["load", "waitAsync", "notify"].includes(o.kind)), [], what + "an end does not write EPOCH");
+      if (how === "full") {
+        x.A.end.done(0);
+        await until(() => x.callsA.length === 2, what + "a free place, and the watch goes on");
+        assert.deepEqual(x.callsA, [0, 2]);
+      }
+      assert.deepEqual(x.callsB, [1], what + "B had its job once");
+    } finally { x.A.end.dispose(); x.B.end.dispose(); }   // two broken ends could wake each other for ever
+  }
 };
 
-C.batonFull = async (M) => {
-  const x = await two(M, () => true);
-  x.mem.publish(0);
-  assert.equal(x.A.end.drain(), 1, "baton full: by hand while asleep");
-  x.mem.push(1); x.fire();
-  await goesToB(x, 1, "full");
-  x.A.end.dispose(); x.B.end.dispose();
-};
-
-C.batonUnwatched = async (M) => {
-  const x = await two(M);
-  x.A.end.unwatch();
-  x.mem.push(1); x.fire();
-  await goesToB(x, 1, "unwatched");
-  x.A.end.dispose(); x.B.end.dispose();
-};
-
-C.batonDisposed = async (M) => {
-  const x = await two(M);
-  x.A.end.dispose();
-  x.mem.push(1); x.fire();
-  await goesToB(x, 1, "disposed");
-  x.B.end.dispose();
-};
-
-C.batonEnded = async (M) => {
-  const x = await two(M);
-  x.A.main.end();
-  x.mem.push(1); x.fire();
-  await goesToB(x, 1, "ended");
-  x.A.end.dispose(); x.B.end.dispose();
-};
-
-C.batonThrownAgain = async (M) => {
-  const x = await two(M, () => { throw new Error("job"); });
+// A has a job to deliver again and a pass that is queued for it. A wake is heard first, and its one call before the pass
+// (WAITERS - 1) is cut short: the queued pass still delivers the job, once.
+C.cutWake = async (M) => {
+  const x = await two(M, (n) => { if (n === 1) throw new Error("job"); });
   const c = catching();
   try {
     x.mem.publish(0);
     assert.throws(() => x.A.end.drain(), /job/);
     x.mem.push(1);
-    // fire() first: the wake is heard before the pass that watch() queues.
-    x.fire(); x.A.end.watch();
-    await goesToB(x, 1, "redelivery throws again");
-    assert.deepEqual(x.callsA, [0, 0]);
-    x.A.end.dispose(); x.B.end.dispose();
-  } finally { c.off(); }
-};
-
-C.batonRedeliveryHeld = async (M) => {
-  const x = await two(M, (n) => { if (n === 1) throw new Error("job"); return true; });
-  x.mem.publish(0);
-  assert.throws(() => x.A.end.drain(), /job/);
-  x.mem.push(1);
-  x.fire(); x.A.end.watch();
-  await goesToB(x, 1, "redelivery returns true, inflight 1");
-  assert.deepEqual(x.callsA, [0, 0]);
-  x.A.end.dispose(); x.B.end.dispose();
-};
-
-// A wake lands on an end with a job to deliver again, and that handler keeps the thread: B is notified before it runs.
-// The queue of real waiters is asked inside the handler: a notify there finds nobody, or it finds B still asleep.
-C.batonBeforeRedelivery = async (M) => {
-  for (const inflight of [1, 2]) {
-    const what = "before a redelivery, inflight " + inflight;
-    let left = -1;
-    const x = await two(M, (n) => {
-      if (n === 1) throw new Error("job");
-      if (n === 2) left = Atomics.notify(x.mem.i32, EPOCH);
-      return true;                                // the job's place stays taken
-    }, inflight);
-    x.mem.publish(0);
-    assert.throws(() => x.A.end.drain(), /job/);
-    x.mem.push(1);
-    x.fire(); x.A.end.watch();
-    await until(() => x.callsA.length >= 2, "baton, " + what + ": the job runs again");
-    assert.equal(left, 0, "baton, " + what + ": nobody sleeps beside the job while the handler runs");
-    if (inflight === 1) {                         // no place left on A: the next job is for B
-      await goesToB(x, 1, what);
-      assert.deepEqual([x.callsA, x.callsB], [[0, 0], [1]], "baton, " + what + ": each job on its end");
-    } else {                                      // A has a place left: the next job is for either end
-      const ran = () => x.callsA.concat(x.callsB).filter((t) => t === 1).length;
-      await until(() => ran() > 0, "baton, " + what + ": the next job runs");
-      await nap();
-      assert.equal(ran(), 1, "baton, " + what + ": the next job ran once");
-      assert.equal(x.mem.i32[DEQ], x.mem.i32[ENQ], "baton, " + what + ": no job is left in the ring");
-    }
-    x.A.end.dispose(); x.B.end.dispose();
-  }
-};
-
-// The hand-over before a redelivery is cut short, at each of its calls: the job stays to be delivered again and has not
-// run, and the wake is still handed on. once: the next hand-over succeeds, in the same pass. Else every one is cut, and
-// the drain() by hand that comes then hands it on before the job runs.
-C.cutBeforeRedelivery = async (M) => {
-  for (const [name, index] of [["load", WAITERS], ["load", EPOCH], ["compareExchange", EPOCH], ["notify", EPOCH]]) {
-    for (const once of [true, false]) {
-      const what = "cut before a redelivery, " + name + " " + index + (once ? ", once: " : ", always: ");
-      let left = -1;
-      const x = await two(M, (n) => {
-        if (n === 1) throw new Error("job");
-        left = Atomics.notify(x.mem.i32, EPOCH);
-        return undefined;
-      });
-      const c = catching(), real = Atomics[name];
-      let cuts = 0;
+    await goesToB(x, 1, "cut at its first call");
+    await cutOnce("sub", x.mem.sab, WAITERS, async (fired, restore) => {
       try {
-        x.mem.publish(0);
-        assert.throws(() => x.A.end.drain(), /job/);
-        x.mem.push(1);
-        Atomics[name] = function (a, i, ...rest) {
-          if (a.buffer === x.mem.sab && i === index && !(once && cuts === 1)) { cuts++; throw new RangeError("cut"); }
-          return real.call(Atomics, a, i, ...rest);
-        };
         x.fire(); x.A.end.watch();
-        await until(() => c.got.length > 0, what + "the cut comes out");
-        await tick();
-        Atomics[name] = real;
-        assert.ok(once ? cuts === 1 : cuts > 1, what + "cuts: " + cuts);
-        assert.deepEqual(x.callsA, [0], what + "the job has not run again");
-        assert.equal(x.A.end.watching, false, what + "not watching");
-        if (once) await goesToB(x, 1, "cut once");
-        assert.equal(x.A.end.drain(1), 1, what + "the job is still there for a drain()");
-        if (!once) assert.equal(left, 0, what + "nobody sleeps beside the job while the handler runs");
-        await goesToB(x, 1, "cut");
-        assert.deepEqual([x.callsA, x.callsB], [[0, 0], [1]], what + "nothing is lost or run twice");
-        assert.equal(x.mem.owner(0), -1, what + "the job is marked");
-      } finally { Atomics[name] = real; c.off(); }
-      x.A.end.dispose(); x.B.end.dispose();
-    }
-  }
+        await until(() => c.got.length === 1, "cut wake: the cut comes out");
+      } finally { restore(); }
+      assert.ok(fired(), "cut wake: the cut fired");
+    });
+    await nap(5);
+    assert.deepEqual(x.callsA, [0, 0], "cut wake: the queued pass delivers the job again, once");
+    assert.equal(x.A.end.watching, true, "cut wake: still watching");
+    assert.equal(x.mem.owner(0), -1, "cut wake: the job is marked");
+    assert.deepEqual(x.callsB, [1], "cut wake: the other job ran once");
+  } finally { c.off(); x.A.end.dispose(); x.B.end.dispose(); }
 };
 
-// The claim of a job was cut short, then a wake for the next job lands: the wake goes on, the claim is completed
-// once (its cell is given back by one store), and both jobs run once. cut: the store on the cell, or the one on OWNER.
-C.batonBeforeCutClaim = async (M) => {
+// The claim of a job was cut short, then a wake for the next job lands: the claim is completed once (its cell is given
+// back by one store), and both jobs run once. cut: the store on the cell, or the one on OWNER.
+C.cutClaimThenWake = async (M) => {
   for (const cut of ["cell", "OWNER"]) {
-    const what = "baton, a claim cut at its " + cut + ": ";
-    let left = -1, cells = 0;
-    const x = await two(M, () => { left = Atomics.notify(x.mem.i32, EPOCH); return true; });
+    const what = "a claim cut at its " + cut + ", then a wake: ";
+    let cells = 0;
+    const x = await two(M, () => true);
     const real = Atomics.store, at = cut === "cell" ? CELLS : x.mem.ownerAt(0);
     let fired = false;
     x.mem.publish(0);
@@ -963,7 +883,6 @@ C.batonBeforeCutClaim = async (M) => {
       x.fire(); x.A.end.watch();
       await until(() => x.callsA.length === 1, what + "the job runs");
     } finally { Atomics.store = real; }
-    assert.equal(left, 0, what + "nobody sleeps beside the next job while the handler runs");
     await goesToB(x, 1, "a claim cut at its " + cut);
     assert.deepEqual([x.callsA, x.callsB], [[0], [1]], what + "each job runs once");
     assert.equal(cells, 1, what + "the cell is given back once");
@@ -1136,27 +1055,7 @@ C.manual = async (M) => {
   } finally { globalThis.SharedArrayBuffer = SAB; globalThis.Atomics = A; }
 };
 
-// --- 16 the wrap at 2^30 -------------------------------------------------------
-
-C.epochWrap = async (M) => {
-  const mem = forge(L4);
-  Atomics.store(mem.i32, EPOCH, M30 - 1);
-  const callsA = [], callsB = [];
-  const make = (calls) => {
-    const [a, b] = syncPair(true);
-    scriptMain(a, mem);
-    return M.end(b, L4, { onJob: (v, o, len, t) => { calls.push(t); } });
-  };
-  const A = make(callsA), B = make(callsB);
-  A.watch(); await until(() => mem.waiters() === 1, "epoch wrap: A asleep");
-  B.watch(); await until(() => mem.waiters() === 2, "epoch wrap: B asleep");
-  A.unwatch();
-  mem.publish(1);
-  Atomics.notify(mem.i32, EPOCH, 1);           // no bump: the only one is the baton's
-  await until(() => callsB.length === 1, "epoch wrap: the baton reaches B");
-  assert.equal(mem.i32[EPOCH], 0, "epoch wrap: 2^30 - 1 + 1 = 0");
-  A.dispose(); B.dispose();
-};
+// --- 16 the wrap at 2^30 (that of EPOCH is in mpmc.test.js: only main moves it) ---
 
 C.positionWrap = (M) => {
   const x = setup(M);
@@ -1407,15 +1306,17 @@ function stubWaits(sab, { queue, own }) {
 }
 
 // The budget is spent on re-looks alone: every wait of the woken end is made to answer "not-equal" (EPOCH moves
-// between the snapshot and waitAsync). Its turn is held back, and it leaves before the turn comes.
-C.debtOverTurn = async (M) => {
+// between the snapshot and waitAsync). Its turn is held back, and it leaves before the turn comes: the turn then does
+// nothing, beside a job in the ring. After dispose() two things hold that (not watching, no memory), so no mutant
+// below turns that row red alone.
+C.lateTurn = async (M) => {
   for (const how of ["unwatch", "dispose"]) {
     const x = await two(M);
     let forced = 0, forcing = true;
     const turns = [];
     const restore = stubWaits(x.mem.sab, {
       queue: (real, a) => {
-        if (forcing) { forced++; Atomics.store(a[0], EPOCH, a[2] + 1); }
+        if (forcing && forced < 200) { forced++; Atomics.store(a[0], EPOCH, a[2] + 1); }
         return real(...a);
       },
       own: (real, a) => {
@@ -1430,16 +1331,18 @@ C.debtOverTurn = async (M) => {
     try {
       Atomics.notify(x.mem.i32, EPOCH, 1);          // wakes A, the ring is empty
       x.fire();
-      await until(() => turns.length === 1, "debt, " + how + ": the pass took a turn");
+      await until(() => turns.length === 1, "late turn, " + how + ": the pass took a turn");
       forcing = false;
-      assert.ok(forced >= 127 && forced <= 128, "debt, " + how + ": re-looks before the turn: " + forced);
-      assert.equal(x.mem.waiters(), 1, "debt, " + how + ": only B sleeps");
-      x.mem.publish(1);                             // no wake: only the baton can bring B
+      assert.ok(forced >= 127 && forced <= 128, "late turn, " + how + ": re-looks before the turn: " + forced);
+      assert.equal(x.mem.waiters(), 1, "late turn, " + how + ": only B sleeps");
       if (how === "unwatch") x.A.end.unwatch(); else x.A.end.dispose();
-      await goesToB(x, 1, "after the budget, " + how);
-      turns[0]();
-      await nap(3);
-      assert.deepEqual(x.callsA, [], "debt, " + how + ": the turn that comes late does nothing");
+      x.mem.publish(1);                             // nobody is told
+      const spy = spyAtomics();
+      try { turns[0](); await nap(3); } finally { spy.restore(); }
+      assert.deepEqual(x.callsA, [], "late turn, " + how + ": it runs nothing");
+      assert.deepEqual(spy.ops.filter((o) => o.buffer === x.mem.sab), [], "late turn, " + how + ": it does not touch the queue");
+      x.mem.push(2);
+      await until(() => x.callsB.length === 2, "late turn, " + how + ": the other end has both jobs");
     } finally { restore(); }
     x.A.end.dispose(); x.B.end.dispose();
   }
@@ -1460,7 +1363,7 @@ C.replacedMemory = async (M) => {
     const touched = spy.ops.filter((o) => o.buffer === next.sab).map((o) => o.kind + o.index);   // before our own reads
     assert.equal(next.waiters(), 1, "replaced memory: WAITERS of the new memory is untouched");
     assert.equal(x.end.watching, true, "replaced memory: still watching");
-    assert.deepEqual(touched, [], "replaced memory: no pass and no baton on the new memory");
+    assert.deepEqual(touched, [], "replaced memory: no pass on the new memory");
   } finally { spy.restore(); }
   next.push(1);
   await until(() => x.calls.length === 1, "replaced memory: the new one still wakes it");
@@ -1562,31 +1465,6 @@ C.cutEndsWatch = async (M) => {
   assert.equal(y.end.watching, false, "cut drain: not watching");
   y.end.dispose();
 };
-// A wake that ended in no claim is handed on; a hand-over that was cut short is made again by unwatch().
-C.cutHandOver = async (M) => {
-  const x = setup(M, { onJob: () => true });
-  const c = catching(), real = Atomics.notify;
-  let notified = 0, fail = 0;
-  try {
-    x.end.watch();
-    await until(() => x.mem.waiters() === 1, "cut hand-over: asleep");
-    x.mem.publish(0);
-    assert.equal(x.end.drain(1), 1, "cut hand-over: the only place is taken");
-    Atomics.add(x.mem.i32, WAITERS, 1);        // another end asleep
-    Atomics.notify = function (a, i, n) {
-      if (a.buffer !== x.mem.sab) return real.call(Atomics, a, i, n);
-      // The first notify is the scripted main's, the next one is the hand-over.
-      if (++fail === 2) throw new RangeError("cut");
-      if (fail > 2) notified++;
-      return real.call(Atomics, a, i, n);
-    };
-    x.mem.push(1);
-    await until(() => c.got.length === 1, "cut hand-over: the cut comes out of the pass");
-    x.end.unwatch();
-    assert.equal(notified, 1, "cut hand-over: the wake is handed on by the next call");
-  } finally { Atomics.notify = real; c.off(); x.end.dispose(); }
-};
-
 C.waitThrows = async (M) => {
   const x = setup(M);
   const c = catching();
@@ -1604,29 +1482,6 @@ C.waitThrows = async (M) => {
   x.mem.push(1);
   await until(() => x.calls.length === 1, "waitAsync throws: and takes a job");
   x.end.dispose();
-};
-
-// A is woken with nothing to claim, its pass comes to arm and waitAsync throws there: the wake ended in no claim and the end
-// does not sleep again, so it is passed on: one notify on the queue's memory. Regression pin.
-C.batonWaitThrows = async (M) => {
-  const x = await two(M);
-  const c = catching();
-  let fail = true;
-  const restore = stubWaits(x.mem.sab, { queue: (real, a) => {
-    if (!fail) return real(...a);
-    fail = false;
-    throw new Error("no wait");
-  } });
-  try {
-    const spy = spyAtomics();
-    try {
-      x.fire();
-      await until(() => c.got.length === 1, "baton, wait throws: the error comes out");
-    } finally { spy.restore(); }
-    assert.equal(c.got[0].message, "no wait");
-    assert.equal(spy.ops.filter((o) => o.kind === "notify" && o.buffer === x.mem.sab).length, 1, "baton, wait throws: the wake is passed on");
-  } finally { restore(); c.off(); }
-  x.A.end.dispose(); x.B.end.dispose();
 };
 
 C.noOff = (M) => {
@@ -1697,51 +1552,28 @@ const TESTS = {
   armOrder: "10 the order of the steps of arm()",
   pushAtEveryStep: "10 a push at every step of arm()",
   sealAtEveryStep: "10 a seal at every step of arm()",
-  batonControl: "11 baton control: the end that slept first is woken",
-  batonFull: "11 baton: full by a drain() by hand",
-  batonUnwatched: "11 baton: unwatched",
-  batonDisposed: "11 baton: disposed",
-  batonEnded: "11 baton: ended by main",
-  batonThrownAgain: "11 baton: the redelivery throws again",
-  batonRedeliveryHeld: "11 baton: the redelivery returns true with inflight 1",
-  batonBeforeRedelivery: "11 baton: handed on before a job is delivered again",
-  cutBeforeRedelivery: "11 baton: the hand-over before a redelivery is cut short",
-  batonBeforeCutClaim: "11 baton: handed on before a claim that was cut short is completed",
+  wakeNotUsed: "11 a wake that the end cannot use: no claim, out of WAITERS, nobody woken, EPOCH untouched",
+  cutWake: "11 a wake cut at its first call, with a job to deliver again",
+  cutClaimThenWake: "11 a wake lands on a claim that was cut short",
   rewatch: "12 unwatch() then watch() while asleep reuses the wait",
   budget: "13 budget: at most 128 jobs in one task",
   dispose: "14 dispose(): no mark, left after the listeners",
   manual: "15 wake manual, no waitAsync, no shared memory",
-  epochWrap: "16 EPOCH wraps at 2^30",
   positionWrap: "16 positions wrap at 2^30",
   retention: "17 retention: ends disposed while asleep are collected",
   injection: "18 injection: a built worker runs ctx.mpmc on a thread",
   random: "19 a seeded random run",
-  debtOverTurn: "20 a budget spent on re-looks: unwatch() / dispose() before the turn still passes the baton",
+  lateTurn: "20 a budget spent on re-looks: the turn that comes after unwatch() / dispose() does nothing",
   replacedMemory: "21 the wake of a replaced memory only leaves its WAITERS",
   genWhileWatching: "22 a gen while watching queues a pass",
   disposeThrows: "23 dispose() with an off() or a left post that throws",
   cutEndsWatch: "U4c W2 a cut ends the watch in a pass and in drain()",
-  cutHandOver: "U4c W4 a hand-over of a wake that was cut short is made again",
   waitThrows: "24 a waitAsync that throws",
   noOff: "25 an on() that returns no off()",
   atOnceWake: "26 a turn where the private wait wakes at once",
 };
 
 // --- 27 to 36: rules whose broken variant passed every check above ---------------
-
-// The baton's bump of EPOCH is one atomic step and the notify does not depend on who won it: another bump (to 50)
-// lands between the load and the CAS. A's wake is a notify without a bump, so the first load of EPOCH is the baton's.
-C.batonAtomic = async (M) => {
-  const x = await two(M);
-  x.A.end.unwatch();
-  x.mem.publish(1);
-  Atomics.notify(x.mem.i32, EPOCH, 1);
-  const spy = spyAtomics({ n: 1, kind: "load", word: EPOCH, buffer: x.mem.sab, after: true, run: () => Atomics.store(x.mem.i32, EPOCH, 50) });
-  try { x.fire(); await until(() => spy.fired === 1, "baton atomic: the baton loads EPOCH"); await tick(); } finally { spy.restore(); }
-  assert.equal(x.mem.i32[EPOCH], 50, "baton atomic: the other's bump is not overwritten");
-  await goesToB(x, 1, "raced bump");
-  x.A.end.dispose(); x.B.end.dispose();
-};
 
 // Another worker claims position 0 between this end's look at the cell and its CAS, or between its load of DEQ and
 // its look at the cell: this end takes the job behind it, in the same drain().
@@ -1927,8 +1759,6 @@ C.sealedRests = async (M) => {
 };
 
 Object.assign(TESTS, {
-  batonWaitThrows: "37 waitAsync throws in a woken pass: the baton is passed on",
-  batonAtomic: "27 the baton's bump is one atomic step and always notifies",
   claimRaced: "28 a claim that another worker wins",
   ticketBeforeRelease: "29 the ticket is read before the cell is released",
   shortJob: "30 LENGTH below words",
@@ -1983,11 +1813,9 @@ for (const key of Object.keys(TESTS)) test(TESTS[key], T, () => C[key](LIVE));
 // ===========================================================================
 const LOOK = "if (((Atomics.load(h, 160 + ((p & mask) << 1)) - p - 1) << 2) >> 2 < 0) {";
 const HELD = "if (tix[j] === t) { marks[j] = h; who[j] = who[i]; drop(i); return true; }";
-const WOKE = "wv = null; owed = h; used = 0;";
+const WOKE = "Atomics.sub(h, 96, 1); if (mine) pass(); } catch (x) { if (mine && !due) watching = false; throw x; }";
 const MARK = "Atomics.store(marks[i], TW + (tix[i] & mask) * SW, -who[i]);";
-const BEFORE = "} else pay();";
 const RESUME = "if (full && watching && nheld < inflight) { queue(); full = false; }";
-const PAY = "var e = Atomics.load(h, 64);\n    Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64, 1);";
 
 const MUTANTS = [
   // 1 layout
@@ -2026,41 +1854,32 @@ const MUTANTS = [
   { id: "noSecondLook", check: "pushAtEveryStep", reason: /nobody sleeps beside it/, edits: [[LOOK, LOOK.replace("< 0) {", "< 0 || true) {")]] },
   { id: "waitersAfterLook", check: "pushAtEveryStep", reason: /nobody sleeps beside it/, edits: [["Atomics.add(h, 96, 1);\n    try {", "try {"], [LOOK, "var d0 = ((Atomics.load(h, 160 + ((p & mask) << 1)) - p - 1) << 2) >> 2;\n      Atomics.add(h, 96, 1);\n      if (d0 < 0) {"]] },
   { id: "stateNotRead", check: "sealAtEveryStep", reason: /sleeps on a sealed memory/, edits: [["if (Atomics.load(h, 128) !== 0) stop = true;", "if (false) stop = true;"]] },
-  // 11 baton, one case off each
-  { id: "batonOffFull", check: "batonFull", reason: /baton, full/, edits: [["used--; full = true; break;", "used--; full = true; owed = null; break;"]] },
-  { id: "batonOffUnwatched", check: "batonUnwatched", reason: /baton, unwatched/, green: ["batonThrownAgain"], edits: [[WOKE, "wv = null; owed = !watching && !over ? null : h; used = 0;"]] },
-  { id: "batonOffDisposed", check: "batonDisposed", reason: /baton, disposed/, edits: [[WOKE, "wv = null; owed = gone ? null : h; used = 0;"]] },
-  { id: "batonOffEnded", check: "batonEnded", reason: /baton, ended/, edits: [[WOKE, "wv = null; owed = over && !gone ? null : h; used = 0;"]] },
-  { id: "batonOffThrownAgain", check: "batonThrownAgain", reason: /redelivery throws again/, green: ["batonUnwatched"], edits: [[BEFORE, "} else owed = null;"]] },
-  { id: "batonOffRedeliveryHeld", check: "batonRedeliveryHeld", reason: /redelivery returns true/, edits: [[BEFORE, "} else owed = null;"]] },
-  // before a redelivery: not at all, behind the handler, behind the rest of a claim that was cut short
-  { id: "redeliveryKeepsDebt", check: "batonBeforeRedelivery", reason: /nobody sleeps beside the job/, green: ["batonThrownAgain", "batonRedeliveryHeld"], edits: [[BEFORE, "}"]] },
-  { id: "payAfterRedelivery", check: "batonBeforeRedelivery", reason: /nobody sleeps beside the job/, green: ["batonThrownAgain", "batonRedeliveryHeld"], edits: [[BEFORE, "}"], ["run(i); thrown = -1;                  // last", "run(i); thrown = -1; pay(); // last"]] },
-  // only when no place is left: beside a sleeper, at inflight 2, the job stays while the handler runs
-  { id: "payIfFull", check: "batonBeforeRedelivery", reason: /inflight 2: nobody sleeps beside the job/, green: ["batonThrownAgain", "batonRedeliveryHeld"], edits: [[BEFORE, "} else if (nheld === inflight) pay();"]] },
-  { id: "cutClaimKeepsDebt", check: "batonBeforeCutClaim", reason: /nobody sleeps beside the next job/, green: ["batonBeforeRedelivery"], edits: [[BEFORE, "} else if (cellp === -1) pay();"]] },
-  { id: "payForgetsTheJob", check: "cutBeforeRedelivery", reason: /still there for a drain/, green: ["batonBeforeRedelivery"], edits: [[BEFORE, "} else { thrown = -1; pay(); }"]] },
+  // 11 a wake that is not used
+  { id: "wakeHandedOn", check: "wakeNotUsed", reason: /free: an end wakes nobody/, edits: [[WOKE, "Atomics.notify(h, 64, 1); " + WOKE]] },
+  { id: "endBumpsEpoch", check: "wakeNotUsed", reason: /free: an end does not write EPOCH/, edits: [[WOKE, "Atomics.add(h, 64, 1); " + WOKE]] },
+  { id: "overStaysCounted", check: "wakeNotUsed", reason: /disposed: WAITERS/, edits: [[WOKE, "if (!over) " + WOKE]] },
+  { id: "wakeWatchesAgain", check: "wakeNotUsed", reason: /unwatched: what A claims/, edits: [[WOKE, "if (!over) watching = true; " + WOKE]] },
+  { id: "wokenFullForgotten", check: "wakeNotUsed", reason: /full: a free place, and the watch goes on/, edits: [["used--; full = true; break;", "used--; break;"]] },
+  { id: "wokeAlwaysStops", check: "cutWake", reason: /the queued pass delivers the job again/, edits: [[WOKE, WOKE.replace("mine && !due", "mine")]] },
+  { id: "cellBackTwice", check: "cutClaimThenWake", reason: /given back once/, edits: [["(cellp + cap) & 0x3FFFFFFF); cellp = -2; }", "(cellp + cap) & 0x3FFFFFFF); }"]] },
   { id: "noRewatch", check: "rewatch", reason: /still 1 outstanding wait/, edits: [["(wv !== null || arm())", "arm()"]] },
   { id: "noBudget", check: "budget", reason: /at most 128/, edits: [["if (used === 128)", "if (used === -1)"]] },
   { id: "turnOnEpoch", check: "budget", reason: /notifies nothing on the queue/, edits: [["Atomics.waitAsync(cell, 0, 0).value.then(turned);\n      Atomics.notify(cell, 0, 1);", "Atomics.waitAsync(i32, 64, Atomics.load(i32, 64)).value.then(turned);\n      Atomics.notify(i32, 64, 1);"]] },
   { id: "leaveMarks", check: "dispose", reason: /no mark/, edits: [["if (tix[i] !== -1) drop(i);", "if (tix[i] !== -1) finish(i);"]] },
   // 16 the wrap
-  { id: "epochNotWrapped", check: "epochWrap", reason: /epoch wrap/, edits: [["(e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64, 1);", "(e + 1) | 0);\n    Atomics.notify(h, 64, 1);"]] },
   { id: "claimNotWrapped", check: "positionWrap", reason: /position wrap/, edits: [["var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);", "var q = Atomics.compareExchange(h, 0, p, (p + 1) | 0);"]] },
   { id: "releaseNotWrapped", check: "positionWrap", reason: /position wrap/, edits: [["(cellp + cap) & 0x3FFFFFFF)", "(cellp + cap) | 0)"]] },
-  { id: "debtDroppedAtTurn", check: "debtOverTurn", reason: /after the budget/, edits: [["later = true; turn(); break;", "later = true; owed = null; turn(); break;"]] },
-  { id: "oldWakeCountsAsNew", check: "replacedMemory", reason: /WAITERS of the new memory/, edits: [["var mine = wv === h;", "var mine = true, now2 = wv === h ? h : i32;"], ["if (mine) { wv = null; owed = h; used = 0; }", "if (mine) { wv = null; owed = now2; used = 0; }"]] },
+  { id: "relookNotCounted", check: "lateTurn", reason: /the pass took a turn/, edits: [["used++;\n        s = step();", "s = step(); if (s === 1) used++;"]] },
+  { id: "lateTurnWatches", check: "lateTurn", reason: /late turn, unwatch: it runs nothing/, edits: [["if (own) defer(); else { turning = false; used = 0; pass(); }", "if (own) defer(); else { turning = false; used = 0; if (!over) watching = true; pass(); }"]] },
+  { id: "oldWakeCountsAsNew", check: "replacedMemory", reason: /WAITERS of the new memory/, edits: [["var mine = wv === h;", "var mine = true;"]] },
   { id: "noQueueOnGen", check: "genWhileWatching", reason: /without drain/, edits: [["if (watching) queue();", ""]] },
   { id: "offThrowEscapes", check: "disposeThrows", reason: /the other listeners are off/, edits: [["try { f(); } catch (x) { if (err === null) err = { x: x }; }", "f();"]] },
   { id: "waitersKeptOnThrow", check: "waitThrows", reason: /WAITERS is back/, edits: [["} catch (x) { Atomics.sub(h, 96, 1); watching = false; throw x; }", "} catch (x) { watching = false; throw x; }"]] },
-  { id: "batonOffWaitThrows", check: "batonWaitThrows", reason: /wake is passed on/, edits: [["} catch (x) { Atomics.sub(h, 96, 1); watching = false; throw x; }", "} catch (x) { Atomics.sub(h, 96, 1); watching = false; owed = null; throw x; }"]] },
   { id: "noOffAccepted", check: "noOff", reason: /a clear error/, edits: [["if (typeof off !== \"function\") throw new Error(P + \" needs a ctx whose on()", "if (false) throw new Error(P + \" needs a ctx whose on()"]] },
   { id: "noAtOnceDetection", check: "atOnceWake", reason: /at most 128 jobs in one task/, edits: [["if (own) defer(); else { turning = false; used = 0; pass(); }", "turning = false; used = 0; pass();"]] },
   // 17 retention
   { id: "sealWithoutNotify", check: "retention", reason: /tracker\.size\(\) after 50/, edits: [["(e + 1) & 0x3FFFFFFF);\n    Atomics.notify(h, 64);", "(e + 1) & 0x3FFFFFFF);"]] },
   // 27 to 36
-  { id: "payOnlyIfCasWon", check: "batonAtomic", reason: /raced bump: the job runs on the other end/, edits: [[PAY, "var e = Atomics.load(h, 64);\n    if (Atomics.compareExchange(h, 64, e, (e + 1) & 0x3FFFFFFF) === e) Atomics.notify(h, 64, 1);"]] },
-  { id: "payLoadStore", check: "batonAtomic", reason: /bump is not overwritten/, edits: [[PAY, PAY.replace("compareExchange(h, 64, e,", "store(h, 64,")]] },
   { id: "claimStaleIsEmpty", check: "claimRaced", reason: /before the load: the other's job is not run/, edits: [["if (d > 0) { p = Atomics.load(h, 0); continue; }\n      var q = ", "if (d > 0) return -1;\n      var q = "]] },
   { id: "claimCasLostIsEmpty", check: "claimRaced", reason: /before the compareExchange: the other's job is not run/, edits: [["if (q !== p) { p = q; continue; }\n      var t = h[c + 1];", "if (q !== p) return -1;\n      var t = h[c + 1];"]] },
   { id: "claimCasIgnored", check: "claimRaced", reason: /before the compareExchange: the other's job is not run/, edits: [["if (q !== p) { p = q; continue; }\n      var t = h[c + 1];", "var t = h[c + 1];"]] },
@@ -2074,9 +1893,8 @@ const MUTANTS = [
   { id: "usedPerPass", check: "budgetOverPasses", reason: /exactly 128 jobs, then the rest, before the thread is given back/, edits: [["full = false;\n    try {\n      while", "full = false; used = 0;\n    try {\n      while"]] },
   { id: "drainReentrant", check: "drainInOnJob", reason: /0 with places free/, edits: [["if (running) return 0;", ""]] },
   { id: "sealedSpins", check: "sealedRests", reason: /no spinning/, edits: [["if (Atomics.load(h, 128) !== 0) stop = true;", "if (Atomics.load(h, 128) !== 0) stop = false;"]] },
-  { id: "cutPassWatches", check: "cutEndsWatch", reason: /cut pass: not watching/, edits: [["    } catch (x) { watching = false; throw x; }\n    finally", "    }\n    finally"], ["try { if (missed !== null) again(); if (!turning) pass(); } catch (x) { if (!due) watching = false; throw x; }", "if (missed !== null) again(); if (!turning) pass();"], ["try { if (own) defer(); else { turning = false; used = 0; pass(); } } catch (x) {\n      turning = false; if (!due) watching = false;\n      throw x;\n    }", "if (own) defer(); else { turning = false; used = 0; pass(); }"], ["try { Atomics.sub(h, 96, 1); if (mine) pass(); } catch (x) { if (mine && !due) watching = false; throw x; }", "Atomics.sub(h, 96, 1); if (mine) pass();"]] },
+  { id: "cutPassWatches", check: "cutEndsWatch", reason: /cut pass: not watching/, edits: [["    } catch (x) { watching = false; throw x; }\n  }\n  function queue", "    } finally { }\n  }\n  function queue"], ["try { if (missed !== null) again(); if (!turning) pass(); } catch (x) { if (!due) watching = false; throw x; }", "if (missed !== null) again(); if (!turning) pass();"], ["try { if (own) defer(); else { turning = false; used = 0; pass(); } } catch (x) {\n      turning = false; if (!due) watching = false;\n      throw x;\n    }", "if (own) defer(); else { turning = false; used = 0; pass(); }"], ["try { Atomics.sub(h, 96, 1); if (mine) pass(); } catch (x) { if (mine && !due) watching = false; throw x; }", "Atomics.sub(h, 96, 1); if (mine) pass();"]] },
   { id: "cutDrainWatches", check: "cutEndsWatch", reason: /cut drain: not watching/, edits: [["catch (x) { if (thrown !== -1) watching = false; throw x; }", "catch (x) { throw x; }"]] },
-  { id: "payClearsFirst", check: "cutHandOver", reason: /handed on by the next call/, edits: [["if (Atomics.load(h, 96) === 0) { owed = null; return; }", "owed = null;\n    if (Atomics.load(h, 96) === 0) return;"]] },
   { id: "leftNotOwed", check: "disposeThrows", reason: /posts what is missing/, edits: [["catch (x) { gone = false;", "catch (x) {"]] },
 ];
 

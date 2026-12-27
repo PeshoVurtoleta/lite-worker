@@ -61,6 +61,8 @@
 //   owner     main found OWNER 0 in a sealed memory, and nobody is claiming that slot
 //   range     a position or EPOCH has left [0, 2^30)
 //   waiters   WAITERS is not the number of waits
+//   unwoken   a job lies in the ring, main is in no operation, and nobody has notified the wait of a
+//             watching worker that has a place for it. Judged behind every step, not only at rest
 //   asleep    a watching worker rests beside a job it has a place for, or a wait outlives its memory
 //   notarmed  a watching worker rests, and does not wait
 //   watching  `watching` is not what the calls made it
@@ -72,10 +74,11 @@
 //   endless   an order that does not come to rest
 //
 // What this tier cannot see:
-// 1. Three sleepers and long mixes, in every order. end3 and turn3 are walked with at most 2
-//    forced switches, and only by --long. unwArm is not finished after 14,000,000 states, with 3
-//    switches or with 2: it is in neither, and runs with --only. A baton that loses a bump needs
-//    such mixes, so its variants belong into scripted orders of another file.
+// 1. Time. A worker whose thread is busy is one that takes no step while others do. The walk has
+//    all such orders, but none of them says how long a job waited. Of the verdicts on sleeping
+//    only `unwoken` is judged before all is quiet: each free worker is woken for a job, whoever else is busy. That it then
+//    runs the job while another thread is blocked: test/mpmc-wake.test.js, on real threads.
+//    Long mixes are not walked in every order either: see the rows with `bound`.
 // 2. Weak memory is covered only through "no race, so sequentially consistent", and the race
 //    clocks see only the orders of the rows here.
 // 3. Recovery IS walked: a terminated worker, one that leaves, two losses, a job held over a
@@ -90,6 +93,9 @@
 // 4. Browsers, real wakes and their timing, an engine that wakes inside notify(), a post() that
 //    delivers inside itself, f64, a capacity above 4, more than two words, V8's compiled code.
 // 5. What one thread does alone (return values, option checks): the unit tests own that.
+// 6. That a recovery that fails wakes the others (`rouse(old)` in recover()): no order gets
+//    a verdict without it, only the pins of five owed rows move. They need it only for a wake that a push() owes, so behind the stack limit:
+//    test/mpmc-recovery.test.js has it.
 
 import { Worker as NodeWorker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { readFileSync, realpathSync } from "node:fs";
@@ -129,7 +135,7 @@ const JOB = "job";                                      // the message of an err
 // ---------------------------------------------------------------------------
 const UP1 = "0M 1M 01 ~", UP2 = "0M 1M 2M 01 02 ~", UP3 = "0M 1M 2M 3M 01 02 03 ~";
 const LAST = 0x3FFFFFFF;                                // the last position before the wrap
-const DEQ = "CAS lost on DEQ", EPOCH = "CAS lost on EPOCH", NE = "not-equal", BACK = "taken back", OWN0 = "owner 0";
+const DEQ = "CAS lost on DEQ", NE = "not-equal", BACK = "taken back", OWN0 = "owner 0";
 const AGAIN = "re-issued", KEPT = "kept", LATEW = "late waker", TWO = "second result";
 
 export const ROWS = {
@@ -142,23 +148,29 @@ export const ROWS = {
   held: { cap: 2, workers: 1, setup: UP1, p: ["PP", "DN"], how: "hu", tier: "all" },
   look: { cap: 2, workers: 1, setup: UP1 + " 0P 0P", p: ["PP", "D"], look: true, tier: "all", need: ["FULL"] },
   wrap: { cap: 2, workers: 2, at: LAST, setup: UP2, p: ["PP", "D", "D"], tier: "all", need: [DEQ] },
-  // --- going to sleep, the wake, the baton
+  // --- going to sleep, the wake of all
   arm: { cap: 2, workers: 1, setup: UP1, p: ["P", "W"], tier: "all", need: [NE, "woken"] },
   arm2: { cap: 2, workers: 2, setup: UP2 + " 1W ~", p: ["P", "", "W"], tier: "all", need: [DEQ, NE] },
   asleep: { cap: 2, workers: 1, setup: UP1 + " 1W ~", p: ["PP", ""], tier: "all", need: [NE, "woken"] },
-  asleep2: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["PP", "", ""], long: "all", need: [DEQ, NE] },
-  wrapW: { cap: 2, workers: 2, at: LAST, setup: UP2 + " 1W 2W ~", p: ["PP", "", ""], long: "all", need: [DEQ, NE] },
+  // Left out: orders with more than 3 forced switches, and in wrapW with more than 2. The walk of
+  // all of them does not end in ten minutes. unw and unww have one job, two sleepers, every order.
+  asleep2: { cap: 2, workers: 2, bound: 3, setup: UP2 + " 1W 2W ~", p: ["PP", "", ""], long: "all", need: [DEQ, NE] },
+  wrapW: { cap: 2, workers: 2, bound: 2, at: LAST, setup: UP2 + " 1W 2W ~", p: ["PP", "", ""], long: "all", need: [DEQ, NE] },
+  // Three sleepers, one job. Left out in `three`: orders with more than 2 forced switches.
+  three: { cap: 2, workers: 3, bound: 2, setup: UP3 + " 1W 2W 3W ~", p: ["P", "", "", ""], tier: "all", need: [DEQ, "woken"] },
+  threeAll: { cap: 2, workers: 3, setup: UP3 + " 1W 2W 3W ~", p: ["P", "", "", ""], long: "all", need: [DEQ, "woken"] },
   unw: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["P", "U", ""], tier: "all", need: ["woken"] },
   unww: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["P", "UW", ""], tier: "all", need: [DEQ] },
-  unwArm: { cap: 4, workers: 2, bound: 3, setup: UP2 + " 1W ~ 0P", p: ["PP", "U", "W"] },
   unwArm2: { cap: 2, workers: 2, setup: UP2 + " 1W ~", p: ["P", "U", "W"], long: "all", need: [DEQ, NE] },
-  byhand: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["PP", "D", ""], how: "hh", tier: "all", need: [DEQ, EPOCH, NE] },
-  // The other one sleeps first: the worker that drains by hand and is full gets the second wake.
+  // One of the two that are woken drains by hand, and has no place for the second job.
   byhand2: { cap: 2, workers: 2, setup: UP2 + " 2W 1W ~", p: ["PP", "D", ""], how: "hh", tier: "all", need: [DEQ, NE] },
   // --- how a job ends
   thr: { cap: 2, workers: 1, setup: UP1 + " 1W ~", p: ["PP", "W"], how: "tu", tier: "all", need: ["throw", "a throw left"] },
-  thr2: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["PP", "W", ""], how: "Tu", tier: "all", need: ["throw", "a throw left", EPOCH] },
+  thr1: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["P", "W", ""], how: "t", tier: "all", need: ["throw", "a throw left", DEQ] },
+  thrT: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["P", "W", ""], how: "T", tier: "all", need: ["throw", "a throw left", DEQ] },
+  thr2: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["PP", "W", ""], how: "Tu", long: "all", need: ["throw", "a throw left", DEQ, NE] },
   hold: { cap: 2, workers: 1, setup: UP1 + " 1W ~", p: ["PP", "N"], how: "hu", tier: "all", need: [NE] },
+  holdD: { cap: 2, workers: 1, setup: UP1 + " 1W ~", p: ["PP", "DN"], how: "hu", tier: "all", need: [NE] },
   inner: { cap: 2, workers: 1, setup: UP1, p: ["PP", "W"], how: "dd", tier: "all", need: [NE] },
   // --- the handshake, the ends, the budget of a pass
   shake: { cap: 2, workers: 1, setup: "0M", p: ["1P", "MW"], tier: "all", need: [NE] },
@@ -166,10 +178,11 @@ export const ROWS = {
   endD: { cap: 2, workers: 1, setup: UP1 + " 0P", p: ["PX", "D"], tier: "all", need: [DEQ, BACK] },
   endW: { cap: 2, workers: 1, setup: UP1 + " 1W ~", p: ["PX", ""], tier: "all", need: [DEQ, NE, BACK] },
   endA: { cap: 2, workers: 2, setup: UP2 + " 2W ~", p: ["X", "W", ""], tier: "all", need: [NE] },
-  end3: { cap: 2, workers: 3, bound: 2, setup: UP3 + " 1W 2W 3W ~ 0P", p: ["X", "U", "", ""], long: "all", need: [DEQ, EPOCH] },
-  leave: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["P", "X", ""], tier: "all", need: [OWN0, EPOCH, BACK, AGAIN] },
+  end3: { cap: 2, workers: 3, setup: UP3 + " 1W 2W 3W ~", p: ["X", "U", "", ""], long: "all", need: ["woken"] },
+  leave: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["P", "X", ""], tier: "all", need: [OWN0, BACK, AGAIN] },
   turn: { cap: 2, workers: 1, small: 1, setup: UP1 + " 0P", p: ["P", "W"], tier: "all", need: ["turn"] },
-  turn3: { cap: 4, workers: 3, small: 1, bound: 2, setup: UP3 + " 1W 3W ~ 0P", p: ["P", "U", "d", ""], long: "all", need: [DEQ, EPOCH] },
+  // Left out: orders with more than 2 forced switches. turnU has two workers and every order.
+  turn3: { cap: 4, workers: 3, small: 1, bound: 2, setup: UP3 + " 1W 3W ~", p: ["P", "U", "d", ""], long: "all", need: ["turn", DEQ] },
   turnU: { cap: 4, workers: 2, small: 1, setup: UP2 + " 1W 2W ~", p: ["P", "dU", ""], tier: "all", need: ["turn"] },
   turnX: { cap: 4, workers: 2, small: 1, setup: UP2 + " 1W 2W ~", p: ["P", "dX", ""], long: "all", need: ["turn", OWN0] },
   // --- recovery: a worker is terminated beside one that lives
@@ -178,7 +191,10 @@ export const ROWS = {
   dieUsed: { cap: 2, workers: 2, setup: UP2 + " 0P 0P 2D ~ 0P 0P", p: ["a", "d", ""], tier: "all", need: [OWN0, BACK, AGAIN, DEQ] },
   dieD: { cap: 2, workers: 2, setup: UP2 + " 0P 0P", p: ["a", "d", "D"], scrib: true, tier: "stop", long: "all", need: [OWN0, BACK, AGAIN, TWO] },
   dieS: { cap: 2, workers: 2, setup: UP2 + " 2W ~ 0P 0P", p: ["a", "d", ""], scrib: true, long: "all", need: [OWN0, BACK, AGAIN] },
-  dieW: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["Pa", "", ""], tier: "stop", long: "all", need: [OWN0, LATEW, AGAIN] },
+  // Who sleeps when W1 is terminated: the one that lives, W1 itself, both.
+  dieW1: { cap: 2, workers: 2, setup: UP2 + " 2W ~", p: ["Pa", "d", ""], tier: "stop", long: "all", need: [OWN0, LATEW, AGAIN, NE] },
+  dieW2: { cap: 2, workers: 2, setup: UP2 + " 1W ~", p: ["Pa", "", "d"], tier: "stop", long: "all", need: [OWN0, AGAIN] },
+  dieW: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["Pa", "", ""], long: "all", need: [OWN0, LATEW, AGAIN, NE] },
   dieP: { cap: 2, workers: 2, setup: UP2 + " 0P", p: ["aP", "d", "D"], scrib: true, tier: "all", need: [OWN0, AGAIN] },
   dieLate: { cap: 2, workers: 2, setup: UP2 + " 0P 0P", p: ["a", "d", "d"], late: true, tier: "stop", long: "all", need: [OWN0, AGAIN, TWO] },
   dieX: { cap: 2, workers: 2, setup: UP2 + " 2W ~ 0P", p: ["aX", "d", ""], long: "all", need: [OWN0, LATEW] },
@@ -203,7 +219,11 @@ export const ROWS = {
   leftS: { cap: 2, workers: 2, setup: UP2 + " 0P", p: ["P", "dXN", "d"], how: "su", tier: "all", need: [OWN0, AGAIN] },
   leftG: { cap: 2, workers: 2, setup: UP2 + " 0P 0P", p: ["", "dX", "d"], how: "su", most: 0, tier: "all", need: [OWN0, AGAIN] },
   // --- a recovery that is owed (its allocation failed), maxReissues, the wrap
-  owedW: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["Pa", "", ""], failAt: 2, tier: "all", need: ["no memory"] },
+  // The same three, and both without a push.
+  owedW1: { cap: 2, workers: 2, setup: UP2 + " 2W ~", p: ["Pa", "", ""], failAt: 2, tier: "all", need: ["no memory", LATEW] },
+  owedW2: { cap: 2, workers: 2, setup: UP2 + " 1W ~", p: ["Pa", "", ""], failAt: 2, tier: "all", need: ["no memory", OWN0] },
+  owedWW: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["a", "", ""], failAt: 2, tier: "all", need: ["no memory", LATEW] },
+  owedW: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["Pa", "", ""], failAt: 2, long: "all", need: ["no memory", LATEW, OWN0] },
   owedP: { cap: 2, workers: 2, setup: UP2 + " 0P 0P", p: ["aP", "d", "d"], failAt: 2, tier: "stop", long: "all", need: ["no memory", "FULL"] },
   owedX: { cap: 2, workers: 2, setup: UP2 + " 0P", p: ["aX", "d", "d"], failAt: 2, tier: "all", need: ["no memory"] },
   given: { cap: 2, workers: 2, setup: UP2 + " 0P 0P", p: ["a", "d", "d"], most: 0, tier: "all", need: ["given", OWN0] },
@@ -214,18 +234,21 @@ export const ROWS = {
 // in silence fails on it. The numbers belong to one text: see PINS_MOVED.
 const PINS = {
   push1: [29, 736], push2: [497, 16590], claim2: [216, 7051], lap: [39, 715], lap2: [228, 3999], held: [5, 170],
-  look: [39, 866], wrap: [497, 16590], arm: [30, 1130], arm2: [860, 61154], asleep: [100, 4545], unw: [4, 121],
-  unww: [58, 3804], byhand: [162, 5281], byhand2: [336, 16654], thr: [104, 4798], thr2: [440, 18562], hold: [103, 4687], inner: [1891, 89930],
-  shake: [346, 14322], shake2: [2051, 130740], endD: [74, 2209], endW: [26, 963], endA: [205, 5474],
-  leave: [720, 68202], turn: [92, 4790], turnU: [16, 465], die: [106, 1266], dieUsed: [106, 1266], oldMark: [60, 3165], "dieD/stop": [1677, 53793],
-  "dieW/stop": [106, 3276], dieP: [670, 36387], "dieLate/stop": [796, 21656], dieArm1: [6, 229],
-  "spawn/stop": [436, 15537], kept: [176, 3164], again: [40, 837], keptP: [153, 8368], keptS: [142, 8020],
-  gen3: [432, 27645], left: [70, 2339], leftN: [6, 653], leftS: [122, 7913], leftG: [64, 1731], owedW: [937, 11841],
+  look: [39, 866], wrap: [497, 16590], arm: [30, 1130], arm2: [1208, 92372], asleep: [100, 4545], three: [828, 79975],
+  unw: [110, 8171], unww: [396, 31228], byhand2: [1031, 53391], thr: [104, 4786], thr1: [80, 4479], thrT: [34, 1143],
+  hold: [103, 4687], holdD: [419, 19138],
+  inner: [1891, 89930], shake: [346, 14322], shake2: [2051, 130740], endD: [74, 2209], endW: [26, 931],
+  endA: [75, 2056], leave: [1414, 82637], turn: [92, 4790], turnU: [400, 36326], die: [106, 1266], dieUsed: [106, 1266],
+  "dieD/stop": [1677, 53793], "dieW1/stop": [524, 24912], "dieW2/stop": [376, 9637], dieP: [670, 36387],
+  "dieLate/stop": [796, 21656], dieArm1: [6, 228], "spawn/stop": [436, 15537], kept: [176, 3164], again: [40, 837],
+  keptP: [153, 8368], keptS: [142, 8020], oldMark: [60, 3165], gen3: [432, 27645], left: [70, 2339], leftN: [6, 653],
+  leftS: [122, 7913], leftG: [64, 1731], owedW1: [16, 524], owedW2: [180, 580], owedWW: [48, 493],
   "owedP/stop": [812, 38624], owedX: [175, 4362], given: [4509, 89942], "wrapG/stop": [708, 17882],
-  asleep2: [5715, 496618], wrapW: [5715, 496618], unwArm2: [1326, 91437], end3: [37869, 2722300],
-  turn3: [13178, 2122601], turnX: [1300, 128523], dieD: [7607, 209934], dieS: [34780, 1692604], dieW: [5694, 143892],
-  dieLate: [5789, 155137], dieX: [12723, 517909], dieArm: [16088, 707713], spawn: [4616, 169523], two: [61511, 5321774],
-  twoW: [4710, 433667], leftA: [10512, 1520270], owedP: [4793, 133462], wrapG: [4509, 96452],
+  asleep2: [44284, 3802201], wrapW: [6696, 485488], threeAll: [14472, 2009225], unwArm2: [1337, 110928],
+  thr2: [6268, 428880], end3: [4704, 243283], turn3: [461, 82429], turnX: [6236, 385242], dieD: [7607, 209934],
+  dieS: [34780, 1681974], dieW1: [980, 43682], dieW2: [2263, 38099], dieW: [76849, 2175961], dieLate: [5789, 155137],
+  dieX: [12723, 509372], dieArm: [16088, 697465], spawn: [4616, 169523], two: [61511, 5321774], twoW: [4710, 431239],
+  leftA: [10512, 1520270], owedW: [114462, 1626680], owedP: [4793, 133462], wrapG: [4509, 96452],
 };
 const PINS_MOVED = "No order of this row got a verdict, its race clocks compared something and every mark in `need` was reached; nothing else was" +
   " checked, and the number of orders is not the pinned one. If mpmc() was changed on purpose, find out why each number moved, then run this file" +
@@ -234,6 +257,7 @@ const PINS_MOVED = "No order of this row got a verdict, its race clocks compared
 // ---------------------------------------------------------------------------
 // CONTROLS. One fault each, on the cheapest row that shows it, with the verdict it must get.
 // An anchor must be found exactly once. mode: "all" (the default) or "stop", as for a row.
+// rest: without the verdict `unwoken`, which comes first wherever a job lies beside a sleeper.
 // ---------------------------------------------------------------------------
 const CLAIM_CAS = "var q = Atomics.compareExchange(h, 0, p, (p + 1) & 0x3FFFFFFF);";
 const PUT_CELL = "h[c + 1] = cur[s];\n      Atomics.store(h, c, (p + 1) & 0x3FFFFFFF);";
@@ -242,6 +266,8 @@ const PUSH_DONE = "      use[s] = (use[s] + 1) & useMask;\n";
 const REL = "Atomics.store(h, 160 + ((cellp & mask) << 1), (cellp + cap) & 0x3FFFFFFF);";
 const ALIVE = "if (alive.has(w)) {", HELD_AGAIN = "if (tix[j] === t) { marks[j] = h; who[j] = who[i]; drop(i); return true; }";
 const LEFT = "    const had = m.w !== 0;\n    lose(m, false);\n", TELL_ALL = "        all.forEach((e) => { tell(e, errs); });";   // the indent: mode "transfer" has the same words
+
+const WAKE_ALL = "Atomics.notify(h, 64);\n    }\n    return true;", WAKE_ONE = "Atomics.notify(h, 64, 1);\n    }\n    return true;";
 
 export const CONTROLS = [
   // --- races
@@ -290,20 +316,22 @@ export const CONTROLS = [
       ["var lens = new Int32Array(inflight), who = new Int32Array(inflight);", "var lens = new Int32Array(inflight + 1), who = new Int32Array(inflight + 1);"],
       ["if (n === inflight) return 3;", "if (n > inflight) return 3;"]] },
   // --- sleeping
-  { id: "noSecondLook", row: "arm", want: "asleep", why: "no look at the ring between WAITERS + 1 and the wait",
+  { id: "noSecondLook", row: "arm", want: "unwoken", why: "no look at the ring between WAITERS + 1 and the wait",
     edits: [["if (((Atomics.load(h, 160 + ((p & mask) << 1)) - p - 1) << 2) >> 2 < 0) {", "if (true) {"]] },
-  { id: "wakeFirst", row: "arm", want: "asleep", why: "push() looks at WAITERS before the job is out",
+  { id: "wakeFirst", row: "arm", want: "unwoken", why: "push() looks at WAITERS before the job is out",
     edits: [["    const h = i32;\n    let p = Atomics.load(h, 32);", "    const h = i32; let w0 = 0;\n    let p = Atomics.load(h, 32);"],
       ["      h[c + 1] = cur[s];\n", "      h[c + 1] = cur[s];\n      w0 = Atomics.load(h, 96);\n"],
       ["if (Atomics.load(h, 96) !== 0) {\n      const e", "if (w0 !== 0) {\n      const e"]] },
-  { id: "payNever", row: "unw", want: "asleep", why: "a worker that stops watching keeps the wake it got",
-    edits: [["    var h = owed;\n", "    var h = null;\n"]] },
+  { id: "wakeOne", row: "unw", want: "unwoken", why: "a push wakes one sleeper",
+    edits: [[WAKE_ALL, WAKE_ONE]] },
+  { id: "wakeTwo", row: "three", want: "unwoken", why: "a push wakes two sleepers",
+    edits: [[WAKE_ALL, WAKE_ONE.replace("1", "2")]] },
+  { id: "wakeOneRest", row: "unw", rest: true, want: "asleep", why: "the same, judged at rest only",
+    edits: [[WAKE_ALL, WAKE_ONE]] },
+  { id: "wakeOneFull", row: "byhand2", rest: true, want: "asleep", why: "the same: the one that is woken is full",
+    edits: [[WAKE_ALL, WAKE_ONE]] },
   { id: "noRouse", row: "dieW", mode: "stop", want: "asleep", why: "seal() wakes nobody, so a wait is left on the old memory",
     edits: [["    }\n    rouse(h);\n", "    }\n"]] },
-  { id: "owedSilent", row: "owedW", mode: "stop", want: "asleep", why: "a recovery that fails does not make the others look again",
-    edits: [["try { rouse(old); }", "try { }"]] },
-  { id: "fullKeepsBaton", row: "byhand2", want: "asleep", why: "a worker that is full forgets the wake it cannot use",
-    edits: [["if (s === 3) { used--; full = true; break; }", "if (s === 3) { used--; full = true; owed = null; break; }"]] },
   { id: "passOnce", row: "arm", want: "notarmed", why: "a pass ends behind its first job, and does not wait",
     edits: [["if (s === 0 && (wv !== null || arm())) break;", "if (s !== 0 || wv !== null || arm()) break;"]] },
   { id: "notEqualKeepsWaiters", row: "arm", want: "waiters", why: "a wait that did not start stays counted",
@@ -314,7 +342,7 @@ export const CONTROLS = [
     edits: [["if (Atomics.load(h, 128) !== 0) stop = true;", "if (Atomics.load(h, 128) !== 0) stop = false;"]] },
   { id: "throwKeepsWatch", row: "thr", want: "watching", why: "watch() goes on behind a job that threw",
     edits: [["if (!ok) { watching = false; if (tix[i] === t) thrown = i; }", "if (!ok) { if (tix[i] === t) thrown = i; }"],
-      ["} catch (x) { watching = false; throw x; }\n    finally", "}\n    finally"],
+      ["} catch (x) { watching = false; throw x; }\n  }\n  function queue", "} finally { /* no catch */ }\n  }\n  function queue"],
       // Every caller of pass() ends the watch by itself as well: those catches go too.
       ["try { if (missed !== null) again(); if (!turning) pass(); } catch (x) { if (!due) watching = false; throw x; }", "if (missed !== null) again(); if (!turning) pass();"],
       ["try { if (own) defer(); else { turning = false; used = 0; pass(); } } catch (x) {\n      turning = false; if (!due) watching = false;\n      throw x;\n    }", "if (own) defer(); else { turning = false; used = 0; pass(); }"],
@@ -445,7 +473,7 @@ export function build(text, small) {
   const help = cut(text, "function hush(") + cut(text, "function mpmcCheck(") + cut(text, "function mpmcRegistry(") +
     "function mpmcTransfer() { throw new Error(\"MQO does not walk mode transfer\"); }\n";
   const w = toGenerators(worker,
-    ["finish", "claim", "place", "run", "step", "take", "pay", "arm", "woke", "pass", "soon", "turn", "turned", "leave", "onEnd", "onGen", "again", "adopt", "makeMpmcWorker"],
+    ["finish", "claim", "place", "run", "step", "take", "arm", "woke", "pass", "soon", "turn", "turned", "leave", "onEnd", "onGen", "again", "adopt", "makeMpmcWorker"],
     ["done", "drain", "watch", "unwatch", "dispose"],
     [["q.value.then(function () { woke(h); })", "q.value.then(function* () { woke(h); })"],
       ["r = onJob(views[i], (t & mask) * PE + P0, lens[i], t);", "r = yield* onJob(views[i], (t & mask) * PE + P0, lens[i], t);"],
@@ -563,7 +591,7 @@ class World {
   static used = REGIONS;                                // the regions of the last order
 
   // opt: bound, stop, noskip (no step is skipped, see enabled()), marks (an object to fill),
-  // names (an array for the trace)
+  // names (an array for the trace), rest (the verdict `unwoken` is off)
   constructor(text, row, opt) {
     world = this;
     const n = 1 + row.workers;
@@ -769,6 +797,19 @@ class World {
     return id;
   }
 
+  // The verdict `unwoken`. That the worker watches and has a free place is part of what is wrong,
+  // but no order of a good text needs the two: there every wait is notified behind a push.
+  sleepers() {
+    if (this.T[0].cur !== null) return;
+    const newest = this.big[this.big.length - 1], places = this.row.inflight || 1;
+    for (const { t, region, ready } of this.futex) {
+      if (ready || region !== newest || !this.T[t].want || this.T[t].held.size >= places) continue;
+      const h = this.words(newest), p = h[H_DEQ];
+      if (h[H_RING + 2 * (p & (this.row.cap - 1))] === ((p + 1) & LAST)) this.fail("unwoken", "a job is in the ring, main is idle, and nobody has woken " + threadName(t));
+      return;
+    }
+  }
+
   // --- the threads
   begin(T, gen) { this.now = T.t; T.cur = gen; this.go(T, undefined); }
   // Run T to its next Atomics call, or to the end of its task: then its microtasks run.
@@ -802,8 +843,10 @@ class World {
   //    again (else: the verdict "constant"). A thread that is about to load one, or main before
   //    the post() to store one, does it now: the others can not tell when.
   // 2. A terminated worker that stops here, and one that is only never scheduled again, look the
-  //    same to all others, except for its wait: gone from the futex queue, it cannot take a
-  //    notify() that another needs. So it stops while it has a wait, or when the others rest.
+  //    same to all others, except for its wait: gone from the futex queue, it takes no notify()
+  //    and is not in the number that notify() returns. So it stops while it has a wait, or when
+  //    the others rest. A text that wakes a number of sleepers could lose a wake to it; one that
+  //    wakes all, as this tree's does, only gets another number back.
   enabled() {
     const out = [], { bound, noskip } = this.opt, L = this.last < 0 ? null : this.T[this.last];
     if (bound !== undefined && L !== null && L.cur !== null && this.forced >= bound) return L.term ? [[L.t, "."], [L.t, "k"]] : [[L.t, "."]];
@@ -848,6 +891,10 @@ class World {
   }
 
   exec(e) {
+    this.act(e);
+    if (!this.replaying && this.err === null && !this.opt.rest) this.sleepers();
+  }
+  act(e) {
     const [t, code, arg] = e, T = this.T[t];
     if (this.opt.names !== undefined) this.opt.names.push(this.name(e));
     if (code === "k") { this.see(T, 1, 1); this.stop(T); return; }   // no switch: it does not run
@@ -1264,7 +1311,7 @@ const expect = (ok, text) => { if (!ok) throw new Error(text); };
 const TINY = {
   pushDrain: { cap: 2, workers: 1, setup: UP1, p: ["P", "D"] },
   watchEnd: { cap: 2, workers: 1, setup: UP1, p: ["X", "W"] },
-  wake: { cap: 2, workers: 2, setup: UP2 + " 1W 2W ~", p: ["P", "U", ""] },
+  wake: { cap: 2, workers: 2, setup: UP2 + " 2W ~", p: ["P", "U", ""] },
   twoClaims: { cap: 2, workers: 2, setup: UP2 + " 0P", p: ["", "d", "d"] },
   dieIdle: { cap: 2, workers: 2, setup: UP2 + " 0P", p: ["a", "", "d"], stop: true },
   dieClaims: { cap: 2, workers: 2, setup: UP2 + " 0P", p: ["a", "d", ""], stop: true },
@@ -1328,7 +1375,7 @@ export const CHECKS = {
   // of the queue in the key (the histories say it all), so two small texts ask for them.
   sameState(source) {
     const out = [];
-    for (const [name, stop] of [["kept", false], ["again", false], ["left", false], ["owedW", true], ["dieW", true], ["thr", false], ["turn", false]]) {
+    for (const [name, stop] of [["kept", false], ["again", false], ["left", false], ["unw", false], ["owedW2", false], ["dieW1", true], ["thr", false], ["turn", false]]) {
       const row = ROWS[name], r = walk(textFor(source, row.small), row, { full: true, stop });
       expect(r.verdict === "", name + ": " + r.verdict + ": " + r.text);
       expect(r.merged > 0, name + " merged nothing");
@@ -1340,12 +1387,12 @@ export const CHECKS = {
     return "merged states compared in full: " + out.join(", ") + "; two orders of two stores, and of two waits, stay two";
   },
 
-  // The steps enabled() leaves out only repeat orders. owedW is the row in which a worker that
-  // stops with its wait still in the queue makes a difference.
+  // The steps enabled() leaves out only repeat orders. owedW2 and owedWW are the rows in
+  // which a worker that stops with its wait still in the queue makes a difference.
   skipped(source) {
     const out = [];
     let red = 0;
-    const good = [["die"], ["kept"], ["again"], ["left"], ["dieArm1"], ["owedW"]];
+    const good = [["die"], ["kept"], ["again"], ["left"], ["dieArm1"], ["owedW2"], ["owedWW"]];
     for (const [name, id] of [...good, ["die", "zeroKept"], ["kept", "copyShared"], ["again", "runAgain"]]) {
       const row = ROWS[name], text = textFor(source, row.small, controlOf(id)), at = name + (id ? " with " + id : "") + ": ";
       const a = walk(text, row, { noskip: true }), b = walk(text, row, {});
@@ -1591,7 +1638,7 @@ const rowId = (name, mode) => name + (mode === "stop" ? "/stop" : "");
 // job.row and job.pin take the place of the row's own, for the check `judged`.
 function rowJob(source, job) {
   const row = job.row || ROWS[job.name], id = rowId(job.name, job.mode), control = controlOf(job.mutant), t0 = performance.now();
-  const r = walk(textFor(source, row.small, control), row, { stop: job.mode === "stop", bound: job.bound, cap: job.long ? STATE_CAP_LONG : STATE_CAP });
+  const r = walk(textFor(source, row.small, control), row, { stop: job.mode === "stop", rest: control !== undefined && control.rest, bound: job.bound, cap: job.long ? STATE_CAP_LONG : STATE_CAP });
   const bound = job.bound === undefined ? row.bound : job.bound, marks = Object.keys(r.marks).sort();
   const lines = ["MQO " + id + (control ? " with " + control.id : "") + ": " + r.ends + " ends, " + r.states + " states, " + r.deepest + " deep" +
     (bound === undefined ? "" : ", at most " + bound + " forced switches") + ", " + r.compared + " clock checks, " + seconds(performance.now() - t0) +
@@ -1600,7 +1647,7 @@ function rowJob(source, job) {
   if (r.verdict !== "") {
     bad(r.verdict + ": " + r.text.split("\n").slice(0, 3).join(" "));
     if (r.trace.length > 20000) lines.push("  (its trace is too long to print)");
-    else if (r.trace !== "") lines.push("  --replay " + id + (control ? " --mutant " + control.id : "") + " \"" + r.trace + "\"");
+    else if (r.trace !== "") lines.push("  --replay " + id + " \"" + r.trace + "\"" + (control ? " --mutant " + control.id : ""));
     return { ok: false, lines, pin: null };
   }
   if (r.compared === 0) bad("its race clocks compared nothing");
@@ -1619,31 +1666,37 @@ function rowJob(source, job) {
 
 function controlJob(source, job) {
   const c = controlOf(job.name), row = ROWS[c.row], want = job.want || c.want, t0 = performance.now();
-  const r = walk(textFor(source, row.small, c), row, { stop: c.mode === "stop" }), ok = r.verdict === want;
+  const r = walk(textFor(source, row.small, c), row, { stop: c.mode === "stop", rest: c.rest }), ok = r.verdict === want;
   const said = "control " + c.id + " on " + rowId(c.row, c.mode) + ": '" + r.verdict + "'";
   const after = " after " + r.states + " states, " + seconds(performance.now() - t0);
   if (ok) return { ok, lines: ["MQO " + said + after + " | " + c.why] };
   return { ok, lines: ["MQO BAD " + said + ", not '" + want + "'" + after + " | " + c.why + " | " + r.text] };
 }
 
-function perform(source, job) {
-  try {
-    if (job.kind === "row") return rowJob(source, job);
-    if (job.kind === "control") return controlJob(source, job);
-    const t0 = performance.now(), line = CHECKS[job.name](source);
-    return { ok: true, lines: ["MQO check " + job.name + ": " + line + ", " + seconds(performance.now() - t0)] };
-  } catch (e) {
-    return { ok: false, lines: ["MQO BAD " + job.kind + " " + job.name + ": " + e.message] };
-  }
+function checkJob(source, job) {
+  const t0 = performance.now(), line = CHECKS[job.name](source);
+  return { ok: true, lines: ["MQO check " + job.name + ": " + line + ", " + seconds(performance.now() - t0)] };
 }
+
+const PERFORM = { row: rowJob, control: controlJob, check: checkJob };
+function perform(source, job) {
+  const t0 = performance.now();
+  let r;
+  try { r = PERFORM[job.kind](source, job); } catch (e) { r = { ok: false, lines: ["MQO BAD " + job.kind + " " + job.name + ": " + e.message] }; }
+  return { ...r, ms: performance.now() - t0 };
+}
+
+// ms one job may take in a thread, by its kind: many times what it needs. A long row has its own.
+const LIMITS = { row: 60000, control: 20000, check: 60000 }, LONG_LIMIT = 1200000;
+const limitOf = (j) => j.long ? LONG_LIMIT : LIMITS[j.kind];
 
 // The big jobs first, or one thread is left alone with the last of them.
 const CHECK_WEIGHT = 40000;
 const weight = (j) => j.kind === "row" ? (PINS[rowId(j.name, j.mode)] || [0, 1e9])[1] : j.kind === "check" ? CHECK_WEIGHT : 1;
 
 // Run the jobs, print their lines in the order of the list, and return the results. A thread
-// that crashes, ends or says nothing for `limit` ms fails its job, and the rest still run.
-async function runJobs(source, jobs, threads, limit) {
+// that crashes, ends or is over the limit of its job fails that job, and the rest still run.
+async function runJobs(source, jobs, threads) {
   const results = new Array(jobs.length);
   let printed = 0;
   const take = (i, r) => {
@@ -1654,7 +1707,7 @@ async function runJobs(source, jobs, threads, limit) {
   else {
     const order = jobs.map((_, i) => i).sort((a, b) => weight(jobs[b]) - weight(jobs[a]));
     const one = () => new Promise((resolve) => {
-      let i = order.shift(), timer;
+      let i = order.shift(), timer, began = 0;
       if (i === undefined) { resolve(); return; }
       const thread = new NodeWorker(SELF, { workerData: { mqo: source } });
       const end = (why) => {                            // the thread is over; a new one takes the rest
@@ -1662,10 +1715,12 @@ async function runJobs(source, jobs, threads, limit) {
         const lost = i;
         i = undefined;
         clearTimeout(timer);
-        take(lost, { ok: false, lines: ["MQO BAD " + jobs[lost].kind + " " + jobs[lost].name + ": its thread " + why] });
+        take(lost, { ok: false, ms: performance.now() - began, lines: ["MQO BAD " + jobs[lost].kind + " " + jobs[lost].name + ": its thread " + why] });
         thread.terminate().then(one).then(resolve);
       };
       const send = () => {
+        const limit = limitOf(jobs[i]);
+        began = performance.now();
         timer = setTimeout(end, limit, "said nothing for " + seconds(limit));
         thread.postMessage(jobs[i]);
       };
@@ -1690,7 +1745,6 @@ async function runJobs(source, jobs, threads, limit) {
 // ---------------------------------------------------------------------------
 // The tier.
 // ---------------------------------------------------------------------------
-const TIER_LIMIT = 300000, LONG_LIMIT = 3600000;        // ms one job may take
 const rowsOf = (where) => Object.keys(ROWS).filter((n) => ROWS[n][where] !== undefined)
   .map((n) => ({ kind: "row", name: n, mode: ROWS[n][where], long: where === "long" }));
 
@@ -1700,9 +1754,12 @@ async function runTier(source, opt) {
   const t0 = performance.now(), rows = rowsFor(opt);
   for (const j of rows) j.pins = opt.build === undefined ? "judge" : "note";
   const jobs = rows.concat(CONTROLS.map((c) => ({ kind: "control", name: c.id })), Object.keys(CHECKS).map((name) => ({ kind: "check", name })));
-  const results = await runJobs(source, jobs, opt.threads, opt.long ? LONG_LIMIT : TIER_LIMIT), bad = results.filter((r) => !r.ok).length;
-  log("MQO " + rows.length + " rows, " + CONTROLS.length + " controls, " + Object.keys(CHECKS).length + " checks, " + bad + " bad, " +
-    opt.threads + " threads, " + seconds(performance.now() - t0));
+  const results = await runJobs(source, jobs, opt.threads), bad = results.filter((r) => !r.ok).length;
+  const part = (kind) => {                              // how many jobs of a kind, and the time of all of them together
+    const mine = results.filter((_, i) => jobs[i].kind === kind);
+    return mine.length + " " + kind + "s " + seconds(mine.reduce((ms, x) => ms + x.ms, 0));
+  };
+  log("MQO " + ["row", "control", "check"].map(part).join(", ") + "; " + bad + " bad; " + opt.threads + " threads, " + seconds(performance.now() - t0) + " in all");
   if (bad !== 0) throw new Error(bad + " of " + jobs.length + " are bad");
 }
 
@@ -1710,7 +1767,7 @@ async function runTier(source, opt) {
 export const mqoTier = () => runTier(readFileSync(WORKER_JS, "utf8"), { threads: 4 });
 
 async function printPins(source, opt) {
-  const rows = rowsFor(opt), results = await runJobs(source, rows, opt.threads, LONG_LIMIT);
+  const rows = rowsFor(opt), results = await runJobs(source, rows, opt.threads);
   if (results.some((r) => !r.ok)) throw new Error("a bad row has no pins");
   let line = " ";
   rows.forEach((j, i) => {
@@ -1771,7 +1828,7 @@ async function main(argv) {
   if (opt.replay !== undefined) {
     const { name, mode } = opt.replay, row = ROWS[name];
     // noskip: with --bound a terminated worker may stop at moments that a walk without it leaves out.
-    const r = replay(textFor(source, row.small, control), row, { stop: opt.stop || mode === "stop", noskip: true }, opt.trace.split(" ; "));
+    const r = replay(textFor(source, row.small, control), row, { stop: opt.stop || mode === "stop", rest: control !== undefined && control.rest, noskip: true }, opt.trace.split(" ; "));
     log("MQO " + name + ": " + (r.verdict === "" ? "good" + (r.quiet ? "" : ", and not at its end") : r.verdict + ": " + r.text));
     return r.verdict === "" ? 0 : 1;
   }
@@ -1779,7 +1836,7 @@ async function main(argv) {
   if (opt.only === undefined && control === undefined) { await runTier(source, opt); return 0; }
   const rows = opt.only || [{ name: control.row, mode: control.mode || "all" }];
   const jobs = rows.map((r) => ({ kind: "row", name: r.name, mode: opt.stop ? "stop" : r.mode, bound: opt.bound, mutant: opt.mutant, long: true }));
-  const results = await runJobs(source, jobs, Math.min(opt.threads, jobs.length), LONG_LIMIT);
+  const results = await runJobs(source, jobs, Math.min(opt.threads, jobs.length));
   return results.every((r) => r.ok) ? 0 : 1;
 }
 

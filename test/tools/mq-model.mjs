@@ -21,12 +21,14 @@
 //   early    a job is given up before that, or though nobody had claimed it, or though its worker was
 //            not terminated (it left, or it lives). An OWNER of 0 counts as the lost worker's: a job
 //            that a live worker has only just claimed can be given up, and that is no fault
-//   asleep   all is quiet, a job is in the ring, and a watching worker with a free place sleeps
+//   asleep   main is idle, a job is in the ring, and a watching worker with a free place is in a wait
+//            that nobody has notified. Judged at every state, not only when all is quiet: the other
+//            workers can be busy for long, and the job must not wait for them
 //   stuck    a state from which no order leads to the end (every job settled, no slot and no place
 //            taken) although a worker is left. It is "no way there", not "it always gets there".
 // The rules are those of the design: job table, OWNER, finished mark, kept / taken back / issued
-// again, baton. Each broken variant changes one of them and must FAIL with the kind pinned for it.
-// Two changes turned out harmless (leftDoneMarks, runTwice): these must PASS.
+// again, a push that wakes every sleeper. Each broken variant changes one of them and must FAIL with
+// the kind pinned for it. Two changes turned out harmless (leftDoneMarks, runTwice): these must PASS.
 //
 // WHAT IT DOES NOT SHOW. It is a MODEL, not the text of Worker.js: a slip in the text is invisible
 // here. The real text is walked by test/torture/mq-orders.mjs. Nothing weaker than sequential
@@ -40,12 +42,13 @@
 //   - That a job which was given up is not issued again after a leave.
 //   - That main records rightly what it took back, and whether it terminated a worker or heard that
 //     it left: the check of maxReissues reads the same records.
-//   - That a baton has to bump EPOCH before it notifies.
+// Nor is it a fault here how long a worker that was notified, or that has a pass to come, takes to look
+// at the ring, or how many workers are woken for nothing.
 //
 // WHERE IT DIFFERS FROM THE ENGINE, on purpose:
 //   - Ring steps are fused: a claim is look + CAS + ticket + release, a push is slot + ticket +
-//     publish, a bump is one step. So a lost CAS, a lost bump, a push that finds its cell still in
-//     use (FULL), positions and their wrap are not here. A push that has no slot is not offered.
+//     publish, a bump is one step (only main bumps). So a lost CAS, a push that finds its cell still
+//     in use (FULL), positions and their wrap are not here. A push that has no slot is not offered.
 //   - After a recovery main puts the jobs into the new ring one by one, lowest job first, while
 //     the workers run. The engine fills the ring before it posts the memory, taken-back jobs first,
 //     with plain stores that only the message publishes. The order of the jobs is not checked.
@@ -56,12 +59,12 @@
 //   - Whatever a lost worker has sent can be read at any time later, or never. The engine leaves the
 //     lane of a dead worker to the caller; the model does not say when he reads it.
 //   - Every handler goes on in the event loop, as if onJob had returned true. A job that is over, that
-//     throws, or that calls unwatch() or dispose() inside onJob, in the middle of a pass, is not walked
-//     (but for a redelivery that throws again, in the presets with `queued`).
-//   - A wake that finds a job to deliver again is handed on before that job in the engine. Here it is
-//     handed on later, and only if that job throws again or no place is free. No handler here keeps its
-//     thread, so the time in which another worker sleeps beside a job for that long is not seen.
-//   - A handler sends one result, then ends; it can throw before the result, not after it.
+//     throws, or that calls unwatch() or dispose() inside onJob, in the middle of a pass, is not walked.
+//     So a wake after which the pass throws at a redelivery, before it looks at the ring, is not here.
+//   - A handler that keeps its thread is not a step of its own. Its worker takes no step for as long as
+//     the others can take one: that is among the orders, and "asleep" is judged in the middle of them.
+//   - A handler sends one result, then ends; it can throw before the result, not after it, and only one
+//     handler throws in a run.
 //   - Main takes the lowest free slot (the engine: first in, first out), so slots come back sooner.
 //   - A job that was given up is copied into the new table too (the engine leaves it out).
 //
@@ -80,10 +83,9 @@ const LIMIT = 16e6;                         // states of a row; over it the row 
 // jobs / slots (= cells) / workers / inflight; spare: workers that join after the first recovery.
 // The others say how often something may happen in one run: kills (terminate() or a thread that ends
 // by itself), leaves, unwatches, drains (by hand, while asleep), throws. maxReissues -1: no limit.
-// queued: watch() queues its pass as an event of its own, and a redelivery may throw again.
 const DEFAULTS = {
   jobs: 2, slots: 2, workers: 2, inflight: 2, spare: 0,
-  kills: 0, leaves: 0, unwatches: 0, drains: 0, throws: 0, maxReissues: -1, queued: 0,
+  kills: 0, leaves: 0, unwatches: 0, drains: 0, throws: 0, maxReissues: -1,
 };
 const PRESETS = {
   // no loss
@@ -122,9 +124,6 @@ const PRESETS = {
   thr: { throws: 1 },
   thrleave: { throws: 1, leaves: 1 },
   thrk: { throws: 1, kills: 1 },
-  syn: { throws: 2, queued: 1 },
-  syn1: { inflight: 1, throws: 2, queued: 1 },
-  syn3: { jobs: 3, throws: 2, queued: 1 },
 };
 
 // What each variant does instead of the design. The first group breaks the order of the steps, the
@@ -137,8 +136,9 @@ const VARIANTS = {
   noDedupe: "settle() takes the second result too",
   unknownKept: "an OWNER of 0 is taken for a live worker",
   doneNoPull: "done() frees a place and does not pull",
-  fullNoBaton: "a wake that finds all places taken is not passed on",
-  ghostSilent: "a wake that comes after unwatch() is not passed on",
+  wakeOne: "a push wakes one sleeper, not all of them",
+  wakeTwo: "a push wakes two sleepers, not all of them",
+  wakeBeforePublish: "main looks for sleepers and wakes them before it publishes the job",
   leaveSilent: "main does not recover after a leave",
   leaveMarks: "a leaver marks the jobs that still run",
   thrownNotKept: "a job whose handler threw is dropped",
@@ -152,7 +152,6 @@ const VARIANTS = {
   takenCounts: "a job that main takes back unclaimed counts against maxReissues",
   givenSilent: "a job that was given up is not reported",
   givenHeld: "settle() waits for the mark of a job that was given up",
-  throwNoBaton: "a wake whose redelivery throws again is not passed on",
   rPubFirst: "the payload is written after the ticket is published",
   rTicLate: "the ticket is written after the cell is published",
   rRelFirst: "a claim releases the cell before it reads the ticket",
@@ -167,37 +166,37 @@ const VARIANTS = {
 
 // Pinned: preset -> states, all of them PASS: [the handler only reads its view, it writes into it].
 const PINS = {
-  one: [22502, 23103], two: [88257, 94230], onek: [388964, 635311], twok: [645263, 1228680],
-  twokb: [5423552, 12429988], reuse1: [124460, 176334], reuse2: [653545, 1106946], two2: [728687, 1025469],
-  two2r: [1847297, 6156964], slot2: [19684, 24141], slot3: [284549, 383326], leave: [767427, 948114],
-  leaveb: [6665469, 9758795], leave1: [728173, 842453], leavek: [2223820, 2705490], drain: [164634, 186562],
-  drain2: [954280, 1027636], unw: [61551, 62431], unw3: [204907, 204907], unwk: [412052, 573634],
-  unwd: [296324, 303011], give0: [47100, 59791], give0b: [24306, 37748], give1: [196906, 299523],
-  give1r: [10126, 16769], givel: [2099034, 2687696], thr: [36317, 39407], thrleave: [2096515, 2888781],
-  thrk: [1882293, 4269005], syn: [76708, 85954], syn1: [23533, 24917], syn3: [514354, 605626],
+  one: [22435, 23032], two: [88985, 94946], onek: [388621, 634944], twok: [646920, 1230446],
+  twokb: [5426728, 12433714], reuse1: [124753, 176680], reuse2: [653638, 1106992], two2: [752382, 1052588],
+  two2r: [1847297, 6156964], slot2: [19888, 24361], slot3: [294859, 395652], leave: [297540, 376459],
+  leaveb: [2390225, 3649831], leave1: [267166, 301844], leavek: [1055063, 1257593], drain: [137490, 155231],
+  drain2: [930519, 1006204], unw: [54563, 55305], unw3: [154490, 154490], unwk: [386028, 513483],
+  unwd: [203251, 207891], give0: [47022, 59713], give0b: [24306, 37748], give1: [197229, 299952],
+  give1r: [10126, 16769], givel: [869881, 1101806], thr: [35221, 38406], thrleave: [758222, 1116296],
+  thrk: [1756104, 4074297],
 };
-// Over about 3 s each: only with --long. givel is the only preset in which a leave meets maxReissues;
-// without --long the check of that rule is shown by the variant leaveCounts alone.
-const LONG = ["twokb", "two2r", "leaveb", "leavek", "givel", "thrleave", "thrk"];
+// Over about 3 s each: only with --long.
+const LONG = ["twokb", "two2r", "leaveb", "thrk"];
 // Not finished and not claimed (no fault in 25,000,000 states): only with --only, up to LIMIT.
 const OPEN = ["leavek2"];
 // Pinned: variant, a cheap preset that shows it, the kind of fault ("": PASS), the states walked until
 // then, and "writes" where only a handler that writes shows it.
 const BROKEN = [
-  ["markNewest", "slot2", "payload", 9853],
-  ["markFirst", "slot2", "stuck", 19684],
-  ["twoPlaces", "slot2", "stuck", 19814],
+  ["markNewest", "slot2", "payload", 10138],
+  ["markFirst", "slot2", "stuck", 19888],
+  ["twoPlaces", "slot2", "stuck", 20018],
   ["freeAtSettle", "give1r", "race", 130],
   ["noDedupe", "give0b", "twice", 908],
   ["unknownKept", "give1r", "stuck", 9733],
-  ["doneNoPull", "one", "stuck", 983],
-  ["fullNoBaton", "drain", "asleep", 79318],
-  ["ghostSilent", "leave", "asleep", 4561],
-  ["leaveSilent", "leave", "stuck", 35153],
+  ["doneNoPull", "one", "stuck", 979],
+  ["wakeOne", "one", "asleep", 1748],
+  ["wakeTwo", "slot3", "asleep", 17146],
+  ["wakeBeforePublish", "two", "asleep", 197],
+  ["leaveSilent", "leave", "stuck", 26967],
   ["leaveMarks", "leave1", "payload", 349],
-  ["thrownNotKept", "syn1", "stuck", 12960],
-  ["noRewatch", "thr", "stuck", 27409],
-  ["keyBySlot", "slot2", "stuck", 19617],
+  ["thrownNotKept", "thr", "stuck", 23049],
+  ["noRewatch", "thr", "stuck", 26542],
+  ["keyBySlot", "slot2", "stuck", 19821],
   ["markFwdWait", "give1r", "stuck", 10076],
   ["givenReissued", "give0b", "limit", 672],
   ["leaveCounts", "givel", "early", 1213],
@@ -206,7 +205,6 @@ const BROKEN = [
   ["givenEarly", "give1r", "early", 64],
   ["givenSilent", "give0b", "stuck", 15977],
   ["givenHeld", "give0b", "stuck", 23032],
-  ["throwNoBaton", "syn", "asleep", 16995],
   ["rPubFirst", "one", "race", 11],
   ["rTicLate", "one", "race", 4],
   ["rRelFirst", "one", "race", 605],
@@ -216,8 +214,8 @@ const BROKEN = [
   ["rCopyOld", "give1r", "race", 303, "writes"],
   ["rNoOwnerJoin", "give1r", "race", 236],
   // Harmless. Their state counts are not those of the design, so the variant did act.
-  ["leftDoneMarks", "leave1", "", 718498],
-  ["runTwice", "slot2", "", 20342],
+  ["leftDoneMarks", "leave1", "", 257491],
+  ["runTwice", "slot2", "", 20546],
 ];
 
 // --- the clocks ---------------------------------------------------------------
@@ -295,10 +293,11 @@ function makeClocks(n, workers, slots, KW, handlerWrites) {
 const name = (t) => t < 0 ? "main" : "W" + t;
 
 // --- the model ----------------------------------------------------------------
-// What main does next. IDLE: anything. PUT_*: the three steps after a publish. R_*: a recovery.
-const IDLE = 0, PUT_LOOK = 1, PUT_BUMP = 2, PUT_NOTIFY = 3, R_TAKE = 4, R_CLASS = 5, R_NEW = 6;
-// What a worker does next. EV: in its event loop, handlers may run. BATON_*: hands a wake on.
-const EV = 0, PULL = 1, OWN = 2, ARM = 3, SNAP = 4, RELOOK = 5, WAIT = 6, BATON_LOOK = 7, BATON_BUMP = 8, BATON_NOTIFY = 9;
+// What main does next. IDLE: anything. PUT_*: the three steps after a publish (PUT_LATE: the publish
+// itself, only in the variant wakeBeforePublish). R_*: a recovery.
+const IDLE = 0, PUT_LOOK = 1, PUT_BUMP = 2, PUT_NOTIFY = 3, PUT_LATE = 4, R_TAKE = 5, R_CLASS = 6, R_NEW = 7;
+// What a worker does next. EV: in its event loop, handlers may run.
+const EV = 0, PULL = 1, OWN = 2, ARM = 3, SNAP = 4, RELOOK = 5, WAIT = 6;
 // A place (4 words): ticket + 1 (0: free), the generation whose memory it reads, the one that takes
 // its mark, and how far the job is. LEAKED: only in the variant twoPlaces.
 const VIEW = 1, MARK = 2, PHASE = 3, RUNS = 1, SENT = 2, THREW = 3, LEAKED = 9;
@@ -311,7 +310,7 @@ class Found { constructor(fault, last) { this.fault = fault; this.last = last; }
 function explore(presetName, variant, handlerWrites) {
   const cfg = { ...DEFAULTS, ...PRESETS[presetName] };
   const NJ = cfg.jobs, K = cfg.slots, IF = cfg.inflight, W = cfg.workers + cfg.spare, NG = cfg.kills + cfg.leaves + 1;
-  const QUEUED = cfg.queued === 1, ALL = (1 << NJ) - 1;
+  const ALL = (1 << NJ) - 1;
 
   // --- the layout of a state: small integers, one after the other. "bits": one bit per job.
   let size = 0;
@@ -327,6 +326,7 @@ function explore(presetName, variant, handlerWrites) {
   const HELD = word();                      // bits: settled, the slot waits for its mark
   const INRING = word();                    // bits: it was put into the ring of this generation
   const GIVEN = word();                     // bits: given up
+  const UNPUT = word();                     // only in wakeBeforePublish: the job to publish after the wake, + 1
   const SLOT = word(NJ);                    // its slot + 1 while main holds it, else 0
   const SLOTOF = word(NJ);                  // the same, never cleared: what the ticket says
   const KEEP = word(NJ);                    // a recovery: the OWNER to carry over
@@ -341,8 +341,8 @@ function explore(presetName, variant, handlerWrites) {
   const LANE = 6;                           // bits: results that main has not read
   const MSG = 7;                            // the newest generation that was posted to it
   const SLEEP = 8, SLEEPGEN = 9;            // 0 no wait, 1 asleep, 2 woken and not run yet; the memory of the wait
-  const WATCH = 10, LEFT = 11, DEBT = 12;   // DEBT (queued only): this pass comes from a wake
-  const PLACES = 13, WS = PLACES + 4 * IF, WORKERS = word(WS * W);
+  const WATCH = 10, LEFT = 11;
+  const PLACES = 12, WS = PLACES + 4 * IF, WORKERS = word(WS * W);
   const gen = (g) => GENS + GS * g, wk = (i) => WORKERS + WS * i, place = (w, k) => w + PLACES + 4 * k;
 
   // s: the state that is being expanded. n: the next one, built by one step. Never changed: s.
@@ -406,7 +406,6 @@ function explore(presetName, variant, handlerWrites) {
   const bit = (set, t) => (set >> t & 1) === 1;
   const queued = (a, X) => { let q = 0; while (q < NJ && a[X + RING + q] !== 0) q++; return q; };
   const taken = (a, w) => { let c = 0; for (let k = 0; k < IF; k++) if (a[place(w, k)] !== 0) c++; return c; };
-  const thrown = (w) => { for (let k = 0; k < IF; k++) if (s[place(w, k) + PHASE] === THREW) return true; return false; };
   // Somebody else goes on watching: only then may this one stop, or no job would ever be taken.
   const others = (i) => {
     for (let j = 0; j < W; j++) { const w = wk(j); if (j !== i && s[w + RUN] === 1 && !s[w + KNOWN] && !s[w + LEFT] && s[w + WATCH]) return true; }
@@ -433,21 +432,22 @@ function explore(presetName, variant, handlerWrites) {
     for (let q = 0; q < NJ; q++) n[X + RING + q] = q + 1 < NJ ? n[X + RING + q + 1] : 0;
     return job;
   }
-  // Atomics.notify(EPOCH, 1): one step per sleeper it can wake. by: main (-1) or the worker that hands on.
-  function notifyOne(g, by) {
-    let any = false;
-    for (let j = 0; j < W; j++) {
-      const w = wk(j);
-      if (s[w + RUN] !== 1 || s[w + SLEEP] !== 1 || s[w + SLEEPGEN] !== g) continue;
-      any = true;
-      fork(); n[w + SLEEP] = 2; notified(by);
-      commit(by < 0 ? "main wakes W$" : "W# hands the wake on to W$", j, by < 0 ? 0 : by);
+  // Atomics.notify(EPOCH): one step for all sleepers of the memory in use. The engine takes them off
+  // the list in one piece, and each of them runs in a step of its own later, in any order: so an order
+  // among them in here would show nothing. A variant wakes fewer: then any of them, one step per choice.
+  function notify() {
+    const most = variant === "wakeOne" ? 1 : variant === "wakeTwo" ? 2 : W;
+    let asleep = 0;
+    for (let j = 0; j < W; j++) { const w = wk(j); if (s[w + RUN] === 1 && s[w + SLEEP] === 1 && s[w + SLEEPGEN] === s[CUR]) asleep |= 1 << j; }
+    const all = ones(asleep), some = Math.min(all, most);
+    for (let set = asleep; set >= 0; set--) {
+      if ((set & ~asleep) !== 0 || ones(set) !== some) continue;
+      fork(); n[MAIN] = WOKEN;
+      for (let j = 0; j < W; j++) if (bit(set, j)) n[wk(j) + SLEEP] = 2;
+      commit("main wakes $ of # sleepers", some, all);
     }
-    if (any) return;
-    fork(); notified(by);
-    commit(by < 0 ? "main wakes nobody" : "W# hands the wake on to nobody", 0, by < 0 ? 0 : by);
   }
-  function notified(by) { if (by < 0) n[MAIN] = IDLE; else n[wk(by) + PC] = EV; }
+  const ones = (set) => { let c = 0; for (; set !== 0; set &= set - 1) c++; return c; };
 
   // --- main
   // The slot of a job is free again. sealed: by a recovery, which writes nothing into the old table.
@@ -490,14 +490,17 @@ function explore(presetName, variant, handlerWrites) {
     return `early: job ${j} is given up ${counts ? `after ${n[COUNT + j]} of ${most} times` : killed ? "though nobody had claimed it" : "though its worker was not terminated"}`;
   }
 
+  const EARLY = variant === "wakeBeforePublish", WOKEN = EARLY ? PUT_LATE : IDLE;
+  // Published first, then the look at WAITERS; a worker does it the other way round.
+  function putAndWake(X, t) { if (EARLY) n[UNPUT] = t + 1; else put(X, t); n[MAIN] = PUT_LOOK; }
   function stepMain() {
     const X = gen(s[CUR]);
     switch (s[MAIN]) {
       case IDLE: mainIdle(X); return;
-      // Published first, then the look at WAITERS; a worker does it the other way round.
-      case PUT_LOOK: fork(); n[MAIN] = s[X + WAITERS] ? PUT_BUMP : IDLE; commit("main sees $ waiters", s[X + WAITERS]); return;
+      case PUT_LOOK: fork(); n[MAIN] = s[X + WAITERS] ? PUT_BUMP : WOKEN; commit("main sees $ waiters", s[X + WAITERS]); return;
       case PUT_BUMP: fork(); n[X + EPOCH]++; n[MAIN] = PUT_NOTIFY; commit("main bumps EPOCH"); return;
-      case PUT_NOTIFY: notifyOne(s[CUR], -1); return;
+      case PUT_NOTIFY: notify(); return;
+      case PUT_LATE: fork(); put(X, s[UNPUT] - 1); n[UNPUT] = 0; n[MAIN] = IDLE; commit("main publishes job #", 0, s[UNPUT] - 1); return;
       case R_TAKE:
         fork();
         if (queued(s, X)) { const t = take(X, -1); n[TAKEN] |= 1 << t; commit("recovery: takes job # back", 0, t); }
@@ -512,7 +515,7 @@ function explore(presetName, variant, handlerWrites) {
     if (s[AGAIN]) {
       let t = 0;
       while (!bit(s[AGAIN], t)) t++;
-      fork(); n[AGAIN] &= ~(1 << t); put(X, t); n[MAIN] = PUT_LOOK;
+      fork(); n[AGAIN] &= ~(1 << t); putAndWake(X, t);
       commit("main puts job # into the ring again", 0, t);
     } else if (s[PUSHED] < NJ) {
       let k = 0;
@@ -551,9 +554,8 @@ function explore(presetName, variant, handlerWrites) {
     n[PUSHED]++; n[SLOT + t] = n[SLOTOF + t] = k + 1; n[X + PAY + k] = t + 1;
     if (variant !== "rPubFirst") clk.write(X, -1, k);
     clk.store(X, -1, clk.owner(k)); n[X + OWNER + k] = 0;
-    put(X, t);
+    putAndWake(X, t);
     if (variant === "rPubFirst") clk.write(X, -1, k);
-    n[MAIN] = PUT_LOOK;
     commit("main pushes job # into slot $", k, t);
   }
   // One job per step: OWNER can change between two of them.
@@ -625,9 +627,6 @@ function explore(presetName, variant, handlerWrites) {
         if (same) { n[w + SLEEP] = 1; n[w + SLEEPGEN] = s[w + GEN]; n[w + PC] = EV; } else { n[Y + WAITERS]--; n[w + PC] = PULL; }
         commit(same ? "W$ sleeps" : "W$ does not sleep: EPOCH has moved", i); return;
       }
-      case BATON_LOOK: fork(); n[w + PC] = s[Y + WAITERS] ? BATON_BUMP : EV; commit("W$ has a wake to hand on, sees # waiters", i, s[Y + WAITERS]); return;
-      case BATON_BUMP: fork(); n[Y + EPOCH]++; n[w + PC] = BATON_NOTIFY; commit("W$ bumps EPOCH", i); return;
-      case BATON_NOTIFY: notifyOne(s[w + GEN], i);
     }
   }
 
@@ -640,18 +639,17 @@ function explore(presetName, variant, handlerWrites) {
     }
     if (sleep === 2) {
       fork(); n[gen(s[w + SLEEPGEN]) + WAITERS]--; n[w + SLEEP] = 0; n[w + SLEEPGEN] = 0;
-      if (watch && (taken(s, w) < IF || thrown(w))) { n[w + PC] = PULL; if (QUEUED) n[w + DEBT] = 1; }
-      else if (variant !== (watch ? "fullNoBaton" : "ghostSilent")) n[w + PC] = BATON_LOOK;
+      if (watch) n[w + PC] = PULL;
       commit("W$ wakes", i);
     }
     for (let k = 0; k < IF; k++) handler(i, w, place(w, k), left);
     if (!left && watch && sleep && s[DRAINS] < cfg.drains) { fork(); n[DRAINS]++; n[w + PC] = PULL; commit("W$ drains by hand beside its wait", i); }
     if (!left && watch && s[UNWS] < cfg.unwatches && others(i)) { fork(); n[UNWS]++; n[w + WATCH] = 0; commit("W$ stops watching", i); }
-    // An old wait cannot be taken back: watch() goes on with it.
+    // An old wait cannot be taken back: watch() goes on with it. It must not wait for the wake: when all is
+    // pushed none comes, and a job whose handler threw is delivered again by this worker only.
     if (!left && !watch && (cfg.throws || cfg.unwatches) && (variant !== "noRewatch" || sleep === 0)) {
-      fork(); n[w + WATCH] = 1; if (!QUEUED) n[w + PC] = PULL; commit("W$ watches again", i);
+      fork(); n[w + WATCH] = 1; n[w + PC] = PULL; commit("W$ watches again", i);
     }
-    if (QUEUED && !left && watch && (thrown(w) || sleep === 0)) { fork(); n[w + PC] = PULL; commit("W$ starts the pass it has queued", i); }
     if (!left && !s[w + KNOWN] && s[LEAVES] < cfg.leaves && others(i)) {
       fork(); n[LEAVES]++; n[w + LEFT] = 1; n[w + WATCH] = 0;
       for (let k = 0; k < IF; k++) {
@@ -698,14 +696,10 @@ function explore(presetName, variant, handlerWrites) {
     for (let k = 0; k < IF; k++) if (s[place(w, k) + PHASE] === THREW) r = place(w, k);
     if (r >= 0) {
       fork(); n[r + PHASE] = RUNS; commit("W$ delivers job # again", i, s[r] - 1);
-      if (QUEUED && s[THROWS] < cfg.throws) {
-        fork(); n[THROWS]++; n[w + WATCH] = 0; n[w + PC] = s[w + DEBT] && variant !== "throwNoBaton" ? BATON_LOOK : EV; n[w + DEBT] = 0;
-        commit("W$ delivers job # again, it throws again", i, s[r] - 1);
-      }
       return;
     }
-    fork(); n[w + DEBT] = 0;
-    if (taken(s, w) === IF) { n[w + PC] = s[w + DEBT] ? BATON_LOOK : EV; commit("W$ has no free place", i); }
+    fork();
+    if (taken(s, w) === IF) { n[w + PC] = EV; commit("W$ has no free place", i); }
     else if (queued(s, Y)) { const t = take(Y, i); n[w + TICKET] = t; n[w + PC] = OWN; commit("W$ claims job #", i, t); }
     else { n[w + PC] = s[w + SLEEP] || !s[w + WATCH] ? EV : ARM; commit("W$ finds the ring empty", i); }
   }
@@ -799,17 +793,19 @@ function explore(presetName, variant, handlerWrites) {
   }
 
   // --- verdicts on a state
+  // Judged at every state in which main is idle, whatever the others are doing: a worker that is busy
+  // for long is one that takes no step here, and the job must not lie beside another one until it does.
+  // WATCH and the free place say who is meant. No row needs them: the design leaves no wait at all
+  // without a notify beside a job, not even one of a worker that would not take it.
   function asleepBesideJob() {
-    if (s[MAIN] !== IDLE || s[AGAIN] || !queued(s, gen(s[CUR]))) return false;
-    let sleeps = false;
+    if (s[MAIN] !== IDLE || !queued(s, gen(s[CUR]))) return false;
     for (let i = 0; i < W; i++) {
       const w = wk(i);
-      if (s[w + RUN] === 2 && !s[w + KNOWN]) return false;           // main will hear of it and recover
-      if (s[w + RUN] !== 1 || s[w + KNOWN]) continue;
-      if (s[w + PC] !== EV || s[w + SLEEP] === 2 || s[w + MSG] > s[w + GEN]) return false;
-      if (s[w + WATCH] && s[w + SLEEP] === 1 && taken(s, w) < IF) sleeps = true;
+      // Lost, or a newer memory is on its way to it: its message ends the wait.
+      if (s[w + RUN] !== 1 || s[w + KNOWN] || s[w + MSG] > s[w + GEN]) continue;
+      if (s[w + WATCH] && s[w + SLEEP] === 1 && taken(s, w) < IF) return true;
     }
-    return sleeps;
+    return false;
   }
   function flagsOf() {
     let busy = false;
