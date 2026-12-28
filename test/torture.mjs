@@ -875,9 +875,10 @@ async function u2Cycles() {
 
 // W8-E1: 64 switches with every end HELD. An "auto" producer and consumer share a memory; a "transfer" consumer refuses it, so the
 // producer goes to the ring and the first consumer follows: both must let go of the memory. Frame 1 is sent again: both read it.
-// The counts of collected memories are judged by u2AllCollected(), and by two SPLICE controls of the live text: each must leave all 64 alive.
+// The counts of collected memories are judged by u2AllCollected(), and by three SPLICE controls of the live text: each must leave all 64 alive.
 const E1_PINS = [
-  ["own", "own = hdr = slots = sab = meta = null;", "hdr = slots = sab = meta = null;"],                            // the producer keeps it
+  ["own", "own = hdr = slots = sab = meta = args = null;", "hdr = slots = sab = meta = args = null;"],              // the producer keeps it
+  ["args", "own = hdr = slots = sab = meta = args = null;", "own = hdr = slots = sab = meta = null;"],              // its argument list for fill() does (LEDGER F42)
   ["sab", "hdr = null; slots = null; sab = null;\n    }\n    received++;", "hdr = null; slots = null;\n    }\n    received++;"],   // the consumer does
 ];
 function e1Switch(channel) {

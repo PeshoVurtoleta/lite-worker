@@ -139,9 +139,12 @@ of queueing, so a slow consumer cannot make memory grow.
 - Producer: `produce(fill) -> boolean` (fill(view, buffer); in transfer mode returns
   false when the pool is momentarily empty = frame dropped, sim just advances; in
   shared mode the writer always has a slot so it returns true (false only after
-  dispose(), or from a mode "shared" producer that was refused) and an unread frame is superseded in place; do NOT call produce() of the same channel inside
-  fill, directly or through a callback: in shared mode a consumer can then read a mix of two
-  frames, and `torn` does not count it; LEDGER F42), `free`, `published` (shared; goes on over a switch to the ring; unsigned, starts again at 0
+  dispose(), from a mode "shared" producer that was refused, or inside a fill of the same
+  channel, directly or through a callback: that inner fill is not called and the outer frame
+  is published whole) and an unread frame is superseded in place. Up to 1.7.0 a nested
+  produce() in shared mode let a consumer read a mix of two frames, and `torn` did not count
+  it: with 1.7.0 or older do NOT nest; LEDGER B50. fill must be synchronous: in shared mode, what it writes
+  after an await lands in a frame that is already published), `free`, `published` (shared; goes on over a switch to the ring; unsigned, starts again at 0
   after 2^32 frames), `dispose()`.
 - Consumer: `read() -> Float32Array | Uint8Array | null` (non-destructive, views cached
   so it is allocation-free per rAF; see the live-view boundary below), `readInto(dst) ->

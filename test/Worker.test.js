@@ -5178,3 +5178,477 @@ test("W9-T-7. F9: dispose() inside a shared fill() of an attached auto pair: pro
     assert.equal(r, false, name + ": produce() of a producer disposed inside fill()");
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// F42 (LEDGER F42): produce() inside fill() on one producer built in shared mode. The fault, up to 1.7.0: the inner
+// call took the outer one's slot and published it, the outer fill() went on writing into a published slot, SEQ did
+// not move, a reader got a mix of two frames and `torn` stayed 0. The rule: from the call of fill() until it returns
+// or throws, produce() on the SAME producer returns false, the inner fill is not called, nothing is published. A
+// producer built in mode "transfer" does not change. Expected values come from that rule, by hand, never from a run.
+// A frame is WHOLE when every element holds the one stamp its fill wrote. NOT covered (documented, not fixed): an
+// async fill(). "(guard)" = also passes on 1.7.0.
+// ---------------------------------------------------------------------------------------------------------------
+const F42L = { stride: 4, capacity: 4 };                        // 16 elements, so that a frame can be written in part
+const F42N = 16;
+const f42stamp = (f) => (f === null ? null : f.length === F42N && f.every((x) => x === f[0]) ? f[0] : "MIXED " + [...f]);
+const f42put = (p, v) => p.produce((s) => s.fill(v));
+// what a shared reader has now: through readInto() (a checked copy) and through read() (the live view)
+function f42look(c) {
+  const dst = new Float32Array(F42N).fill(-1), ok = c.readInto(dst);
+  return [ok ? f42stamp(dst) : "no frame", f42stamp(c.read()), c.lastFrame];
+}
+// an attached pair over the FIFO bus with frame 1 published and read
+function f42pair(count, mode = "auto") {
+  const { a, b, pump } = u2bus();
+  const c = frameChannel(b, F42L, u2o("consumer", "auto", count)), p = frameChannel(a, F42L, u2o("producer", mode, count));
+  pump();
+  assert.equal(c.mode, "shared", "setup: attached over shared memory");
+  assert.equal(f42put(p, 1), true, "setup: frame 1");
+  assert.deepEqual(f42look(c), [1, 1, 1], "setup: frame 1 read");
+  assert.equal(p.published, 1, "setup: published");
+  return { a, b, pump, p, c };
+}
+// one nested call whose fill would write a whole frame of 9s; `log` holds what it returned and if its fill ran
+function f42nest(p, log, extra) {
+  let ran = 0;
+  const r = p.produce((s) => { ran++; s.fill(9); if (extra) extra(); });
+  log.push([r, ran]);
+}
+const F42NO = [false, 0];                                       // refused, fill not called
+
+test("F42-1. shared fill(): a nested produce() at the start, half way or after the last write is false and calls no fill; the reader has frame 1 whole in between and the outer frame whole after; published and lastFrame grow by 1", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const mode of ["auto", "shared"]) for (const count of [2, 3, 4]) for (const at of [0, 8, F42N]) {
+    const tag = mode + ", count " + count + ", nested at " + at;
+    const { p, c } = f42pair(count, mode);
+    const inner = [], between = [];
+    const outer = p.produce((s) => {
+      for (let i = 0; i <= F42N; i++) {
+        if (i === at) { f42nest(p, inner); between.push(f42look(c)); }
+        if (i < F42N) s[i] = 2;
+      }
+    });
+    assert.deepEqual(inner, [F42NO], tag + ": [inner result, inner fill calls]");
+    assert.deepEqual(between, [[1, 1, 1]], tag + ": [readInto, read, lastFrame] in between");
+    assert.equal(outer, true, tag + ": outer");
+    assert.deepEqual(f42look(c), [2, 2, 2], tag + ": [readInto, read, lastFrame] after");
+    assert.equal(p.published, 2, tag + ": published");
+    p.dispose(); c.dispose(); cells++;
+  }
+  assert.equal(cells, 18);
+});
+
+test("F42-2a. shared fill() that throws after a nested call: that very error, the reader keeps frame 1 whole, published does not grow, the next produce() is true and whole, and a nested call in a later one is refused again", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const count of [2, 3, 4]) {
+    const tag = "count " + count, { p, c } = f42pair(count);
+    const inner = [], between = [], boom = new Error("user");
+    assert.throws(() => p.produce((s) => { s.fill(2, 0, 8); f42nest(p, inner); between.push(f42look(c)); throw boom; }), (e) => e === boom, tag + ": the user's error");
+    assert.deepEqual(inner, [F42NO], tag + ": [inner result, inner fill calls]");
+    assert.deepEqual(between, [[1, 1, 1]], tag + ": the read in between");
+    assert.deepEqual(f42look(c), [1, 1, 1], tag + ": the reader after the throw");
+    assert.equal(p.published, 1, tag + ": published after the throw");
+    assert.equal(f42put(p, 3), true, tag + ": the next produce()");
+    assert.deepEqual(f42look(c), [3, 3, 2], tag + ": its frame");
+    const again = [];
+    assert.equal(p.produce((s) => { s.fill(4, 0, 8); f42nest(p, again); s.fill(4, 8); }), true, tag + ": the one after");
+    assert.deepEqual(again, [F42NO], tag + ": nested in the one after");
+    assert.deepEqual(f42look(c), [4, 4, 3], tag + ": its frame");
+    assert.equal(p.published, 3, tag + ": published at the end");
+    p.dispose(); c.dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});
+
+test("F42-2b. shared fill() that throws with no nested call: that very error, frame 1 stays, the next two produce() calls are true and whole (guard)", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const count of [2, 3, 4]) {
+    const tag = "count " + count, { p, c } = f42pair(count);
+    const boom = new Error("user");
+    let ran = 0;
+    assert.throws(() => p.produce((s) => { ran++; s.fill(2, 0, 8); throw boom; }), (e) => e === boom, tag + ": the user's error");
+    assert.equal(ran, 1, tag + ": the throwing fill ran");
+    assert.deepEqual(f42look(c), [1, 1, 1], tag + ": the reader");
+    assert.equal(p.published, 1, tag + ": published");
+    for (const v of [3, 4]) {
+      assert.equal(f42put(p, v), true, tag + ": produce(" + v + ")");
+      assert.deepEqual(f42look(c), [v, v, v - 1], tag + ": frame " + v);
+    }
+    p.dispose(); c.dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});
+
+test("F42-3. shared fill(): several nested calls, one two callbacks deep, and one from inside another producer's fill() (and after it) are all false and call no fill", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const count of [2, 3, 4]) {
+    const tag = "count " + count, { p, c } = f42pair(count);
+    const [oa] = pairSync(), other = frameChannel(oa, F42L, u2o("producer", "auto", count));
+    assert.equal(other.mode, "shared", tag + ": setup: the other producer");
+    const inner = [], between = [];
+    let otherResult = null;
+    const outer = p.produce((s) => {
+      f42nest(p, inner);                                          // 1: before any write
+      s.fill(2, 0, 4);
+      f42nest(p, inner);                                          // 2
+      between.push(f42look(c));
+      s.fill(2, 4, 8);
+      [0].forEach(() => [0].forEach(() => f42nest(p, inner)));    // 3: two callbacks deep
+      between.push(f42look(c));
+      s.fill(2, 8, 12);
+      otherResult = other.produce((o) => { o.fill(5); f42nest(p, inner); });   // 4: from the other's fill
+      f42nest(p, inner);                                          // 5: after the other one returned
+      between.push(f42look(c));
+      s.fill(2, 12);
+      f42nest(p, inner);                                          // 6: after the last write
+    });
+    assert.deepEqual(inner, [F42NO, F42NO, F42NO, F42NO, F42NO, F42NO], tag + ": [inner result, inner fill calls]");
+    assert.deepEqual(between, [[1, 1, 1], [1, 1, 1], [1, 1, 1]], tag + ": the reads in between");
+    assert.equal(otherResult, true, tag + ": the other producer");
+    assert.equal(outer, true, tag + ": outer");
+    assert.deepEqual(f42look(c), [2, 2, 2], tag + ": the reader after");
+    assert.equal(p.published, 2, tag + ": published");
+    p.dispose(); c.dispose(); other.dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});
+
+// Q4: dispose() inside fill(). `order`: what the outer fill does, "n" = nested call, "d" = dispose().
+function f42disposed(order) {
+  let cells = 0;
+  for (const count of [2, 3, 4]) {
+    const tag = order + ", count " + count, { p, c, pump } = f42pair(count);
+    const inner = [], between = [];
+    let outer = null;
+    assert.doesNotThrow(() => {
+      outer = p.produce((s) => {
+        s.fill(2, 0, 8);
+        for (const x of order) { if (x === "n") f42nest(p, inner); else p.dispose(); }
+        between.push(f42look(c));
+        s.fill(2, 8);
+      });
+    }, tag + ": no throw");
+    assert.deepEqual(inner, [F42NO], tag + ": [inner result, inner fill calls]");
+    assert.deepEqual(between, [[1, 1, 1]], tag + ": the read in between");
+    assert.equal(outer, false, tag + ": outer");
+    for (let i = 0; i < 2; i++) f42nest(p, inner);
+    assert.deepEqual(inner.slice(1), [F42NO, F42NO], tag + ": produce() from then on");
+    assert.deepEqual(f42look(c), [1, 1, 1], tag + ": the reader, before the bye arrives");
+    pump();
+    assert.deepEqual(f42look(c), [1, 1, 1], tag + ": the reader, after the bye");
+    c.dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+}
+test("F42-4a. dispose() inside a shared fill() after a nested call: inner false, outer false, false from then on, frame 1 stays whole, no throw", { skip: !SAB_OK }, () => f42disposed("nd"));
+test("F42-4b. dispose() inside a shared fill() before a nested call: inner false, outer false, false from then on, frame 1 stays whole, no throw (guard)", { skip: !SAB_OK }, () => f42disposed("dn"));
+test("F42-4c. a dispose() written inside the INNER fill never runs: inner false, outer true, the producer lives on", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const count of [2, 3, 4]) {
+    const tag = "count " + count, { p, c } = f42pair(count);
+    const inner = [];
+    let disposed = 0;
+    const outer = p.produce((s) => { s.fill(2, 0, 8); f42nest(p, inner, () => { disposed++; p.dispose(); }); s.fill(2, 8); });
+    assert.deepEqual(inner, [F42NO], tag + ": [inner result, inner fill calls]");
+    assert.equal(disposed, 0, tag + ": the dispose() of the inner fill");
+    assert.equal(outer, true, tag + ": outer");
+    assert.deepEqual(f42look(c), [2, 2, 2], tag + ": the reader");
+    assert.equal(f42put(p, 3), true, tag + ": the next produce()");
+    assert.deepEqual(f42look(c), [3, 3, 3], tag + ": its frame");
+    p.dispose(); c.dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});
+
+// Q5: an "auto" producer switches to the ring INSIDE fill(): a "transfer" consumer is built there and the bus is
+// delivered there. seen[] = the stamp of every frame that consumer got, in arrival order (onFrame).
+function f42switch(mkbus, count, during, onFrame) {
+  const { a, b, pump } = mkbus(), seen = [];
+  const p = frameChannel(a, F42L, u2o("producer", "auto", count));
+  assert.equal(p.mode, "shared", "setup: shared before the switch");
+  assert.equal(f42put(p, 1), true, "setup: frame 1");
+  let c = null;
+  const attach = () => {
+    c = frameChannel(b, F42L, Object.assign(u2o("consumer", "transfer", count), { onFrame: (f) => { seen.push(f42stamp(f)); if (onFrame) onFrame(p, f); } }));
+    pump();
+    assert.equal(p.mode, "transfer", "setup: switched inside fill()");
+  };
+  let outer = null, thrown = null;
+  try { outer = p.produce((s) => during(p, s, attach)); } catch (e) { thrown = e; }
+  pump();
+  return { p, c: () => c, pump, seen, outer, thrown };
+}
+function f42switchNested(where) {
+  let cells = 0;
+  for (const [name, mkbus] of E1BUS) for (const count of [2, 3, 4]) {
+    const tag = name + ", count " + count, inner = [];
+    const t = f42switch(mkbus, count, (p, s, attach) => {
+      s.fill(2, 0, 8);
+      if (where === "before") f42nest(p, inner);
+      attach();
+      if (where === "after") f42nest(p, inner);
+      s.fill(2, 8);
+    });
+    assert.equal(t.thrown, null, tag + ": no throw");
+    assert.deepEqual(inner, [F42NO], tag + ": [inner result, inner fill calls]");
+    assert.equal(t.outer, true, tag + ": outer");
+    assert.deepEqual(t.seen, [1, 2], tag + ": frames on the ring: the resent frame 1, then the outer one, whole");
+    assert.equal(f42stamp(t.c().read()), 2, tag + ": read()");
+    assert.equal(t.p.published, 2, tag + ": published");
+    assert.equal(t.p.free, count - 1, tag + ": free (the consumer holds one buffer)");
+    t.p.dispose(); t.c().dispose(); cells++;
+  }
+  assert.equal(cells, 9);
+}
+test("F42-5a. the switch to the ring inside fill(), a nested call BEFORE it: false, no fill; outer true, its frame whole after the resent frame 1", { skip: !SAB_OK }, () => f42switchNested("before"));
+test("F42-5b. the switch to the ring inside fill(), a nested call AFTER it, same fill: false, no fill; outer true, its frame whole after the resent frame 1 (accepted limit, pinned)", { skip: !SAB_OK }, () => f42switchNested("after"));
+
+// after the switching produce(): one nested pair on the ring, count 3
+function f42ringNest(t, tag) {
+  const inner = [];
+  let ran = 0;
+  t.seen.length = 0;
+  const outer = t.p.produce((s) => {
+    s.fill(7, 0, 8);
+    inner.push(t.p.produce((s2) => { ran++; s2.fill(8); }));
+    s.fill(7, 8);
+  });
+  t.pump();
+  assert.deepEqual([inner, ran, outer], [[true], 1, true], tag + ": [inner results, inner fill calls, outer] on the ring");
+  assert.deepEqual(t.seen, [8, 7], tag + ": both frames arrive whole, the inner one first");
+  assert.equal(t.p.free, 2, tag + ": free");
+  assert.equal(t.p.free + (t.c().read() !== null ? 1 : 0), 3, tag + ": the pool is conserved");
+}
+test("F42-5c. once the switching produce() has returned, nesting on the ring works as in transfer mode: inner true, both whole, free and pool conserved (count 3) (guard)", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const [name, mkbus] of E1BUS) {
+    const t = f42switch(mkbus, 3, (p, s, attach) => { s.fill(2, 0, 8); attach(); s.fill(2, 8); });
+    assert.deepEqual([t.outer, t.thrown, t.seen.join()], [true, null, "1,2"], name + ": setup");
+    f42ringNest(t, name);
+    t.p.dispose(); t.c().dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});
+test("F42-5d. a fill() that throws after the switch: that very error, and nesting on the ring works in the next produce() (count 3) (guard)", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const [name, mkbus] of E1BUS) {
+    const boom = new Error("user");
+    const t = f42switch(mkbus, 3, (p, s, attach) => { s.fill(2, 0, 8); attach(); throw boom; });
+    assert.equal(t.thrown, boom, name + ": the user's error");
+    assert.deepEqual(t.seen, [1], name + ": setup: only the resent frame");
+    f42ringNest(t, name);
+    t.p.dispose(); t.c().dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});
+test("F42-5e. \"filling\" ends when fill() returns: a produce() from onFrame, inside the send of the switching produce(), is true (guard)", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const [name, mkbus] of E1SYNC) {
+    const inner = [];
+    const t = f42switch(mkbus, 3, (p, s, attach) => { s.fill(2, 0, 8); attach(); s.fill(2, 8); },
+      (p, f) => { if (f[0] === 2) inner.push(f42put(p, 8)); });
+    assert.deepEqual(inner, [true], name + ": produce() from onFrame");
+    assert.equal(t.outer, true, name + ": outer");
+    assert.deepEqual(t.seen, [1, 2, 8], name + ": frames");
+    t.p.dispose(); t.c().dispose(); cells++;
+  }
+  assert.equal(cells, 2);
+});
+
+// Q6: mode "shared", refused by a "transfer" consumer inside fill().
+function f42refused(where) {
+  let cells = 0;
+  for (const [name, mkbus] of E1BUS) for (const count of [2, 3, 4]) {
+    const tag = name + ", count " + count, { a, b, pump } = mkbus(), inner = [];
+    const p = frameChannel(a, F42L, u2o("producer", "shared", count));
+    let outer = null, refuser = null;
+    assert.doesNotThrow(() => {
+      outer = p.produce((s) => {
+        s.fill(2, 0, 8);
+        if (where === "before") f42nest(p, inner);
+        refuser = frameChannel(b, F42L, u2o("consumer", "transfer", count)); pump();
+        if (where === "after") f42nest(p, inner);
+        s.fill(2, 8);
+      });
+    }, tag + ": no throw");
+    pump();
+    assert.deepEqual(inner, [F42NO], tag + ": [inner result, inner fill calls]");
+    assert.equal(outer, false, tag + ": outer");
+    assert.equal(p.published, 0, tag + ": published");
+    assert.equal(refuser.read(), null, tag + ": the refusing consumer got no frame");
+    const c = frameChannel(b, F42L, u2o("consumer", "auto", count)); pump();
+    assert.equal(f42put(p, 3), true, tag + ": produce() once a consumer has taken the memory"); pump();
+    assert.deepEqual(f42look(c), [3, 3, 1], tag + ": its frame");
+    const again = [];
+    assert.equal(p.produce((s) => { s.fill(4, 0, 8); if (where === "before") f42nest(p, again); s.fill(4, 8); }), true, tag + ": the one after");
+    assert.deepEqual(again, where === "before" ? [F42NO] : [], tag + ": nested in the one after");
+    assert.deepEqual(f42look(c), [4, 4, 2], tag + ": its frame");
+    p.dispose(); c.dispose(); refuser.dispose(); cells++;
+  }
+  assert.equal(cells, 9);
+}
+test("F42-6a. mode \"shared\" refused inside fill(), a nested call before the refusal: false, no fill, outer false, published 0; true and whole once a consumer has taken the memory", { skip: !SAB_OK }, () => f42refused("before"));
+test("F42-6b. mode \"shared\" refused inside fill(), a nested call after the refusal: false, outer false; true and whole once a consumer has taken the memory (guard)", { skip: !SAB_OK }, () => f42refused("after"));
+
+test("F42-7. ANOTHER producer on the same transport, called inside a shared fill(): a second shared one and a transfer one are true, each frame whole in its own memory, and the outer frame whole (guard)", { skip: !SAB_OK }, () => {
+  const L2 = { stride: 4, capacity: 8 }, L3 = { stride: 4, capacity: 2 };
+  const stampN = (f, n) => (f !== null && f.length === n && f.every((x) => x === f[0]) ? f[0] : "MIXED or none");
+  let cells = 0;
+  for (const count of [2, 3, 4]) {
+    const tag = "count " + count, { a, b, pump, p, c } = f42pair(count);
+    const c2 = frameChannel(b, L2, u2o("consumer", "auto", count)), p2 = frameChannel(a, L2, u2o("producer", "shared", count));
+    const c3 = frameChannel(b, L3, u2o("consumer", "transfer", count)), p3 = frameChannel(a, L3, u2o("producer", "transfer", count));
+    pump();
+    assert.deepEqual([p.mode, p2.mode, p3.mode], ["shared", "shared", "transfer"], tag + ": setup");
+    let r2 = null, r3 = null, ran = 0;
+    const outer = p.produce((s) => {
+      s.fill(2, 0, 8);
+      r2 = p2.produce((o) => { ran++; o.fill(5); });
+      r3 = p3.produce((o) => { ran++; o.fill(6); });
+      s.fill(2, 8);
+    });
+    pump();
+    assert.deepEqual([r2, r3, ran, outer], [true, true, 2, true], tag + ": [shared, transfer, inner fill calls, outer]");
+    assert.equal(stampN(c2.read(), 32), 5, tag + ": the second shared frame");
+    assert.equal(stampN(c3.read(), 8), 6, tag + ": the transfer frame");
+    assert.deepEqual(f42look(c), [2, 2, 2], tag + ": the outer frame");
+    assert.deepEqual([p.published, p2.published], [2, 1], tag + ": published");
+    p.dispose(); p2.dispose(); p3.dispose(); c.dispose(); c2.dispose(); c3.dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});
+
+test("F42-8. a producer built in mode \"transfer\", count 3: a nested produce() in fill() is true and both frames arrive whole, pool conserved (guard)", async () => {
+  const [a, b] = pair(), seen = [];
+  const p = frameChannel(a, F42L, u2o("producer", "transfer", 3));
+  const c = frameChannel(b, F42L, Object.assign(u2o("consumer", "transfer", 3), { onFrame: (f) => { seen.push(f42stamp(f)); } }));
+  await tick();
+  const inner = [];
+  let ran = 0;
+  const outer = p.produce((s) => { s.fill(1, 0, 8); inner.push(p.produce((s2) => { ran++; s2.fill(2); })); s.fill(1, 8); });
+  assert.deepEqual([inner, ran, outer], [[true], 1, true], "[inner results, inner fill calls, outer]");
+  assert.equal(p.free, 1, "free before delivery");
+  await tick(); await tick();
+  assert.deepEqual(seen, [2, 1], "both frames whole, the inner one first");
+  assert.equal(p.free, 2, "free");
+  assert.equal(p.free + (c.read() !== null ? 1 : 0), 3, "free + held");
+  p.dispose(); c.dispose();
+});
+
+// Q9: the reader is a real thread. It takes the offer this thread caught and reads without a pause. ctl words:
+// 0 = the window number (odd = open), 1 = reads begun and ended inside one open window, 2 = MIXED reads,
+// 3 = stop, 4 = reader ready, 5 = all reads.
+const F42_READER = `
+  const { workerData: w, parentPort } = require("node:worker_threads");
+  (async () => {
+    const { frameChannel } = await import(w.url);
+    const h = {};
+    const c = frameChannel({ onRaw: () => () => {}, send() {}, on(t, f) { h[t] = f; return () => {}; }, post() {} },
+      w.layout, { role: "consumer", mode: "shared", count: w.count });
+    h["lw:fc:sab"](w.offer);
+    const ctl = new Int32Array(w.ctl), dst = new Float32Array(w.n), end = Date.now() + 15000;
+    Atomics.store(ctl, 4, c.mode === "shared" ? 1 : -1);
+    Atomics.notify(ctl, 4);
+    while (Atomics.load(ctl, 3) === 0 && Date.now() < end) {
+      const before = Atomics.load(ctl, 0);
+      if (!c.readInto(dst)) continue;
+      let mixed = false;
+      for (let i = 1; i < dst.length; i++) if (dst[i] !== dst[0]) { mixed = true; break; }
+      if (mixed) Atomics.add(ctl, 2, 1);
+      Atomics.add(ctl, 5, 1);
+      if ((before & 1) === 1 && Atomics.load(ctl, 0) === before) { Atomics.add(ctl, 1, 1); Atomics.notify(ctl, 1); }
+    }
+    c.dispose();
+    parentPort.postMessage("done");
+  })();
+`;
+test("F42-9. a reader on a real thread, 4,096 values: the outer fill() writes half, calls produce(), waits for reads, writes the rest, waits again: 0 MIXED reads, and every window was read", { skip: !SAB_OK, timeout: 30000 }, async () => {
+  const layout = { stride: 4, capacity: 1024 }, N = 4096, HALF = 2048, ROUNDS = 20, PER = 3;
+  for (const count of [2, 3, 4]) {
+    const tag = "count " + count;
+    const [a, b] = pairSync();
+    let offer = null;
+    b.on("lw:fc:sab", (m) => { if (m && m.sab && !offer) offer = m; });
+    const p = frameChannel(a, layout, { role: "producer", mode: "shared", count });
+    assert.ok(offer !== null, tag + ": setup: the offer");
+    const ctl = new Int32Array(new SharedArrayBuffer(32));
+    assert.equal(p.produce((s) => s.fill(1)), true, tag + ": setup: frame 1");
+    const reader = new U1NodeWorker(F42_READER, { eval: true, workerData: { url: new NativeURL("../Worker.js", import.meta.url).href, offer, layout, count, n: N, ctl: ctl.buffer } });
+    try {
+      let failed = null;
+      reader.on("error", (e) => { failed = e; });
+      const done = new Promise((res) => { reader.once("message", res); reader.once("exit", res); });
+      // bounded waits: the expiry of one FAILS the test
+      if (Atomics.load(ctl, 4) === 0) Atomics.wait(ctl, 4, 0, 5000);
+      assert.equal(Atomics.load(ctl, 4), 1, tag + ": setup: the reader is ready and shared");
+      let windows = 0;
+      const window = () => {
+        const want = Atomics.load(ctl, 1) + PER, end = Date.now() + 3000;
+        Atomics.add(ctl, 0, 1);                                   // open (odd)
+        for (let n = Atomics.load(ctl, 1); n < want; n = Atomics.load(ctl, 1)) {
+          assert.ok(Date.now() < end, tag + ": the reader made no " + PER + " reads in 3 s (" + failed + ")");
+          Atomics.wait(ctl, 1, n, 50);
+        }
+        Atomics.add(ctl, 0, 1);                                   // closed (even)
+        windows++;
+      };
+      const inner = [];
+      let ran = 0, trues = 0;
+      for (let k = 1; k <= ROUNDS; k++) {
+        const v = 10 * k;
+        const outer = p.produce((s) => {
+          s.fill(v, 0, HALF);
+          inner.push(p.produce((s2) => { ran++; s2.fill(v + 1); }));
+          window();
+          s.fill(v, HALF);
+          window();
+        });
+        if (outer === true) trues++;
+      }
+      Atomics.store(ctl, 3, 1);
+      await done;
+      assert.equal(Atomics.load(ctl, 2), 0, tag + ": MIXED reads out of " + Atomics.load(ctl, 5));
+      assert.equal(windows, 2 * ROUNDS, tag + ": windows");
+      assert.ok(Atomics.load(ctl, 1) >= 2 * ROUNDS * PER, tag + ": reads inside the windows: " + Atomics.load(ctl, 1));
+      assert.equal(inner.length, ROUNDS, tag + ": nested calls made");
+      assert.deepEqual([inner.filter((r) => r !== false).length, ran, trues], [0, 0, ROUNDS], tag + ": [nested not false, inner fill calls, outer true]");
+    } finally {
+      Atomics.store(ctl, 3, 1);
+      await reader.terminate();
+      p.dispose();
+    }
+  }
+});
+
+// How fill() is called: through one argument list made at construction.
+test("F42-10. a shared fill() gets (view, the SharedArrayBuffer) and `this` undefined in every slot; after a fill that is no function (TypeError) or that returns a promise the next produce() is true and whole (guard)", { skip: !SAB_OK }, () => {
+  let cells = 0;
+  for (const count of [2, 3, 4]) {
+    const tag = "count " + count, { a, b, pump } = u2bus(), seen = new Set();
+    let sab = null;
+    b.on("lw:fc:sab", (m) => { if (m && m.sab) sab = m.sab; });
+    const c = frameChannel(b, F42L, u2o("consumer", "auto", count)), p = frameChannel(a, F42L, u2o("producer", "auto", count));
+    pump();
+    const H = new Int32Array(sab, 0, 4);                          // structuredClone() shares the memory, not the object
+    for (let i = 1; i <= count + 1; i++) {
+      let got = null;
+      assert.equal(p.produce(function (v, buf) { got = [this, arguments.length, buf instanceof SharedArrayBuffer, v.buffer === buf]; seen.add(v.byteOffset); v.fill(i); }), true, tag + ": frame " + i);
+      assert.deepEqual(got, [undefined, 2, true, true], tag + ": [this, arguments, a SharedArrayBuffer, the view's own]");
+      assert.equal(H[2], i, tag + ": FRAMES of the memory handed over");
+    }
+    assert.equal(seen.size, count, tag + ": slots written");
+    let v = count + 1;
+    for (const bad of [undefined, null, {}, 1]) {
+      assert.throws(() => p.produce(bad), TypeError, tag + ": fill is " + bad);
+      assert.deepEqual(f42look(c), [v, v, v], tag + ": the reader after it"); v++;
+      assert.equal(f42put(p, v), true, tag + ": the next produce()");
+    }
+    v++;
+    assert.equal(p.produce((s) => { s.fill(v); return Promise.resolve(); }), true, tag + ": a fill that returns a promise");
+    v++;
+    assert.equal(f42put(p, v), true, tag + ": the one after it");
+    assert.deepEqual(f42look(c), [v, v, v], tag + ": its frame");
+    p.dispose(); c.dispose(); cells++;
+  }
+  assert.equal(cells, 3);
+});

@@ -66,6 +66,7 @@ U4e (345f313, 5dfa7a6) and D13, and from the probes of lane DQ; folded in by lan
 B49, C49, D56, E31, the closing of E30, and the updates of B45, C31, C39, C44, C47, D45, E26 and E28 come from the hand-backs of wave 10 lanes VM (the audit of mpmc(), re-run), DQ2 (07320cb),
 C5 (5cb9dc5) and FX (5c78904), and from lane FD's own runs; folded in by lane FD (2026-12-27).
 The 2026-12-27 updates of C3, C32, D2 and D42 come from wave 10 lane Z10 (the preparation of 1.7.0).
+B50 and the closing of F42 come from wave 11 lane F42 (2026-12-28); the paths in B50 without a folder are under `.handoff/lanes-w11/F42/`.
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -1227,6 +1228,21 @@ The same cause under E30's number: after a drain() by hand, or a second watch(),
 So 20 to 40 us of CPU for each worker that wakes for nothing. Under full load nobody sleeps: 60,000 jobs on 4 workers took 200 to 202 ms before and 198 to 202 ms after (medians of 7).
 **Source.** SPEC C-15, C-16, A19; `.handoff/m5/U9/NEXT-FX.md`.
 **Reopen only if:** a job waits beside a sleeping worker whose thread is free, or a load shows that the wakes cost more than the wait.
+
+### B50. frameChannel: a fill() that called produce() on its own channel let a reader take a mixed frame (was F42)
+
+**Found.** 2026-12-23, wave 10 lane WM, by reading; run on 2026-12-25 by lane D12. In every release with shared mode that was run: 1.6.1 (94848612) and 1.7.0 (10a202f5).
+**What happened.** In shared mode the inner produce() got the slot of the outer one and published it. The outer fill() went on writing into the published slot. The sequence number did not move, so readInto() took half of each frame and `torn` did not count it. If the outer fill() then threw, the mixed frame stayed until the next produce(). A user met it by calling produce() in fill(), also through a callback that fill() set off. Mode "transfer" never mixed: the inner call takes another buffer, or returns false.
+**Evidence of the fault.** 2026-12-25, Node v26.8.2, one run a build (`.handoff/m5/U7/probes/f42/out.txt`), frames of 4,096 values, a reader on a real thread, 20,000 produce() calls: 18,850 of 42,903 reads mixed on 1.6.1; without nesting 0 of 18,205. 2026-12-28, 1.7.0, 200 frames whose fill() waits for the reader (`coder/logs/attack-before.log`): 1,120 to 1,344 mixed reads of 4,001 to 4,425, 4 runs.
+**Verdict.** RULED 2026-12-25 "Fix after M5 (Recommended)" and 2026-12-28 (Q-F42-1): the inner call returns false and its frame is dropped, which the caller sees (law 1). FIXED after 1.7.0 (Worker.js 6c6c1c2d): a flag that is up while fill() runs. The check is the first line of produce(), so a nested call returns false also when fill() has just moved the channel to the ring; 1.7.0 sent it there. Accepted: one rule, and the outer frame would have followed it, older after newer.
+**Refused: try / catch or try / finally around `fill(v, sab)`.** Both are right, and both cost a fill() that loops 1.4 to 2.9 times its time (REPORTED; 2026-12-28, host PRELIMINARY, load1 2.0 to 2.7; 9 rounds, Node v26.8.2, `coder/logs/ab2.log`; try / finally alone, 7 rounds, the same on Node 22.23.4 and 24.22.1, `ab2-node22-24.log`): 4,096 writes 1,086 -> 3,099 ns. V8 inlines fill() into the try block, where its loops are not peeled; with `--no-turbo-loop-peeling` 1.7.0 is as slow (`ab2-nopeel.log`). RULED 2026-12-28 "Reflect.apply (Recommended)": the call goes through Reflect.apply with one argument list made at construction, which V8 did not inline in these runs.
+**Cost of the shipped text, REPORTED.** 5 rounds, one process per build and fill, Apple M4 Pro, Node v26.8.2, load1 1.6 (`coder/logs/option.log`), medians, 1.7.0 -> now: one write 29.6 -> 34.6 ns, 64 writes 48.0 -> 53.3 ns, 4,096 writes 1,058 -> 1,072 ns. An earlier text with the same call (4cd2f334), 7 rounds, 1 and 64 writes: Node 22.23.4 25.9 -> 30.8 and 46.1 -> 56.7 ns, Node 24.22.1 26.7 -> 34.2 and 41.6 -> 47.7 ns (`coder/logs/ab2-node22-24.log`). 0 collections in 20,000,000 calls, plain and nested, against 611 of a control that allocates. `npm run gate`: 0.07 B per frame in shared mode, 0.65 on 1.7.0, 3 runs each.
+In browsers, 2026-12-29, 5 rounds, a fresh page per build and fill, host PRELIMINARY, load1 2.5 to 5.1 (`qa/logs/s3-chromium.log`, `s3-firefox.log`), 1.7.0 -> now, for 1, 64 and 4,096 writes: Chromium 151 25.6 -> 31.7, 43.5 -> 47.3 and 1,070 -> 1,085 ns; a direct call in the try block 26.2, 76.7 and 3,016. Firefox 153 6.7 -> 12.2, 25.4 -> 32.5 and 1,094 -> 1,092 ns; a direct call there 8.0, 27.7 and 1,092: Firefox does not have the cost that the ruling avoids, and pays 4 to 5 ns more per frame for it.
+**Evidence of the fix.** Worker.test.js F42-1 to F42-10, 18 tests: 9 red on 1.7.0, 9 guards. 0 mixed of 3,005 reads in the probe above, one run. 2026-12-29, Chromium 151 and Firefox 153, the producer in the worker or on the page, 2, 3 and 4 slots, 400 frames each (`qa/logs/s2-browsers.log`): 0 mixed of 4,844 to 5,334 reads a row in 12 rows; 1.7.0 3,727 to 4,226 mixed of 5,052 to 5,897. The three test files that hold F42's rows and their neighbours: 341 of 341 on Node 22 and 24, macOS and Linux arm64. No Safari and no x64 host was run. The stack limit swept across the call of fill(), interpreter only: 985 throws before fill() ran, the flag never stayed up (`coder/logs/attack-apply2.log`). 21 mutants of the review: 15 caught by the first 17 tests, five by F42-10, which was written for them, and one (the list not dropped in letGo()) by torture tier T7, a control of its own.
+**Limits.** An async fill() is not covered: what it writes after its first `await` lands in a slot that is published (run on both builds); the documents say that fill must be synchronous. A `vm` timeout that stops fill() runs no `finally`: the producer then returns false for good, 1.7.0 went on (`rv1/logs-probe.txt`; found in review, accepted: no worker or page does that by itself).
+**Trap.** Tier T7 quotes a line of letGo() that the fix changed, and only the review ran it. The tests that a change touches are also those that quote its text: grep the torture files for each line you change.
+**Source.** `.handoff/lanes-w11/F42/` (`coder/`, `helper/`, `rv1/`, NEXT-F42.md), `.handoff/lanes-w11/proposal/VERDICT.md`; `.handoff/m5/U7/probes/f42/`; `.handoff/lanes-w10/WM/seqlock/RESULT.md`.
+**Reopen only if:** a reader takes a mixed frame from a synchronous fill(), or a program shows that the 4 to 11 ns per frame matter, or V8 begins to inline through Reflect.apply (then the loops of fill() are slow again).
 
 ---
 
@@ -3211,14 +3227,7 @@ FIXED in 264bf81: see B44.
 
 ### F42. frameChannel: a fill() that calls produce() on its own channel lets a reader take a mixed frame
 
-**Found.** 2026-12-23, wave 10 lane WM, by reading; run on 2026-12-25 by lane D12. In the released 1.6.1 (94848612), and the same on c280b291.
-**What happens.** In shared mode the inner produce() gets the slot of the outer one and publishes it. The outer fill() goes on writing into the published slot. The sequence number does not move, so readInto() takes half of each frame and `torn` does not count it. If the outer fill() then throws, the mixed frame stays until the next produce(). A user meets it by calling produce() in fill(), also through a callback that fill() sets off.
-**Evidence.** 2026-12-25, Node v26.8.2, correctness only, one run a build (`.handoff/m5/U7/probes/f42/out.txt`), frames of 4,096 values. Reader on a real thread, 20,000 produce() calls: 18,850 of 42,903 reads mixed on 1.6.1, 16,714 of 40,606 on c280b291; without nesting 0 of 18,205 and 0 of 17,341. On one thread, by script: mixed with 2, 3 and 4 slots, `torn` 0. Mode "transfer" never mixes: the inner call takes another buffer, or returns false. No browser was run.
-**Fix tried on a copy (law 7).** An inner produce() returns false and its frame is dropped (`f42/mk.py`): 0 of 17,959 reads mixed, and the 351 tests of the five files that touch frameChannel stay green (`out-try.txt`, `try-a.txt`, `try-b.txt`). Its cost on the hot path was not measured.
-**State.** OPEN. RULED 2026-12-25 "Fix after M5 (Recommended)": an engine unit of its own beside F39. Until then Worker.d.ts says it at produce(); README and llms.txt follow with M5's docs unit.
-**Gate of a fix.** the nested rows of f42.mjs read whole frames only, and are red on 1.6.1; produce() keeps 0 B per frame.
-**Source.** `.handoff/m5/U7/probes/f42/`; `.handoff/lanes-w10/WM/seqlock/RESULT.md`.
-**Reopen only if:** (open).
+FIXED after 1.7.0 (Worker.js 6c6c1c2d, 2026-12-28): see B50.
 
 ### F43. mpmc(): a worker that delivers a job again keeps a wake that was meant for another job
 

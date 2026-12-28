@@ -5,6 +5,40 @@ All notable changes to `@zakkster/lite-worker` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `frameChannel` in shared mode: a `produce()` called inside the `fill()` of its own channel,
+  directly or through a callback, now returns `false`. Its `fill` is not called, and the outer
+  frame is published whole. Up to 1.7.0 both wrote into one slot, so a consumer could read a mix
+  of two frames, and `torn` did not count it (LEDGER F42, now B50). It also returns `false` when
+  that same `fill()` has just moved the channel to the ring; 1.7.0 sent the inner frame there.
+  Transfer mode has not changed: a nested call works while a buffer is free.
+
+### Changed
+
+- `frameChannel` in shared mode calls `fill` through `Reflect.apply`: 4 to 11 ns more per
+  frame for a small `fill`, by engine (most on Node 22). With a direct call the fix would have
+  made a `fill` that loops take up to 2.9 times as long in V8.
+  Medians of `produce()`, 1.7.0 and now: 29.6 and 34.6 ns for a `fill` of one write, 48.0 and
+  53.3 ns for 64 writes, 1,058 and 1,072 ns for 4,096 (5 rounds, one process each, Apple M4 Pro,
+  Node 26.8.2, 2026-12-28). One write: 25.6 and 31.7 ns in Chromium 151, 6.7 and 12.2 ns in
+  Firefox 153, where a direct call has no such cost for loops (5 rounds, 2026-12-29). All preliminary;
+  reported, not gated.
+- In shared mode `produce()` with a value that is no function still throws a `TypeError`, with another text.
+
+### Documentation
+
+- README, llms.txt and the typings say that `fill` must be synchronous. In shared mode, what an
+  `async` one writes after its first `await` lands in a frame that is already published. It was
+  so before, too.
+
+### Tests
+
+- 18 new tests of a `produce()` inside `fill()`, one of them with a reader on a real thread; nine
+  are red on 1.7.0, the others hold what must not change. Torture tier T7 has one more control.
+
 ## [1.7.0] - 2026-12-28
 
 The engine's only change since 1.6.1 is the new `mpmc()`: one more export, one more member of

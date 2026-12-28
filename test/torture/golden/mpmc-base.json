@@ -9,8 +9,9 @@
     "makeFrameChannel": {
       "start": "function makeFrameChannel(",
       "end": "\n}\n",
-      "bytes": 22152,
-      "sha256": "5c82abb07c2b50f3092bf3e3768dfbbb8e2dbf3c3e458b869f595b02789d5c20"
+      "note": "Not the text of 1.6.1: cut again after 1.7.0, with the change of produce() for F42.",
+      "bytes": 22602,
+      "sha256": "e21b90735ea350065fbf42652041462837b907c85a7d6ff32acff8ef9ed02fc3"
     },
     "makeCanvasControl": {
       "start": "function makeCanvasControl(",

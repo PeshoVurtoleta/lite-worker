@@ -295,7 +295,7 @@ function makeFrameChannel(transport, layout, options) {
       attachShared(new SharedArrayBuffer(HDR_BYTES + count * byteLength), count);
       var meta = { sab: sab, stride: stride, capacity: capacity, kind: kind, count: count, byteLength: byteLength };
       // own: the memory while it is ours. hdr: null while produce() may not publish there.
-      var own = hdr, ring = null, sent = 0;
+      var own = hdr, ring = null, sent = 0, filling = false, args = [null, sab];
 
       // Out here: a closure inside produce() would allocate on every call.
       var back = function () {
@@ -312,7 +312,7 @@ function makeFrameChannel(transport, layout, options) {
       // The bye makes our consumers say hello to the other producers.
       var letGo = function (bits) {
         Atomics.or(own, LIFE, bits);
-        own = hdr = slots = sab = meta = null;
+        own = hdr = slots = sab = meta = args = null;
         try { offHello(); } finally {
           try { transport.post("lw:fc:sab", { sab: null }); } catch (e) { /* ENDED is set */ }
         }
@@ -356,10 +356,15 @@ function makeFrameChannel(transport, layout, options) {
         // odd SEQ or a changed SEQ knows it raced and retries; the same even SEQ
         // at both ends means PUB and FRAMES belong together. fill() can take
         // the memory away (a hello, a dispose()): hdr is checked again.
+        // A produce() inside fill() would take the slot that fill() is writing, so it
+        // returns false. The check is first: fill() may have moved us to the ring.
         produce: function (fill) {
+          if (filling) return false;
           if (hdr === null && !back()) return onRing(fill);
           var w = (Atomics.load(hdr, PUB) + 1) % count, v = slots[w];
-          fill(v, sab);
+          filling = true; args[0] = v;
+          // Not fill(v, sab): V8 would inline it into the try block, where its loops run slower.
+          try { Reflect.apply(fill, undefined, args); } finally { filling = false; }
           if (hdr === null && !back()) return onRing(copy(v));
           Atomics.add(hdr, SEQ, 1);      // -> odd: publish in progress
           Atomics.store(hdr, PUB, w);
@@ -1996,10 +2001,10 @@ function mpmcShape(layout, options, keys) {
 // EPOCH (the wait then does not start, or it ends).
 //
 // A push() wakes every sleeper. So a wait that main has not notified saw an empty ring
-// after the last publish (or main still owes that wake: wakeOwed), and an end that cannot use its wake (its places are full, it
-// has stopped watching, its handler keeps the thread) owes nobody anything: each of the
-// others looks at the ring by itself. A wait cannot be taken back: the next watch() goes
-// on with it.
+// after the last publish (or main still owes that wake: wakeOwed), and an end that
+// cannot use its wake (its places are full, it has stopped watching, its handler keeps
+// the thread) owes nobody anything: each of the others looks at the ring by itself. A
+// wait cannot be taken back: the next watch() goes on with it.
 //
 // A pass gives the thread back after 128 looks at the ring, or a busy queue would
 // keep this worker from its messages. The count goes on over passes that a done()

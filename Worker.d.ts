@@ -367,12 +367,18 @@ export interface ProducerFrameChannel extends FrameChannelBase {
    * `post` / `on` cannot do that.
    * In shared mode the writer always has a slot, so it returns `true` and an unread frame is
    * simply superseded in place. Either way nothing queues. In shared mode it returns `false`
-   * only after dispose(), or with `mode: "shared"` once a `mode: "transfer"` consumer has refused the
-   * memory, until some consumer has taken it.
+   * only after dispose(), with `mode: "shared"` once a `mode: "transfer"` consumer has refused the
+   * memory, until some consumer has taken it, or inside a `fill` of the same channel.
    *
-   * Do not call `produce()` of the same channel inside `fill`, directly or through a
-   * callback: in shared mode a consumer can then read a frame that is a mix of the
-   * two, and `torn` does not count it.
+   * In shared mode a `produce()` of the same channel inside `fill`, directly or through a
+   * callback, returns `false`: its `fill` is not called, and the outer frame is published
+   * whole. That holds to the end of a `fill` in which the channel went to the ring. In
+   * transferable mode it works while a buffer is free. Up to 1.7.0 a consumer in shared mode
+   * could then read a mix of the two frames, and `torn` did not count it: with 1.7.0 or older,
+   * do not nest.
+   *
+   * `fill` must be synchronous. In shared mode, what it writes after an `await` lands in a
+   * frame that is already published.
    */
   produce(fill: (view: Float32Array | Uint8Array, buffer: ArrayBuffer | SharedArrayBuffer) => void): boolean;
   /**
