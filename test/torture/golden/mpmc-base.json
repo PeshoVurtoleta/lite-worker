@@ -22,8 +22,9 @@
     "makeMailbox": {
       "start": "function makeMailbox(",
       "end": "\n}\n",
-      "bytes": 49005,
-      "sha256": "a7e1afa01ecc5fa8e4caa7c00b4d34b5cefb304d4f51e90691dd9f1815d936d4"
+      "note": "Not the text of 1.6.1: cut again after 1.7.0, with the wrap of the positions at 2^30 for F39.",
+      "bytes": 49761,
+      "sha256": "278441e095b23f311b918f3a5177d654a7038c607755068663653b6e79b1b889"
     },
     "defineMailboxCodes": {
       "start": "function defineMailboxCodes(",

@@ -34,7 +34,7 @@
 //   - in phase A, a fault the scheduling never exposes: a free-running pair
 //     interleaves differently on every run, so only B and C are deterministic;
 //   - f64 lanes, words other than 2, slots other than 16, positions near the
-//     Int32 wrap (L3s has the wrap), the fallback (mode "shared" only);
+//     wrap (L3s has it), the fallback (mode "shared" only);
 //   - why a lane closed: one that closes by itself in A or B still prints the
 //     30 s text;
 //   - in the phase-A allocation reading (reported, not judged): garbage the
@@ -69,7 +69,7 @@ const A_WINDOWS = 8;                     // phase A is read in 8 equal windows (
 
 // SPLICE anchors: test/mailbox-slab.test.js MUT.headFirst / MUT.sealFrees, each exactly once.
 const A_HEAD = "      onRecord(sl, q * slotW, ln, v, r);";
-const T_HEAD = "      Atomics.store(hv, 0, (pos + 1) | 0); onRecord(sl, q * slotW, ln, v, r);";
+const T_HEAD = "      Atomics.store(hv, 0, (pos + 1) & pm); onRecord(sl, q * slotW, ln, v, r);";
 const A_SEAL = "      hc[65] = 1;\n";
 const T_SEAL = "      hc[65] = 1; Atomics.store(i32, 0, hc[32]);\n";
 

@@ -67,7 +67,7 @@ const READY = 0, GO = 1, DONE = 2, RELEASE = 3, ACK = 4, STOP = 5, CTL_BYTES = 6
 const BURST = 1000, TICK_MS = 50, STILL_TICKS = 40, DEADLINE_MS = 2000;              // C10-r
 
 const COPY = "for (var k = 0; k < w; k++) pv[b + k] = src[off + k];";
-const STORE = "Atomics.store(i32, 32, (t + 1) | 0);";
+const STORE = "Atomics.store(i32, 32, (t + 1) & pmask);";
 const C2_ANCHOR = COPY + "\n        " + STORE, C2_MUTANT = STORE + "\n        " + COPY;
 const NOTIFY = "if (Atomics.load(i32, 72) !== 0) Atomics.notify(i32, 32, 1);";
 const C10_ANCHOR = C2_ANCHOR + "\n        " + NOTIFY;

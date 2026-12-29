@@ -421,7 +421,10 @@ export interface ConsumerFrameChannel extends FrameChannelBase {
    * (see {@link ConsumerFrameChannel.hasNew}). After `false`, `dst` may hold part of
    * a lost try: to keep the last frame, read into a second buffer and swap on
    * `true`. In shared mode the copy is tear-free by ARM's rules (x86: its load
-   * order) and V8's code, not by the JS spec.
+   * order) and V8's code, not by the JS spec. A worker killed by `terminate()`
+   * in the middle of a publish can leave a consumer that stays with `false` until
+   * a new producer is attached: call `spawn()` on the same handle and build the
+   * producer again, or use `read()` meanwhile.
    * {@link ConsumerFrameChannel.read} is the fast path.
    */
   readInto(dst: Float32Array | Uint8Array): boolean;

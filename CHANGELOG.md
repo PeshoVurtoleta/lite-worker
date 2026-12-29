@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of two frames, and `torn` did not count it (LEDGER F42, now B50). It also returns `false` when
   that same `fill()` has just moved the channel to the ring; 1.7.0 sent the inner frame there.
   Transfer mode has not changed: a nested call works while a buffer is free.
+- `mailbox()` in shared mode: past 2^30 records on one lane, `push()`, `pushSlab()` and
+  `drain()` left short-lived garbage where a small integer has 31 bits, as in Chromium. With
+  both ends newer than 1.7.0 the positions now wrap at 2^30 and there is none. With one end up
+  to 1.7.0 the lane runs as before. That mix loses no record, except when a consumer's
+  thread dies after it attached and before the producer has handled its answer, and a consumer
+  of another release then attaches to the same producer: that lane ends at 2^30 records
+  (`push()` returns `RETIRED`) and up to `capacity` accepted records are not delivered. It
+  needs a transport of your own that outlives the consumer. Seen in the V8 shell and in
+  Chromium 151; Node could never show it (LEDGER B51, was F39).
 
 ### Changed
 
@@ -27,15 +36,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Firefox 153, where a direct call has no such cost for loops (5 rounds, 2026-12-29). All preliminary;
   reported, not gated.
 - In shared mode `produce()` with a value that is no function still throws a `TypeError`, with another text.
+- The wrap of `mailbox()` positions at 2^30 costs some speed: two threads on a fixed `i32` lane
+  took 0.99 to 1.02 of the time without it (medians), and one function that calls both `push()`
+  and `drain()` was 6 to 10 % slower. Preliminary (Apple M4 Pro, Node 26.8.2, 2026-12-29, a
+  shared machine); reported, not gated.
 
 ### Documentation
 
 - README, llms.txt and the typings say that `fill` must be synchronous. In shared mode, what an
   `async` one writes after its first `await` lands in a frame that is already published. It was
   so before, too.
+- README, llms.txt and the typings say that a worker killed in the middle of a `frameChannel`
+  publish can leave `readInto()` returning `false` until a new producer is attached. It was so in
+  1.7.0 too (LEDGER E32).
 
 ### Tests
 
+- 49 new tests of the positions of a `mailbox()` lane around 2^30, 46 of them in
+  `test/mailbox-wrap.test.js`. Among them are lanes with the `mailbox()` text of 1.7.0 (the same
+  as that of 1.6.1) at one end.
+- `npm run browser` counts the garbage collections of a lane that passes 2^30 records, in
+  Chromium.
 - 18 new tests of a `produce()` inside `fill()`, one of them with a reader on a real thread; nine
   are red on 1.7.0, the others hold what must not change. Torture tier T7 has one more control.
 

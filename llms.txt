@@ -153,8 +153,11 @@ of queueing, so a slow consumer cannot make memory grow.
   away. After `false`, `dst` may hold part of
   a lost try: to keep the last frame, read into a second buffer and swap on `true`. In
   SHARED mode the copy is tear-free by ARM's rules (x86: its load order) and V8's code,
-  not by the JS spec), `hasNew`, `dropped`, `torn` (shared), `received`, `lastFrame`,
-  `dispose()`.
+  not by the JS spec. A worker killed by terminate() in the middle of a publish can leave a
+  consumer that stays with `false` until a new producer is attached: call spawn() on the
+  same handle and build the producer again, or use read() meanwhile; seen in runs, not
+  pinned by a test; LEDGER E32), `hasNew`, `dropped`, `torn` (shared), `received`,
+  `lastFrame`, `dispose()`.
 - Consumer telemetry (v1.4.0): `received` and `lastFrame` mirror the producer's
   `published`/`free`. In TRANSFER mode `received` is arrival-driven -- one count per
   raw frame past the byteLength guard, so `received == frames delivered to onFrame ==
@@ -362,10 +365,16 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   Symbol length throws TypeError, lane unchanged; `words: -0` is reported as -0; slotWords 0
   is reported by a fixed lane but not valid as input.
 - Allocation: push(), pushSlab() and drain() allocate nothing on the shared path (gated: 0 GC
-  events in 4,000,000 calls, Node). Past 2^30 records on one lane they do leave short-lived
-  garbage where a small integer has 31 bits, as in Chromium (seen in the V8 shell, not run in a
-  browser; no record is at risk). On the fallback each push is one typed array and one
-  message. watch() allocates per wait (a waitAsync result and its promise); on the fallback it
+  events in 4,000,000 calls, Node). Past 2^30 records on one lane: with both ends newer than
+  1.7.0 they leave no garbage there either where a small integer has 31 bits, as in Chromium
+  (positions wrap at 2^30). Up to 1.7.0, and with one such end, short-lived garbage there; a
+  new producer starts from 0 again (seen in the V8 shell and in Chromium 151; Node could never
+  show it). The change of release loses no record, with one exception: a consumer's thread
+  dies after it attached and before the producer has handled its answer, and then a
+  consumer of another release attaches to the same producer (needs a transport of your own
+  that outlives the consumer). That lane ends at 2^30 records (push() returns RETIRED) and up
+  to `capacity` accepted records are not delivered. On the fallback each push is one typed
+  array and one message. watch() allocates per wait (a waitAsync result and its promise); on the fallback it
   sends about one ack message per record. For the least garbage call drain() from your loop.
   A consumer that can use shared memory allocates 384 bytes when it is built; if it cannot,
   mailbox() throws a RangeError and nothing is registered.

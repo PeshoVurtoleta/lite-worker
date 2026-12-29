@@ -91,6 +91,9 @@ needs it is blocked and M3 must say so.
   and ARMED is word 72). A conformance step checks it
   against a live lane (T8 precedent, `t8()` in `test/torture.mjs`), so a layout change
   fails one place.
+  (2026-12-29, F39: word 71 is POS_BITS. `oldRange()` clears it so that a lane runs on 32-bit
+  positions as with an end up to 1.7.0, `newRange()` reads it, and `setPositions()` covers
+  [0, 2^30) on a lane of two new ends.)
 - `test/torture/mb-entry.mjs`: the worker entry, modes `run`, `inject`,
   `probe`. `thread-entry.mjs` is untouched. (B4, 2026-12-13: built modes are
   `run` (L1, L3, L8, L8R) and `inject` (L5); mode `probe` is still to come.
@@ -184,6 +187,9 @@ process of torture.mjs (T-04).
   copy): the slab cache compare made `| 0) === cap` -> "oracle accepted=36 delivered=0"; the slot copy
   writing 0 past the wrap -> 19 payload mismatches; the length element written 0 past the wrap -> 19
   length mismatches. One run each, Node v26.8.2.
+  (2026-12-29, F39: L3 and L3s run at both edges (`mb-entry.mjs` EDGES): 2^31 - 4 on a lane kept
+  on 32-bit positions, and 2^30 - 4 on a lane of two new ends, where TAIL must have wrapped at
+  2^30. Control noWrap runs at both.)
 - **L4 slow consumer.** Single thread. CAP accepted, then FULL;
   `fullAcctOk` holds (accepted + FULL = attempted, accepted = delivered).
   Superseded for SPSC lanes 2026-12-15 (B5a, Q-S1): on a slab lane 1e5 mixed ops return
@@ -275,6 +281,8 @@ process of torture.mjs (T-04).
   A12", not rebuilt here. Cannot see: C10-r's fault in the free phase (caught in 0 of 10
   runs; mb-firing.mjs is its gate), a lost wake that a later push of the same burst heals,
   and the list in the file's header.
+  (2026-12-29, F39: M10 runs at both edges, its controls included: the burst lane starts 50,500
+  records before 2^31 on 32-bit positions, and before 2^30.)
 - **MP parity.** `frameChannel`, `post`, `call` and the export keys against
   `git show HEAD:Worker.js` (T-08). Deterministic: a recorded trace compared
   deep-equal.
@@ -289,6 +297,7 @@ process of torture.mjs (T-04).
   (B5a, 2026-12-15; there is no slab bit). Then `process.exit(0)` without storing TAIL.
 - d3 exits right after the TAIL store: the control; K + 1 must be delivered.
 - K = 0, 1, CAP - 1, plus one run on a wrapped lane.
+  (2026-12-29, F39: one wrapped run at each edge, 2^31 and 2^30.)
 - On 'exit', main drains then retires. Exactly K records (d3: K + 1) arrive,
   in order.
 - Reverse direction: the worker consumer exits inside its drain callback,
@@ -316,6 +325,7 @@ process of torture.mjs (T-04).
   What it cannot see: a thread killed by the host (a crash, `worker.terminate()`) rather than
   `process.exit()` inside the callback; a death inside a slab record; a `full()` that never reads STATE
   (a dead thread stores no STATE 1; B3b A3 and its control fullAlways1 hold that); a browser's Worker.
+  (2026-12-29, F39: the wrapped case runs at both edges, so also from HEAD = TAIL = 2^30 - 4.)
 - d3w (2026-12-15, 033870d, B6b, mailbox-death.mjs): d3 with no notify under a watched
   consumer, the producer on a real thread behind a real WorkerHandle; K = 0, 1, 7 and 7
   wrapped, each ended by drain() and by terminate(). The consumer sleeps on at K (known
@@ -324,6 +334,8 @@ process of torture.mjs (T-04).
   late notify can deliver the raw record (LEDGER D20). 18 controls: 16 test the judge; d3n
   (the notify sent) and sealNeither have a cause of their own. test/mailbox.test.js "B5b A11"
   has K = 5, not wrapped, by counts.
+  (2026-12-29, F39: K = 7 wrapped runs at both edges, and sealNeither at each. So there are 23
+  controls: the 10 cases judged twice (20), d3n, and sealNeither twice.)
 - MPMC (M5): CAS TAIL then exit; a consumer that CASes HEAD then exits. The
   layout is D5.
   (2026-12-25, Amendment M5: main is the only pusher, so there is no producer death. Workers die
@@ -480,6 +492,9 @@ no `push(fill)` API: the scripted twins are MODEL only.
 | C10-r | SPLICE | producer loads ARMED above the copy (above A_PUBLISH) and reuses it for the notify after the TAIL store (B6b, 2026-12-15; B3-L, 2026-12-13, had moved it off the FULL read); the consumer is woken by watch() only; bursts of 1000, gated by an ack counter in the ctl SAB (at CAP 1 FULL already gates every record); lane shape CAP 1, W 1024 | rescued wake: delivered < M at the 2 s deadline, one notify finds 1 waiter, then delivered === M | DETERMINISTIC (T-06, 2026-12-15; was "after G4"); run by mb-firing.mjs, not by `npm run torture` |
 | C11 | MODEL | the trace M-08 used to allow (CAP accepted, then FULL forever, no nak) | `handshakeOk` | DETERMINISTIC |
 
+
+(2026-12-29, F39: C3 and C3c run at both edges. C3's mutant is cut from A_WRAP, whose text changed
+(below). L3's rounds on the unchanged build are the twin at each edge.)
 - C1-s (2026-12-13, a24d22d, tier M2): 3 rounds on one lane (serial, raced,
   serial). Raced: P1 accepted 3, delivered 2, missing [1]; the twin runs the
   same six steps serially.
@@ -862,6 +877,11 @@ proposed; none is code yet.
     - A_PUBLISH is unchanged. A_WRAP no longer occurs only inside A_FULL: it
       is the distance on the re-read line, and the A_CACHE text is a
       different string.
+    - (2026-12-29, F39) A_PUBLISH `Atomics.store(i32, 32, (t + 1) & pmask);`
+    - A_FULL `if (d >= cap) return full(d);`
+    - A_WRAP `((t - h) & pmask | (t | h) & ~pmask) >>> 0` (once in the file: the other distances
+      use other names)
+    - A_CACHE and A_ARMED are unchanged.
   - A_CLAIM (the slab CAS) is recorded by B5, which builds the slab. (B5a, 2026-12-15: never built; see D1.)
 - **Round 2 (2026-10-20).** Maintainer picks: `options.id` is an integer
   in [0, 2^30 - 1], with one registry per role keyed by id (a Set then;

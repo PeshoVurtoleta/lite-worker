@@ -24,7 +24,7 @@ const CNT_FIELD = "w: uw, s: slotW, r: r });", LEN_SAB = "        if ((len >>> 0
   LEN_SLOW = "      if (slab && ((len >>> 0) !== len || len > slotW)) return 3;\n";
 const MUT = {
   // A2
-  headFirst: [["      onRecord(sl, q * slotW, ln, v, r);", "      Atomics.store(hv, 0, (pos + 1) | 0); onRecord(sl, q * slotW, ln, v, r);"]],
+  headFirst: [["      onRecord(sl, q * slotW, ln, v, r);", "      Atomics.store(hv, 0, (pos + 1) & pm); onRecord(sl, q * slotW, ln, v, r);"]],
   sealFrees: [["      hc[65] = 1;\n", "      hc[65] = 1; Atomics.store(i32, 0, hc[32]);\n"]],
   noLenCheck: [["if (ln !== x || ln > slotW) { kill(); break; }", ""]],
   // A2 (fallback record too long), layout values
@@ -43,7 +43,7 @@ const MUT = {
   fieldAndShape: [[CNT_FIELD, "w: uw, s: slotW, v: r });"], ["var v = slab ? m.r : m.v;", "var v = m.v;"], ["m.w !== uw || m.s !== slotW || v.length < uw", "v.length < uw"]],
   noByeKill: [['else if (!sealed) transport.post("lw:mb:bye", { id: id, gen: cg });', ""]],
   // A7
-  noState: [["      if (Atomics.load(i32, 65) !== 0) return null;\n      var d = (i32[32]", "      var d = (i32[32]"]],
+  noState: [["      if (Atomics.load(i32, 65) !== 0) return null;\n      var a = i32[32]", "      var a = i32[32]"]],
   noGate: [["return sw === 1 || Atomics.load(hv, 33) === fbTail ? f + d : f;", "return f + d;"]],
 };
 const cache = new Map();

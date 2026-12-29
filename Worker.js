@@ -687,7 +687,8 @@ function makeFrameChannel(transport, layout, options) {
 //                                while fewer than FBN fallback records are
 //                                delivered
 //                  [34] HEADC    the producer's copy of HEAD: re-read from
-//                                word 0 only when the copy shows no free slot,
+//                                word 0 when TAIL - HEADC shows no free slot
+//                                (at 30 bits also when only TAIL has wrapped),
 //                                stored only when there is room
 //   cold line      [64] GEN      the producer's generation, a positive Int32: 1
 //                                until a producer ends on this transport, then
@@ -700,6 +701,11 @@ function makeFrameChannel(transport, layout, options) {
 //                  [69] SLOTS    slab slots: CAP on a slab lane (0: no slab)
 //                  [70] SLOT_BYTES  bytes per slab slot: exactly slotWords *
 //                                elt, not rounded (0: no slab)
+//                  [71] WRAP     how positions wrap. Bit 0: the producer can
+//                                wrap at 2^30, stored at construction. Bit 1:
+//                                so can the consumer that attached, stored
+//                                before its ack. 3: at 2^30. Else at 2^32: an
+//                                end up to 1.7.0 does not know this word
 //                  [72] ARMED    1 while a watched consumer sleeps on TAIL; only
 //                                the consumer writes it. arm() stores 1 before
 //                                its wait. 0 comes from onWake() (the last wake
@@ -716,13 +722,21 @@ function makeFrameChannel(transport, layout, options) {
 //                  is elements [(p & (CAP - 1)) * slotWords, + len) of the slab
 //                  view, len = the last word of p's ring record. The slot
 //                  follows from HEAD, so the record carries no slot number.
-// Positions are Int32 and wrap (2^31 - 1 is followed by -2^31), so they are
-// compared by difference, never with <. Empty is TAIL === HEAD. push() takes
-// (TAIL - HEAD) >>> 0: below CAP there is room, CAP is full, above CAP (a
-// negative distance reads as a large one) HEAD or TAIL is corrupt. It does so
-// with the copy first, and with HEAD itself only when the copy shows no free
-// slot, so it can see a corrupt word only then. drain() takes (TAIL - HEAD) | 0
-// and fails closed outside [0, CAP].
+// Positions wrap: 2^30 - 1 is followed by 0, so each is a small integer also
+// where those have 31 bits. With an end up to 1.7.0 they are Int32 and wrap at
+// 2^32 (2^31 - 1 is followed by -2^31). Word 71 settles which, before the first
+// TAIL store: the consumer reads it in serve(), the producer in attach(), once
+// per SAB. Corrupt by then, it can split the two: drain() fails closed when
+// TAIL passes 2^30 - 1, and at most CAP accepted records are not delivered. So
+// can a consumer whose thread dies before the producer has handled its ack,
+// when one of another release attaches after it.
+// They are compared by difference, never with <. Empty is TAIL === HEAD. The
+// distance is (TAIL - HEAD) & pmask, or-ed with the bits of either word that no
+// position has (& ~pmask): with a word out of range it is never in [0, CAP].
+// push() takes (TAIL - HEADC) >>> 0 first and the distance to HEAD itself only
+// when that is not below CAP, so it can see a corrupt word only then: below CAP
+// there is room, CAP is full, anything else is corrupt. drain() fails closed
+// outside [0, CAP].
 // STATE is 0 from the producer's construction and goes to 1 once, for good. The
 // producer stores 1 when it gives up its SAB: dispose(), a nak, a bye that ends
 // the lane, a construction that failed, a corrupt position found at FULL,
@@ -775,7 +789,7 @@ function makeFrameChannel(transport, layout, options) {
 //               completes (none when onRecord throws or the lane dies inside
 //               it, none after terminate() on the consumer's handle; delivered
 //               = the cumulative count of that producer's fallback records
-//               delivered, an Int32 that wraps like the positions; attached =
+//               delivered, an Int32 that wraps at 2^32; attached =
 //               the consumer holds the SAB views). When the post() of an answer
 //               (this ack, or a nak why 1 to 6) threw, the next drain() posts
 //               an ack in its place, with or without records to deliver. It
@@ -1026,6 +1040,8 @@ function makeMailbox(transport, layout, options) {
   reg.set(id, null);
   var mask = cap - 1, n = cap * w;
   var i32 = null, pv = null;
+  // Position wrap: -1 = 32 bits, 0x3FFFFFFF = 30 bits (word 71).
+  var pmask = -1;
   // producer: the consumer's verdict is in, the offer is not repeated any more.
   // consumer: closed to offers for good (dispose(), terminate() on the handle, a
   // construction that failed). An answer does not close it, since a newer producer
@@ -1065,6 +1081,7 @@ function makeMailbox(transport, layout, options) {
       Atomics.store(i32, 68, tcode);
       Atomics.store(i32, 69, slots);
       Atomics.store(i32, 70, slotB);
+      Atomics.store(i32, 71, 1);
       if (slab) sv = slabView(sab);
       Atomics.store(i32, 64, gen);
     }
@@ -1106,6 +1123,7 @@ function makeMailbox(transport, layout, options) {
     var attach = function () {
       att = false;
       Atomics.store(i32, 33, fbn);    // FBN before the first TAIL store
+      if ((Atomics.load(i32, 71) & 2) !== 0) pmask = 0x3FFFFFFF;
       gate = 0;
       if (mode === "auto") mode = "shared";
     };
@@ -1171,15 +1189,15 @@ function makeMailbox(transport, layout, options) {
       offHello = null; offAck = null; offNak = null; offBye = null;
       offAll(oh, oa, on, ob, rethrow);
     };
-    // Cold path of push: the re-read HEAD leaves no free slot. ok = the distance
-    // is exactly CAP: 1 FULL while STATE is 0. STATE 1 means the consumer has
+    // Cold path of push: the re-read HEAD leaves no free slot. x = the distance.
+    // Exactly CAP: 1 FULL while STATE is 0. STATE 1 means the consumer has
     // ended and takes no more records; any other distance means HEAD or TAIL is
     // corrupt. In both cases no record is written, the lane retires, 4 RETIRED.
-    // push reads STATE only here. push passes a boolean, not
-    // the distance: a large distance is a boxed number when the call is not
-    // inlined. push stores the HEAD copy (word 34) only when there is room: a
+    // push reads STATE only here. push() and drain() are kept short so that V8
+    // still inlines both into one caller (npm run suite-run shows it).
+    // push stores the HEAD copy (word 34) only when there is room: a
     // producer spinning on FULL then never writes to the line that holds TAIL.
-    var full = function (ok) { if (ok && Atomics.load(i32, 65) === 0) return 1; retire(false); return 4; };
+    var full = function (x) { if (x === cap && Atomics.load(i32, 65) === 0) return 1; retire(false); return 4; };
     try {
       offHello = onOff("lw:mb:hello", function (m) {
         if (gate > 0 || !m || m.id !== id) return;
@@ -1252,7 +1270,7 @@ function makeMailbox(transport, layout, options) {
       var f = (fbn - last) | 0;
       if (gate !== 0) return f;
       if (Atomics.load(i32, 65) !== 0) return null;
-      var d = (i32[32] - Atomics.load(i32, 0)) >>> 0;
+      var a = i32[32], b = Atomics.load(i32, 0), d = ((a - b) & pmask | (a | b) & ~pmask) >>> 0;
       return d > cap ? null : f + d;
     };
     if (slab) return {
@@ -1274,15 +1292,15 @@ function makeMailbox(transport, layout, options) {
         if ((len >>> 0) !== len || len > slotW) return 3;
         var at = i32[32];
         if (((at - i32[34]) >>> 0) >= cap) {
-          var hd = Atomics.load(i32, 0), gap = (at - hd) >>> 0;
-          if (gap >= cap) return full(gap === cap);
+          var hd = Atomics.load(i32, 0), gap = ((at - hd) & pmask | (at | hd) & ~pmask) >>> 0;
+          if (gap >= cap) return full(gap);
           i32[34] = hd;
         }
         var q = at & mask, r = q * w, e = q * slotW;
         for (var k = 0; k < uw; k++) pv[r + k] = m[mo + k];
         pv[r + uw] = len;
         for (var j = 0; j < len; j++) sv[e + j] = src[off + j];
-        Atomics.store(i32, 32, (at + 1) | 0);
+        Atomics.store(i32, 32, (at + 1) & pmask);
         if (Atomics.load(i32, 72) !== 0) { Atomics.notify(i32, 32, 1); }
         return 0;
       },
@@ -1317,13 +1335,13 @@ function makeMailbox(transport, layout, options) {
         if (gate !== 0) return slow(src, off);
         var t = i32[32];
         if (((t - i32[34]) >>> 0) >= cap) {
-          var h = Atomics.load(i32, 0), d = (t - h) >>> 0;
-          if (d >= cap) return full(d === cap);
+          var h = Atomics.load(i32, 0), d = ((t - h) & pmask | (t | h) & ~pmask) >>> 0;
+          if (d >= cap) return full(d);
           i32[34] = h;
         }
         var b = (t & mask) * w;
         for (var k = 0; k < w; k++) pv[b + k] = src[off + k];
-        Atomics.store(i32, 32, (t + 1) | 0);
+        Atomics.store(i32, 32, (t + 1) & pmask);
         if (Atomics.load(i32, 72) !== 0) Atomics.notify(i32, 32, 1);
         return 0;
       },
@@ -1336,7 +1354,7 @@ function makeMailbox(transport, layout, options) {
 
   var disposed = false, draining = false, dead = false, sw = 0, offSab = null, offRec = null;
   // Fallback ring: CAP records, allocated on the first lw:mb:rec. fbTail counts
-  // records received, fbHead records delivered (both wrap like the positions);
+  // records received, fbHead records delivered (both Int32, they wrap at 2^32);
   // acked is the count carried by the last fallback-drain ack whose post()
   // returned. While it differs from fbHead (an onRecord throw after some
   // deliveries, a throwing ack post(), or a throw in serve()), drain() runs the
@@ -1528,14 +1546,15 @@ function makeMailbox(transport, layout, options) {
   // closed: no callback for it, HEAD stays on it. Else onRecord(slab view, slot
   // offset, len, payload view, record offset), then HEAD, as the fixed loop; it
   // stops when pv turns null inside the callback. fill is passed, not the end
-  // position: a position can be past 2^30, a boxed number where a Smi is 31 bits.
+  // position: beside an old producer it can be past 2^30, a boxed number where
+  // a Smi is 31 bits.
   function slabDrain(hv, v, fill, c) {
-    var sl = sv, pos = hv[0];
+    var sl = sv, pos = hv[0], pm = pmask;
     for (; fill > 0 && pv !== null; fill--) {
       var q = pos & mask, r = q * w, x = v[r + uw], ln = x >>> 0;
       if (ln !== x || ln > slotW) { kill(); break; }
       onRecord(sl, q * slotW, ln, v, r);
-      pos = (pos + 1) | 0;
+      pos = (pos + 1) & pm;
       Atomics.store(hv, 0, pos);
       c++;
     }
@@ -1547,7 +1566,7 @@ function makeMailbox(transport, layout, options) {
     if (dead) return null;
     var f = (fbTail - fbHead) | 0;
     if (i32 === null) return f;
-    var hv = sealed ? hc : i32, d = (Atomics.load(hv, 32) - i32[0]) | 0;
+    var hv = sealed ? hc : i32, x = Atomics.load(hv, 32), y = i32[0], d = (x - y) & pmask | (x | y) & ~pmask;
     if (d < 0 || d > cap) return null;
     return sw === 1 || Atomics.load(hv, 33) === fbTail ? f + d : f;
   }
@@ -1593,6 +1612,9 @@ function makeMailbox(transport, layout, options) {
       // All the views or none: with one missing, that ack says attached false and
       // this producer stays on the fallback.
       var v = tcode === 1 ? new Float64Array(buf, 384, n) : new Int32Array(buf, 384, n), sl = slab ? slabView(buf) : null;
+      // After the views (a throw there attaches nothing), before the ack.
+      pmask = -1;
+      if ((Atomics.load(hv, 71) & 1) !== 0) { Atomics.store(hv, 71, 3); pmask = 0x3FFFFFFF; }
       i32 = hv; pv = v; sv = sl;
       mode = "shared";
     } else mode = "transfer";
@@ -1610,9 +1632,11 @@ function makeMailbox(transport, layout, options) {
   // queued before the answer goes out, so it comes also when that post() throws.
   // The offer of the producer served already is here when a throw (no stack) kept it
   // from serve(): it gets its answer, and the counts of its records stay.
+  // Inside a pass over the SAB an offer always waits: a corrupt word can read as "no
+  // records left", and another pmask under drain()'s loop could keep it from ending.
   function adopt() {
     if (nx.gen === (cg || 1)) { poke(); serve(); return; }
-    if (fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }
+    if (draining && sw === 1 || fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }
     if (i32 !== null) Atomics.store(i32, 65, 1);
     settle();
     sv = null;
@@ -1755,16 +1779,16 @@ function makeMailbox(transport, layout, options) {
       try {
         if (fbTail !== fbHead || acked !== fbHead) c = fbDrain();
         if (pv === null) return c;
-        var hv = i32, v = pv, h = hv[0], end = Atomics.load(hv, 32), fill = (end - h) | 0;
-        if (fill < 0 || fill > cap) {
+        var hv = i32, v = pv, h = hv[0], end = Atomics.load(hv, 32), fill = (end - h) & pmask | (end | h) & ~pmask;
+        if (fill >>> 0 > cap) {
           kill();
           return c;
         }
-        if (sw === 0 && h !== end && !fbGate(hv)) return c;
+        if (sw === 0 && fill && !fbGate(hv)) return c;
         if (slab) return slabDrain(hv, v, fill, c);
         while (h !== end) {
           onRecord(v, (h & mask) * w);
-          h = (h + 1) | 0;
+          h = (h + 1) & pmask;
           Atomics.store(hv, 0, h);
           c++;
           if (pv === null) break;       // disposed, killed or sealed from inside the callback

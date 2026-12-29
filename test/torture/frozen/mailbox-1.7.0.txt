@@ -1,0 +1,926 @@
+function makeMailbox(transport, layout, options) {
+  var P = "lite-worker: mailbox";
+  function plain(o, what, known) {
+    var pr = o !== null && typeof o === "object" ? Object.getPrototypeOf(o) : undefined;
+    if ((pr !== Object.prototype && pr !== null) || Object.getOwnPropertySymbols(o).length !== 0) {
+      throw new Error(P + " " + what + " must be a plain object");
+    }
+    var ks = Object.getOwnPropertyNames(o);
+    for (var i = 0; i < ks.length; i++) {
+      if (known.indexOf(ks[i]) >= 0) continue;
+      var best = "", bd = 3;
+      for (var j = 0; j < known.length; j++) {
+        var a = ks[i].toLowerCase(), b = known[j].toLowerCase(), row = [];
+        for (var x = 0; x <= b.length; x++) row.push(x);
+        for (var y = 1; y <= a.length; y++) {
+          var diag = row[0]; row[0] = y;
+          for (var z = 1; z <= b.length; z++) {
+            var up = row[z];
+            row[z] = Math.min(up + 1, row[z - 1] + 1, diag + (a[y - 1] === b[z - 1] ? 0 : 1));
+            diag = up;
+          }
+        }
+        if (row[b.length] < bd) { bd = row[b.length]; best = known[j]; }
+      }
+      throw new Error(P + " " + what + " has unknown key '" + ks[i] + "'" +
+        (best ? " (did you mean '" + best + "'?)" : ""));
+    }
+    // Only own keys are read: a key inherited from a polluted prototype throws.
+    for (var q = 0; q < known.length; q++) {
+      if (!Object.prototype.hasOwnProperty.call(o, known[q]) && known[q] in o) {
+        throw new Error(P + " " + what + "." + known[q] + " is inherited (only own keys are read)");
+      }
+    }
+  }
+
+  // --- cold validation: every throw fires before the first state write -----
+  plain(options, "options", ["role", "mode", "id", "onRecord", "wake"]);
+  plain(layout, "layout", ["capacity", "words", "type", "slotWords"]);
+  var role = options.role;
+  if (role !== "producer" && role !== "consumer") {
+    throw new Error(P + " needs options.role 'producer' or 'consumer'");
+  }
+  var mode = options.mode === undefined ? "auto" : options.mode;
+  if (mode !== "auto" && mode !== "shared" && mode !== "transfer") {
+    throw new Error(P + " options.mode must be 'auto', 'shared' or 'transfer'");
+  }
+  var id = options.id === undefined ? 0 : options.id;
+  // id <= 2^30 - 1 keeps the id a Smi on every engine (31-bit Smi included).
+  if (typeof id !== "number" || (id | 0) !== id || id < 0 || id > 0x3FFFFFFF) {
+    throw new Error(P + " options.id must be an integer in [0, 2^30 - 1]");
+  }
+  var onRecord = options.onRecord;
+  if (role === "consumer" && typeof onRecord !== "function") {
+    throw new Error(P + " consumer needs options.onRecord(view, offset)");
+  }
+  if (role === "producer" && onRecord !== undefined) {
+    throw new Error(P + " options.onRecord is consumer-only");
+  }
+  var wake = options.wake === undefined ? "auto" : options.wake;
+  if (wake !== "auto" && wake !== "manual") throw new Error(P + " options.wake must be 'auto' or 'manual'");
+  if (role === "producer" && options.wake !== undefined) throw new Error(P + " options.wake is consumer-only");
+  // slotWords makes a slab lane: an integer >= 1. words may then be 0, and
+  // defaults to 0; -0 is taken as 0 (the `words` getter returns it as given).
+  // Every end reports slotWords; a fixed lane reports 0, which is not valid as
+  // input. There is no `slots` option: the slab has CAP slots.
+  var cap = layout.capacity, slab = layout.slotWords !== undefined, slotW = slab ? layout.slotWords : 0;
+  var uw = slab && layout.words === undefined ? 0 : layout.words;
+  if (slab) {
+    if (typeof slotW !== "number" || (slotW | 0) !== slotW || slotW < 1) throw new Error(P + " layout.slotWords must be an integer >= 1");
+    if (typeof uw !== "number" || (uw | 0) !== uw || uw < 0) throw new Error(P + " layout.words must be an integer >= 0 on a slab lane");
+  }
+  var w = slab ? uw + 1 : uw;
+  if (typeof cap !== "number" || (cap | 0) !== cap || cap < 1 || cap > 0x10000000 || (cap & (cap - 1)) !== 0) {
+    throw new Error(P + " layout.capacity must be a power of two in [1, 2^28]");
+  }
+  if (typeof w !== "number" || (w | 0) !== w || w < 1) {
+    throw new Error(P + " layout.words must be an integer >= 1");
+  }
+  var type = layout.type === undefined ? "i32" : layout.type;
+  if (type !== "i32" && type !== "f64") throw new Error(P + " layout.type must be 'i32' or 'f64'");
+  var tcode = type === "f64" ? 1 : 0, elt = tcode === 1 ? 8 : 4;
+  if (cap * w * elt > 0x40000000) throw new Error(P + " payload CAP * words * " + elt + " exceeds 2^30 bytes");
+  var stride = 384 + ((cap * w * elt + 127) & ~127) + 128;
+  var slots = slab ? cap : 0, slotB = slotW * elt, slabAt = stride, sv = null;
+  if (slab) {
+    if (cap * (w + slotW) * elt > 0x40000000) throw new Error(P + " payload plus slab exceeds 2^30 bytes");
+    stride += ((cap * slotB + 127) & ~127) + 128;
+  }
+  function slabView(b) { return tcode === 1 ? new Float64Array(b, slabAt, cap * slotW) : new Int32Array(b, slabAt, cap * slotW); }
+  var coi = (typeof crossOriginIsolated === "boolean") ? crossOriginIsolated : true;
+  var canShare = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined" && coi;
+  if (mode === "shared" && !canShare) {
+    throw new Error(
+      P + " mode 'shared' needs SharedArrayBuffer" +
+      (typeof SharedArrayBuffer === "undefined" ? " (unavailable here)" : " under cross-origin isolation (COOP/COEP)")
+    );
+  }
+  // Every mode rides the typed plane: the handshake, the fallback records, the
+  // credit acks and the bye are all post()/on() messages.
+  if (!transport || typeof transport.post !== "function" || typeof transport.on !== "function") {
+    throw new Error(P + " needs a transport with post()/on() (the handshake and the fallback ride the typed plane)");
+  }
+  // One live lane per (id, role) per transport: a producer id N and a consumer
+  // id N (the two directions) may share a transport. The hidden registry is
+  // transport.__lwMb = { producer: Map, consumer: Map, gen }, id -> the lane's
+  // retire function (null while the lane is being constructed). terminate() calls
+  // them. gen is 1 + the producers that have ended on this transport, whatever
+  // their id, one whose construction failed included: each new producer takes it
+  // as its generation, so a later one on the same id always carries a higher
+  // number.
+  var hold = transport.__lwMb;
+  if (hold === undefined && !Object.isExtensible(transport)) {
+    throw new Error(P + " needs an extensible transport (it keeps a hidden lane-id registry)");
+  }
+  if (hold !== undefined && hold[role].has(id)) {
+    throw new Error(P + " " + role + " id " + id + " is already live on this transport (dispose() it first)");
+  }
+  // This end may use a SAB: "transfer" never does; "auto" only where it can.
+  var share = mode !== "transfer" && canShare;
+  var sabLen = typeof SharedArrayBuffer !== "undefined"
+    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength").get : null;
+  var sab = role === "producer" && share ? new SharedArrayBuffer(stride) : null;
+  // Consumer: the SAB header copy that seal() fills. Made here, before the first
+  // state write: if it cannot be allocated, mailbox() throws and not terminate().
+  var hc = role === "consumer" && share ? new Int32Array(96) : null;
+
+  // --- state (first write) -------------------------------------------------
+  // From here every throw (a transport.on / post that throws) rolls back the
+  // registry entry and any listener it installed before rethrowing.
+  if (hold === undefined) {
+    hold = { producer: new Map(), consumer: new Map(), gen: 1 };
+    // A WorkerHandle pre-declares the slot (no late hidden class).
+    var hd = Object.getOwnPropertyDescriptor(transport, "__lwMb");
+    if (hd !== undefined && hd.writable === true) transport.__lwMb = hold;
+    else Object.defineProperty(transport, "__lwMb", { value: hold, configurable: true });
+  }
+  var reg = hold[role];
+  reg.set(id, null);
+  var mask = cap - 1, n = cap * w;
+  var i32 = null, pv = null;
+  // producer: the consumer's verdict is in, the offer is not repeated any more.
+  // consumer: closed to offers for good (dispose(), terminate() on the handle, a
+  // construction that failed). An answer does not close it, since a newer producer
+  // may follow; nor does a fail-closed stop, which still refuses newer ones.
+  var vd = false;
+  // Run every off() once, after teardown. rethrow: the first throw reaches the
+  // caller after all have run; otherwise every throw is dropped.
+  function offAll(a, b, c, d, rethrow) {
+    var fs = [a, b, c, d], err = null, bad = false;
+    for (var q = 0; q < 4; q++) {
+      if (fs[q] === null) continue;
+      try { fs[q](); } catch (e) { if (!bad) { bad = true; err = e; } }
+    }
+    if (bad && rethrow) throw err;
+  }
+  function onOff(type, fn) {
+    var o = transport.on(type, fn);
+    if (typeof o !== "function") throw new Error(P + " transport.on() must return an off() function");
+    return o;
+  }
+
+  if (role === "producer") {
+    // gate: 0 SAB, -1 fallback (before the switch, or "transfer"), 4 RETIRED,
+    // 5 REJECTED (a "shared" lane the consumer naked).
+    var gate = -1;
+    var open = false, credit = 0, fbn = 0, last = 0;
+    var gen = hold.gen;
+    // The last repeat of the offer did not go out: its post() threw.
+    var owed = false;
+    if (sab !== null) {
+      i32 = new Int32Array(sab, 0, 96);
+      pv = tcode === 1 ? new Float64Array(sab, 384, n) : new Int32Array(sab, 384, n);
+      Atomics.store(i32, 33, 0);
+      Atomics.store(i32, 65, 0);
+      Atomics.store(i32, 66, cap);
+      Atomics.store(i32, 67, w);
+      Atomics.store(i32, 68, tcode);
+      Atomics.store(i32, 69, slots);
+      Atomics.store(i32, 70, slotB);
+      if (slab) sv = slabView(sab);
+      Atomics.store(i32, 64, gen);
+    }
+    var meta = { id: id, gen: gen, sab: sab };
+    var offHello = null, offAck = null, offNak = null, offBye = null;
+    // A fallback record may have gone out. Set before its post(), which can deliver
+    // a bye, and never cleared, a throwing post() included.
+    var sent = false;
+    // Teardown of the SAB side: a consumer that has not handled the offer yet
+    // finds it retired and ignores it; one that attached still delivers what was
+    // published. The notify, sent whatever ARMED says, wakes a watched consumer
+    // that sleeps on TAIL: it runs one more pass and does not wait on this SAB
+    // again. One that is still arming finds STATE 1 after its wait (arm()). The
+    // views go too: a listener left by a throwing off() must not pin the SAB.
+    var drop = function () {
+      if (i32 !== null) { Atomics.store(i32, 65, 1); Atomics.notify(i32, 32, 1); }
+      sv = null;
+      i32 = null; pv = null; meta.sab = null; sab = null;
+    };
+    // The window opens to CAP on the first consumer message for this lane: the
+    // typed plane drops a record posted before the consumer's listener exists. An
+    // ack or nak must carry this lane's gen. A hello has none, so before the
+    // verdict it opens gen 1 only: a later producer may share its consumer with
+    // an earlier one, whose records can still fill the fallback ring, and waits
+    // for its own answer. No answer comes to an offer that did not go out: push()
+    // then repeats it (slow). A bye can close the window again, only while no
+    // record was sent, so CAP is right the next time too.
+    var opened = function () { if (!open) { open = true; credit = cap; } };
+    // Repeat the offer, for a consumer that may have missed the first one. The flag
+    // is cleared before the post, not after it: that post() can deliver another
+    // hello, whose own repeat may throw.
+    var offer = function () {
+      owed = false;
+      try { transport.post("lw:mb:sab", meta); } catch (e) { owed = true; throw e; }
+    };
+    var fly = 0, att = false;   // rec post()s running; an attaching ack came inside one
+    // The switch, once per lane: at the attaching ack, or when the outermost rec
+    // post() it came inside ends. fbn is final from here on.
+    var attach = function () {
+      att = false;
+      Atomics.store(i32, 33, fbn);    // FBN before the first TAIL store
+      gate = 0;
+      if (mode === "auto") mode = "shared";
+    };
+    // Cold path of push: gate !== 0. Fallback: one lw:mb:rec per accepted
+    // record (a fresh typed array of W elements), credit-bounded: FULL at 0.
+    // Once the window is open, credit is always cap - (fbn - last). The copy
+    // and post() can both run foreign code that pushes, attaches or ends this
+    // lane. pushSlab() comes here too, with the slab arguments: a bad length
+    // returns 3 right after the gate test (no repeat of a lost offer, `sent`
+    // not set), and the record is words + len elements. Both kinds share the
+    // one re-check after the copy, which reads gate AND credit. The fixed copy
+    // keeps its old indent inside the `else`: those lines stay byte-equal to
+    // the build before the slab.
+    var slow = function (src, off, len, m, mo) {
+      if (gate !== -1) return gate;
+      if (slab && ((len >>> 0) !== len || len > slotW)) return 3;
+      // With the window closed (never opened, or closed by a bye), a lost repeat
+      // of the offer goes out first; a throw of its post() reaches the caller,
+      // and the next push() tries again. With it open there is no repeat here: a
+      // consumer made later would attach, while records sent to the one before it
+      // are missing.
+      if (credit === 0) { if (owed && !open) offer(); return 1; }
+      var r = null;
+      if (slab) {
+        r = tcode === 1 ? new Float64Array(uw + len) : new Int32Array(uw + len);
+        for (var q = 0; q < uw; q++) r[q] = m[mo + q];
+        for (var j = 0; j < len; j++) r[uw + j] = src[off + j];
+      } else {
+      var v = tcode === 1 ? new Float64Array(w) : new Int32Array(w);
+      for (var k = 0; k < w; k++) v[k] = src[off + k];
+      }
+      // Reading src ran code that attached or ended the lane, or took the last
+      // credit: this record is not sent. After an attach that is a FULL with room in
+      // the SAB; it loses nothing, and going on there would read src twice.
+      if (gate !== -1 || credit === 0) return gate > 0 ? gate : 1;
+      // Counted before post(): the ack for this record can come back inside it.
+      sent = true; credit--; fbn = (fbn + 1) | 0; fly++;
+      try {
+        if (slab) transport.post("lw:mb:rec", { id: id, gen: gen, w: uw, s: slotW, r: r }); else
+        transport.post("lw:mb:rec", { id: id, gen: gen, v: v });
+      } catch (e) {
+        // A throw accepts nothing: undo the count. fbn === last: the consumer has
+        // already counted this record, so it did go out. A post() that sends and
+        // then throws without that ack is out of contract: the undo is then wrong,
+        // and accepted records can be lost.
+        if (fbn !== last) { credit++; fbn = (fbn - 1) | 0; }
+        throw e;
+      } finally { if (--fly === 0 && att && gate === -1) attach(); }
+      return 0;
+    };
+    // Retire the lane: close the gate, mark STATE retired and release the SAB
+    // and its views (drop), free the id and move the transport's generation on,
+    // then remove the four listeners, each once. rethrow: true = the first
+    // throw of an off() reaches the caller (dispose), false = it is swallowed
+    // (push: the caller gets the code 4; terminate(); a refusal or a bye from
+    // the consumer). A retired lane stays as it is: its id may be in use again.
+    var retire = function (rethrow) {
+      if (gate === 4) return;
+      gate = 4;
+      drop();
+      reg.delete(id); hold.gen++;
+      var oh = offHello, oa = offAck, on = offNak, ob = offBye;
+      offHello = null; offAck = null; offNak = null; offBye = null;
+      offAll(oh, oa, on, ob, rethrow);
+    };
+    // Cold path of push: the re-read HEAD leaves no free slot. ok = the distance
+    // is exactly CAP: 1 FULL while STATE is 0. STATE 1 means the consumer has
+    // ended and takes no more records; any other distance means HEAD or TAIL is
+    // corrupt. In both cases no record is written, the lane retires, 4 RETIRED.
+    // push reads STATE only here. push passes a boolean, not
+    // the distance: a large distance is a boxed number when the call is not
+    // inlined. push stores the HEAD copy (word 34) only when there is room: a
+    // producer spinning on FULL then never writes to the line that holds TAIL.
+    var full = function (ok) { if (ok && Atomics.load(i32, 65) === 0) return 1; retire(false); return 4; };
+    try {
+      offHello = onOff("lw:mb:hello", function (m) {
+        if (gate > 0 || !m || m.id !== id) return;
+        // vd: this lane had its answer and gets no other. Only a bye can have closed
+        // the window since, and this hello is the next consumer's.
+        if (gen === 1 || vd) opened();
+        // STATE 1 here: a consumer attached and then ended. A new one ignores a
+        // retired SAB, and this lane would wait for an answer for ever. An offer with
+        // no SAB gets one, the refusal. The views stay: the first consumer's ack may
+        // still be on its way, and push() then goes to its SAB and ends with RETIRED.
+        if (gen !== 1 && i32 !== null && Atomics.load(i32, 65) !== 0) meta.sab = null;
+        if (!vd) offer();
+      });
+      // An ack or nak with another gen is for another producer: ignored.
+      offAck = onOff("lw:mb:ack", function (m) {
+        if (gate > 0 || !m || m.id !== id || m.gen !== gen) return;
+        opened();
+        var h = m.delivered;
+        if (typeof h !== "number" || (h | 0) !== h) return;
+        var d = (h - last) | 0;
+        if (d < 0 || d > cap - credit) return;
+        credit += d; last = h;
+        if (m.attached === true && !vd && i32 !== null) { vd = true; if (fly === 0) attach(); else att = true; }
+      });
+      offNak = onOff("lw:mb:nak", function (m) {
+        if (gate > 0 || !m || m.id !== id || m.gen !== gen) return;
+        // The consumer has failed closed: it will never take a record, so the lane
+        // ends here, in every mode.
+        if (m.why === 7) { retire(false); return; }
+        opened();
+        if (vd) return;
+        vd = true;
+        drop();
+        if (mode === "shared") gate = 5;
+        else mode = "transfer";
+      });
+      // The consumer has ended (gen 0: it never learned one). On the fallback
+      // with no record sent the window only closes, and the next consumer opens
+      // it again. Otherwise the lane ends: its SAB is retired, or the next
+      // consumer would miss records, and their credit never comes back.
+      offBye = onOff("lw:mb:bye", function (m) {
+        if (gate > 0 || !m || m.id !== id || (m.gen !== gen && m.gen !== 0)) return;
+        if (gate === -1 && !sent) { open = false; credit = 0; return; }
+        retire(false);
+      });
+      transport.post("lw:mb:sab", meta);
+    } catch (e) {
+      gate = 4;
+      drop();
+      reg.delete(id); hold.gen++;
+      // Teardown first, off() last and once: e wins over a throwing off().
+      var oh = offHello, oa = offAck, on = offNak, ob = offBye;
+      offHello = null; offAck = null; offNak = null; offBye = null;
+      offAll(oh, oa, on, ob, false);
+      throw e;
+    }
+
+    // A sync transport can deliver that refusal (why 7), or a bye that ends the
+    // lane, inside the constructor: the id is then already free and must stay
+    // free. One that replays waiting messages inside on() delivers the refusal
+    // before on() has returned the nak listener's off(), and before the bye
+    // listener is installed: retire() could not run those two, so they run here.
+    if (gate === 4) { var ol = offNak, ol2 = offBye; offNak = null; offBye = null; offAll(ol, ol2, null, null, false); }
+    if (gate !== 4) reg.set(id, function () { retire(false); });
+    // pending, producer: accepted and not yet known delivered. Never too low; lags
+    // by one ack on the fallback. null: this end can no longer tell (retired,
+    // REJECTED, STATE 1, a corrupt position). null is not zero.
+    var unread = function () {
+      if (gate > 0) return null;
+      var f = (fbn - last) | 0;
+      if (gate !== 0) return f;
+      if (Atomics.load(i32, 65) !== 0) return null;
+      var d = (i32[32] - Atomics.load(i32, 0)) >>> 0;
+      return d > cap ? null : f + d;
+    };
+    if (slab) return {
+      role: "producer", id: id,
+      capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
+      get mode() { return mode; },
+      get attached() { return gate === 0; },
+      get pending() { return unread(); },
+      // HOT. Copy `words` elements m[mo .. mo + words) and len elements
+      // src[off .. off + len) into the next position: the fixed words and len to
+      // its ring record, the payload to its slab slot. Then publish with one TAIL
+      // store, as push(). Order: gate, length, FULL, copy, publish. len must be an
+      // integer in [0, slotWords], else 3 and nothing changes (a BigInt or Symbol
+      // len throws TypeError, also with nothing changed). Code 2 is never
+      // returned. The local names differ from push()'s on purpose: each line of
+      // push() still occurs once in the file.
+      pushSlab: function (src, off, len, m, mo) {
+        if (gate !== 0) return slow(src, off, len, m, mo);
+        if ((len >>> 0) !== len || len > slotW) return 3;
+        var at = i32[32];
+        if (((at - i32[34]) >>> 0) >= cap) {
+          var hd = Atomics.load(i32, 0), gap = (at - hd) >>> 0;
+          if (gap >= cap) return full(gap === cap);
+          i32[34] = hd;
+        }
+        var q = at & mask, r = q * w, e = q * slotW;
+        for (var k = 0; k < uw; k++) pv[r + k] = m[mo + k];
+        pv[r + uw] = len;
+        for (var j = 0; j < len; j++) sv[e + j] = src[off + j];
+        Atomics.store(i32, 32, (at + 1) | 0);
+        if (Atomics.load(i32, 72) !== 0) { Atomics.notify(i32, 32, 1); }
+        return 0;
+      },
+      dispose: function () { retire(true); }
+    };
+    return {
+      role: "producer", id: id,
+      capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
+      get pending() { return unread(); },
+      get mode() { return mode; },
+      get attached() { return gate === 0; },
+      // HOT. Copy W elements src[off .. off + W) into the next slot and publish
+      // with one TAIL store. Returns 0 OK, 1 FULL, 5 REJECTED, or 4 RETIRED:
+      // after dispose() or terminate() on the handle, when the re-read HEAD
+      // shows that HEAD or TAIL is corrupt, when the ring is full and the
+      // consumer has retired the lane, when the consumer answers that it had
+      // already failed closed, and once its bye has come. After a bye a
+      // REJECTED lane still returns 5, and one on the fallback with no record
+      // sent returns FULL until the next consumer is here.
+      // With a free slot push() does not read STATE: after the consumer ended
+      // it returns OK until the bye comes or the ring is full, so at most CAP
+      // records in the SAB are accepted and never delivered. The fallback has
+      // no STATE: until the bye comes push() spends its credit there, then
+      // returns FULL. Around the switch both can happen: at most 2 x CAP
+      // records in all. HEAD is cached in word 34, in the SAB; neither HEAD nor
+      // TAIL is ever kept in a JS field. ARMED is loaded after the TAIL store,
+      // never reused from before it (a lost wake otherwise). Before the switch,
+      // and on a "transfer" lane, it takes slow(). There a push() that finds
+      // the window closed may repeat an offer whose post() threw. It accepts
+      // nothing: it returns FULL, or throws if that post() throws again.
+      push: function (src, off) {
+        if (gate !== 0) return slow(src, off);
+        var t = i32[32];
+        if (((t - i32[34]) >>> 0) >= cap) {
+          var h = Atomics.load(i32, 0), d = (t - h) >>> 0;
+          if (d >= cap) return full(d === cap);
+          i32[34] = h;
+        }
+        var b = (t & mask) * w;
+        for (var k = 0; k < w; k++) pv[b + k] = src[off + k];
+        Atomics.store(i32, 32, (t + 1) | 0);
+        if (Atomics.load(i32, 72) !== 0) Atomics.notify(i32, 32, 1);
+        return 0;
+      },
+      dispose: function () {
+        if (gate === 4) return;
+        retire(true);
+      }
+    };
+  }
+
+  var disposed = false, draining = false, dead = false, sw = 0, offSab = null, offRec = null;
+  // Fallback ring: CAP records, allocated on the first lw:mb:rec. fbTail counts
+  // records received, fbHead records delivered (both wrap like the positions);
+  // acked is the count carried by the last fallback-drain ack whose post()
+  // returned. While it differs from fbHead (an onRecord throw after some
+  // deliveries, a throwing ack post(), or a throw in serve()), drain() runs the
+  // fallback pass even with the ring empty, and the first such pass that
+  // completes posts the current count (after terminate() it runs but posts
+  // nothing). A kill or dispose inside onRecord also leaves it behind; nothing
+  // is posted. A new producer starts all three again from 0 (adopt). On a slab
+  // lane the ring is a plain array that holds each record's own typed array
+  // (words + len elements, as it came); a delivered one's slot is set to null, so
+  // the lane keeps no record it has delivered.
+  var ring = null, fbHead = 0, fbTail = 0, acked = 0;
+  // cg: the gen of the producer being served, 0 while unknown. sg: the highest
+  // gen answered or parked; an offer up to it is ignored. nx: an offer that
+  // waits until the records of the producer before it are delivered.
+  var cg = 0, sg = 0, nx = null;
+  // A record's own gen is not compared with cg.
+  // sealed: terminate() ran. From then on hc is a private copy of the SAB header
+  // (zeros before), and spv holds the payload view while a drain() that was
+  // running finishes.
+  var sealed = false, spv = null;
+  // watch(): one wait machine, cold. A pass runs this lane's own drain() (run),
+  // then arms on the SAB: ARMED = 1, TAIL, waitAsync, THEN STATE. pend counts
+  // waits not yet woken; wv is the header a waiter sleeps on, null when there is
+  // none or it was settled. due: one microtask pass at most is pending (poke).
+  // inPass: a pass is running. spent: a failed pass has used its one free retry.
+  // posting: fbDrain()'s ack post() is running, so a throw that reaches drain()
+  // is the transport's, not onRecord's. own / hop: the self-notify of rewait()
+  // may wake at once (Firefox); the pass after it then takes a task of its own
+  // (defer()), whose channel closes when the task comes or its post() fails: an
+  // open port1 keeps a Node process alive. With watch() never called it makes no
+  // Atomics call and queues nothing.
+  var canWait = wake !== "manual" && typeof Atomics !== "undefined" && typeof Atomics.waitAsync === "function";
+  var watching = false, own = false, hop = false, inPass = false, pend = 0, wv = null, due = false, P0 = Promise.resolve(), posting = false, spent = false, run = null;
+  function poke() { if ((watching || inPass) && !due) { due = true; P0.then(soon); } }
+  function soon() { due = false; if (watching) pass(); }
+  function settle() { if (wv !== null) { var x = wv; wv = null; Atomics.store(x, 72, 0); Atomics.notify(x, 32, 1); } }
+  function onWake() {
+    --pend;
+    if (pend !== 0) return;
+    if (wv !== null) { Atomics.store(wv, 72, 0); wv = null; }
+    if (watching) { if (own) defer(); else pass(); }
+  }
+  function wait(hv, q) { wv = hv; pend++; q.value.then(onWake); }
+  function notOwn() { own = false; }
+  function turn() { hop = false; poke(); }
+  function defer() {
+    if (hop) return;
+    hop = true;
+    try {
+      var ch = new MessageChannel();
+      ch.port1.onmessage = function () { try { ch.port1.close(); } catch (e) { /* the turn must run */ } turn(); };
+      ch.port2.postMessage(0);
+      return;
+    } catch (e) { try { ch.port1.close(); } catch (e2) { /* no channel, or close() threw */ } }
+    try { setTimeout(turn, 0); return; } catch (e) {}
+    turn();
+  }
+  function rewait(hv) {
+    Atomics.store(hv, 72, 0);
+    for (;;) { var q = Atomics.waitAsync(hv, 32, Atomics.load(hv, 32)); if (q.async) { wait(hv, q); break; } }
+    Atomics.notify(hv, 32, 1);
+    own = true; P0.then(notOwn);
+  }
+  function arm(hv, h) {
+    try {
+      Atomics.store(hv, 72, 1);
+      if (Atomics.load(hv, 32) !== h) return rewait(hv);
+      var q = Atomics.waitAsync(hv, 32, h);
+      if (!q.async) return rewait(hv);
+      wait(hv, q);
+      if (Atomics.load(hv, 65) !== 0) settle();
+    } catch (e) { Atomics.store(hv, 72, 0); watching = false; throw e; }
+  }
+  function pass() {
+    if (draining) return;
+    var hv = pv !== null && !sealed ? i32 : null, st = hv !== null ? Atomics.load(hv, 65) : 0, was = sealed, ok = false;
+    inPass = true;
+    try { run(); if (sealed && !was && watching) run(); ok = true; }
+    finally {
+      inPass = false;
+      if (!ok && watching) {
+        if (!spent) { spent = true; poke(); }
+        else if (pv !== null && !sealed && i32 === hv && wv === null && st === 0) { var tt = Atomics.load(hv, 32); arm(hv, tt); }
+      }
+    }
+    spent = false;
+    if (!watching) return;
+    if (sealed) { watching = false; return; }
+    if (pv === null || i32 !== hv || st !== 0) return;
+    if (sw === 0 && ((fbHead - Atomics.load(hv, 33)) | 0) < 0) return;
+    if (wv !== null) return;
+    arm(hv, Atomics.load(hv, 0));
+  }
+  // terminate() calls this: take nothing new, keep what already arrived. An
+  // offer that waits is dropped without an answer. drain() still delivers the
+  // fallback ring, then the SAB records published by now: always a prefix of
+  // what push() accepted. It reads positions from hc, so a producer that still
+  // runs cannot add to them. The SAB's HEAD then stays where it is (a record in
+  // flight moves it once more), so that producer cannot overwrite them either.
+  // The id is free at once; the views stay until dispose(), or until a drain()
+  // that fails closed. The slab view sv stays as it is: later drains read the
+  // slots of those records from it. pv is the stop flag of a running drain(),
+  // not sv. A watched lane is woken and delivers what is left by itself: in one
+  // last pass, a microtask later, or, when the pass that is running called
+  // this, in a second drain() of that pass. Then its watch ends.
+  function seal() {
+    if (disposed || sealed) return;
+    settle();
+    poke();
+    sealed = true; vd = true;
+    nx = null;
+    reg.delete(id);
+    var os = offSab, orr = offRec; offSab = null; offRec = null;
+    if (i32 !== null) {
+      // TAIL before FBN. The producer stores FBN before its first TAIL, so a TAIL
+      // that shows a record comes with the final FBN; the other order can miss it.
+      hc[32] = Atomics.load(i32, 32);
+      hc[33] = Atomics.load(i32, 33);
+      hc[0] = Atomics.load(i32, 0);
+      hc[65] = 1;
+      Atomics.store(i32, 65, 1);
+      // Called from inside drain(): that drain() still stores HEAD for the record
+      // in flight into the SAB, so a swap now would leave the copy one behind and
+      // deliver it twice. Clearing pv stops its loop after that record; reseat()
+      // swaps when it ends.
+      if (draining) { spv = pv; pv = null; } else i32 = hc;
+    }
+    offAll(os, orr, null, null, false);
+  }
+  // End of a drain() that was sealed from inside: take the HEAD it reached.
+  function reseat() { hc[0] = Atomics.load(i32, 0); i32 = hc; pv = spv; spv = null; }
+  // The bye of a consumer that took nothing: one microtask later, and only if no new
+  // consumer has the id by then. Sent behind that one's hello, it would close the
+  // window the hello opened. No caller is left, so a throw is dropped.
+  function later(g) {
+    queueMicrotask(function () {
+      if (reg.has(id)) return;
+      try { transport.post("lw:mb:bye", { id: id, gen: g }); } catch (e) { /* dropped */ }
+    });
+  }
+  // Fail closed: end the watch, mark STATE retired if attached, deliver nothing
+  // more, ever (drain returns 0; no record is taken). The id and the listeners
+  // go at dispose() or terminate(); until then a later producer is refused with
+  // why 7 when its offer comes. One whose offer was waiting is refused right
+  // here; with none waiting the producer served gets a bye, unless terminate()
+  // ran. Both after the teardown: post() may throw. The throw reaches the
+  // caller of drain(), or the transport when a record it delivered ended the
+  // lane. When the ring could not be allocated, that error goes out instead.
+  function kill() {
+    var x = nx;
+    watching = false; settle();
+    dead = true; nx = null;
+    if (i32 !== null) Atomics.store(i32, 65, 1);
+    sv = null;
+    i32 = null; pv = null; ring = null; spv = null; hc = null;
+    if (x !== null) transport.post("lw:mb:nak", { id: id, gen: x.gen, why: 7 });
+    // No offer waits: the producer served until now would wait for credit for ever.
+    else if (!sealed) transport.post("lw:mb:bye", { id: id, gen: cg });
+  }
+  // Deliver the fallback ring; a pass that completes then posts one ack with the
+  // cumulative delivered count of this producer (fbHead), not a per-drain amount.
+  // It carries that producer's gen, or 1 while none is known. A sealed lane posts
+  // none. A slab record r is delivered as onRecord(r, words, r.length - words,
+  // r, 0): the payload and the fixed words are both in r.
+  function fbDrain() {
+    var c = 0, g = cg;
+    while (fbHead !== fbTail) {
+      if (slab) {
+        var r = ring[fbHead & mask];
+        onRecord(r, uw, r.length - uw, r, 0);
+        if (ring !== null) ring[fbHead & mask] = null;
+      } else onRecord(ring, (fbHead & mask) * w);
+      fbHead = (fbHead + 1) | 0;
+      c++;
+      if (dead) return c;               // disposed or killed from inside the callback
+    }
+    posting = true;
+    if (!sealed) transport.post("lw:mb:ack", { id: id, gen: cg || 1, delivered: fbHead, attached: pv !== null });
+    // That post() may have delivered a new producer's offer: its counts started
+    // again, and serve() has set acked (it differs when the answer was lost).
+    if (cg === g) acked = fbHead;
+    posting = false;
+    return c;
+  }
+  // The SAB pass of drain() on a slab lane, for the fill records after HEAD: c is
+  // the count drain() has delivered so far. A record's length is the last word of
+  // its ring record; it must be an integer in [0, slotWords], read through >>> 0
+  // so that an f64 length never crosses the call as a double. A bad one fails
+  // closed: no callback for it, HEAD stays on it. Else onRecord(slab view, slot
+  // offset, len, payload view, record offset), then HEAD, as the fixed loop; it
+  // stops when pv turns null inside the callback. fill is passed, not the end
+  // position: a position can be past 2^30, a boxed number where a Smi is 31 bits.
+  function slabDrain(hv, v, fill, c) {
+    var sl = sv, pos = hv[0];
+    for (; fill > 0 && pv !== null; fill--) {
+      var q = pos & mask, r = q * w, x = v[r + uw], ln = x >>> 0;
+      if (ln !== x || ln > slotW) { kill(); break; }
+      onRecord(sl, q * slotW, ln, v, r);
+      pos = (pos + 1) | 0;
+      Atomics.store(hv, 0, pos);
+      c++;
+    }
+    return c;
+  }
+  // pending, consumer: what the next drain() delivers if nothing else arrives.
+  // null: this end can no longer tell (dead, a corrupt TAIL). null is not zero.
+  function held() {
+    if (dead) return null;
+    var f = (fbTail - fbHead) | 0;
+    if (i32 === null) return f;
+    var hv = sealed ? hc : i32, d = (Atomics.load(hv, 32) - i32[0]) | 0;
+    if (d < 0 || d > cap) return null;
+    return sw === 1 || Atomics.load(hv, 33) === fbTail ? f + d : f;
+  }
+  // First SAB read: every fallback record (FBN of them) must be delivered.
+  function fbGate(hv) {
+    var d = (fbHead - Atomics.load(hv, 33)) | 0;
+    if (d === 0) { sw = 1; return true; }
+    // More delivered than the producer sent; or, on a sealed lane, fewer arrived
+    // than it sent: the missing ones cannot arrive any more, so the SAB records
+    // behind them are dropped rather than delivered with a gap.
+    if (d > 0 || sealed) kill();
+    // A newer producer's offer is here, and messages arrive in order: with the ring
+    // empty, the missing ones were lost on the way. Records in the ring came
+    // inside the ack post() just now: the next drain() delivers them first.
+    else if (nx !== null && fbTail === fbHead) kill();
+    return false;
+  }
+  // Answer the offer in nx: attach and ack, or nak with the reason; mode follows
+  // the answer. An offer whose SAB is already retired gets none, but its producer
+  // is the one served from here on: records it sent may be on their way.
+  function serve() {
+    var g = nx.gen, buf = nx.sab, a = acked, len = -1, hv = null, why = 0;
+    nx = null; cg = g;
+    // Unsent until the answer's post() has returned. After a throw on the way (that
+    // post(), or no memory or stack for a view) acked differs from fbHead, so the next
+    // drain() posts an ack for this producer: without one its window may never open.
+    acked = ~fbHead;
+    if (share) { try { len = sabLen.call(buf); } catch (e) { len = -1; } }  // not a real SAB
+    if (len < 0) why = 6;
+    else {
+      if (len >= 384) {
+        hv = new Int32Array(buf, 0, 96);
+        if (Atomics.load(hv, 65) !== 0) { acked = a; return; }
+      }
+      if (len !== stride || Atomics.load(hv, 69) !== slots || Atomics.load(hv, 70) !== slotB) why = 1;
+      else if (Atomics.load(hv, 66) !== cap) why = 2;
+      else if (Atomics.load(hv, 67) !== w) why = 3;
+      else if (Atomics.load(hv, 68) !== tcode) why = 4;
+      else if (Atomics.load(hv, 64) !== g) why = 5;
+    }
+    sg = g;
+    if (why === 0) {
+      // All the views or none: with one missing, that ack says attached false and
+      // this producer stays on the fallback.
+      var v = tcode === 1 ? new Float64Array(buf, 384, n) : new Int32Array(buf, 384, n), sl = slab ? slabView(buf) : null;
+      i32 = hv; pv = v; sv = sl;
+      mode = "shared";
+    } else mode = "transfer";
+    if (why === 0) transport.post("lw:mb:ack", { id: id, gen: g, delivered: fbHead, attached: true });
+    else transport.post("lw:mb:nak", { id: id, gen: g, why: why });
+    // Inside that post() a newer producer may have taken this one's place: acked
+    // is then its own, and may say that its answer was lost.
+    if (cg === g) acked = a;
+  }
+  // Move on to the newer producer whose offer is in nx. While records of the one
+  // before it are left, a record in flight included, the offer waits: the drain()
+  // that delivers the last of them calls this again. Then the old SAB is let go,
+  // marked retired, any wait on it is ended, and the counts start from 0, like the
+  // new producer's own. A watched lane goes on with the new one: its next pass is
+  // queued before the answer goes out, so it comes also when that post() throws.
+  // The offer of the producer served already is here when a throw (no stack) kept it
+  // from serve(): it gets its answer, and the counts of its records stay.
+  function adopt() {
+    if (nx.gen === (cg || 1)) { poke(); serve(); return; }
+    if (fbTail !== fbHead || (i32 !== null && Atomics.load(i32, 32) !== Atomics.load(i32, 0))) { sg = nx.gen; return; }
+    if (i32 !== null) Atomics.store(i32, 65, 1);
+    settle();
+    sv = null;
+    i32 = null; pv = null;
+    fbHead = 0; fbTail = 0; acked = 0; sw = 0;
+    poke();
+    serve();
+  }
+  try {
+    offSab = onOff("lw:mb:sab", function (m) {
+      if (vd || !m || m.id !== id) return;
+      var g = m.gen;
+      // Not a generation at all: refused, and nothing here changes.
+      if (typeof g !== "number" || (g | 0) !== g || g < 1) {
+        if (!dead) transport.post("lw:mb:nak", { id: id, gen: g, why: 5 });
+        return;
+      }
+      if (g <= sg) return;
+      // Failed closed: refuse every later producer. Gen 1 gets no answer.
+      if (dead) {
+        if (g > 1) { transport.post("lw:mb:nak", { id: id, gen: g, why: 7 }); sg = g; }
+        return;
+      }
+      // A copy: a sync transport passes the producer's own object, which changes
+      // when that producer ends.
+      nx = { gen: g, sab: m.sab };
+      // The pass of a watched lane is queued first, as in adopt(). No producer known
+      // yet counts as gen 1: adopt() then checks for records left.
+      poke();
+      if (g === (cg || 1)) serve(); else adopt();
+    });
+    offRec = onOff("lw:mb:rec", function (m) {
+      if (dead || sealed || !m || m.id !== id) return;
+      var v = slab ? m.r : m.v;
+      if (!(tcode === 1 ? v instanceof Float64Array : v instanceof Int32Array) || (slab ? m.w !== uw || m.s !== slotW || v.length < uw || v.length > uw + slotW : v.length !== w) ||
+          sw !== 0 || ((fbTail - fbHead) | 0) >= cap) { kill(); return; }   // malformed, after the switch, or overflow
+      // No memory for the ring: this record is lost and a later one would hide the
+      // gap, so the lane fails closed and the error goes on to the transport.
+      if (ring === null) {
+        try { ring = slab ? [] : tcode === 1 ? new Float64Array(n) : new Int32Array(n); }
+        catch (e) { try { kill(); } catch (e2) { /* e wins */ } throw e; }
+      }
+      var b = (fbTail & mask) * w;
+      if (slab) ring[fbTail & mask] = v;
+      else for (var k = 0; k < w; k++) ring[b + k] = v[k];
+      fbTail = (fbTail + 1) | 0;
+      if (pv === null) mode = "transfer";   // an offer that attaches later sets "shared"
+      // A record can come before any offer, when this consumer was made after the
+      // producer had its answer: that producer offers no more, and acks must carry
+      // its gen.
+      if (cg === 0) cg = m.gen | 0;
+      poke();
+    });
+    transport.post("lw:mb:hello", { id: id });
+  } catch (e) {
+    // A sync transport may have attached inside post().
+    // It may have delivered records too. Read before the teardown, like dispose().
+    var took = pv !== null || fbTail !== 0;
+    disposed = true; dead = true; vd = true;
+    nx = null;
+    reg.delete(id);
+    // A producer that already got the attaching ack must see the lane retired.
+    if (i32 !== null) Atomics.store(i32, 65, 1);
+    sv = null;
+    i32 = null; pv = null; ring = null; hc = null;
+    // Teardown first, off() last and once: e wins over a throwing off().
+    var os = offSab, orr = offRec; offSab = null; offRec = null;
+    offAll(os, orr, null, null, false);
+    // The hello may have gone out: the producer must learn that nobody is here. After
+    // an attach or a record, at once: later() says nothing when the caller makes a new
+    // consumer next, and that one would go on with records missing. With no rec
+    // listener no hello went out.
+    if (orr !== null) {
+      if (!took) later(cg);
+      else try { transport.post("lw:mb:bye", { id: id, gen: cg }); } catch (e2) { /* e wins */ }
+    }
+    throw e;
+  }
+
+  reg.set(id, seal);
+  var api = {
+    get watching() { return watching; },
+    watch: function () {
+      if (dead || sealed || !canWait || typeof Atomics.waitAsync !== "function") return false;
+      watching = true; if (!inPass) { spent = false; poke(); }
+      return true;
+    },
+    unwatch: function () { watching = false; settle(); },
+    role: "consumer", id: id,
+    capacity: cap, words: uw, slotWords: slotW, type: type, byteLength: stride,
+    get pending() { return held(); },
+    // mode: as configured, "shared" once attached, "transfer" after a refusal or a
+    // fallback record taken while not attached. One consumer can serve several
+    // producers in turn, and mode can change with each.
+    get mode() { return mode; },
+    // attached: this end holds the SAB views. terminate() does not clear it;
+    // dispose() and a fail-closed stop do, the drop after a gap (below) included.
+    // While a new producer's offer waits it is still about the old producer's SAB;
+    // then it follows the new offer (false if that one was refused, retired, or its
+    // views could not be made).
+    get attached() { return pv !== null || spv !== null; },
+    // Deliver every record received or published before this call:
+    // onRecord(view, offset) with the record at view[offset .. offset + W).
+    // Fallback records come first (`view` is the lane's fallback ring), then
+    // the SAB's (`view` is the payload view at byte 384). A slab lane calls
+    // onRecord(view, offset, len, fixed, fixedOffset): the payload is
+    // view[offset .. offset + len), the fixed words fixed[fixedOffset .. +
+    // words); on the SAB view is the slab view and fixed the payload view, on
+    // the fallback both are the record's own array (offset = words, fixedOffset
+    // = 0). A bad slab length fails closed (slabDrain). The views are live only
+    // inside the callback; HEAD (fbHead on the fallback) is stored after it
+    // returns, so a throw leaves that record to be redelivered by the next
+    // drain(). That throw ends the watch too, whoever called drain(): pass(),
+    // which runs this same function on a watched lane, or the user. A throw of
+    // the ack's post() or of an answer's does not end it. A fallback pass that
+    // completes posts one lw:mb:ack carrying the cumulative delivered count of
+    // the current producer. Once the records of a replaced producer are all
+    // delivered, drain() answers the new one's offer as its last step; if that
+    // post() throws, so does drain(), and the next one posts an ack instead. A
+    // drain() that fails closed posts a bye or a nak why 7, unless terminate()
+    // ran: it throws too if that post() does, and nothing repeats it. Returns
+    // the count delivered; 0 when disposed, dead or nested. The SAB is read
+    // only once FBN fallback records were delivered. A TAIL outside [HEAD, HEAD
+    // + CAP] is corrupt: mark STATE retired, detach (attached -> false) and
+    // deliver nothing more, ever (fail closed). The same happens to SAB records
+    // behind fallback records that were lost on the way, once a new producer's
+    // offer shows that they were. After terminate() on the handle it posts no
+    // ack and delivers only what this end had received, or could see published
+    // in the SAB, when terminate() ran: always a prefix of what push()
+    // accepted. Fallback records still in flight then are lost. The SAB records
+    // behind them (at most CAP) are dropped by the drain() that reaches them,
+    // which turns `attached` false; with no SAB record behind them nothing
+    // reports the loss. Called inside onRecord, terminate() ends a SAB pass
+    // after that record; the next drain() delivers the rest (a watched lane
+    // runs it by itself).
+    drain: function () {
+      if (draining || dead) return 0;
+      draining = true;
+      var c = 0;
+      try {
+        if (fbTail !== fbHead || acked !== fbHead) c = fbDrain();
+        if (pv === null) return c;
+        var hv = i32, v = pv, h = hv[0], end = Atomics.load(hv, 32), fill = (end - h) | 0;
+        if (fill < 0 || fill > cap) {
+          kill();
+          return c;
+        }
+        if (sw === 0 && h !== end && !fbGate(hv)) return c;
+        if (slab) return slabDrain(hv, v, fill, c);
+        while (h !== end) {
+          onRecord(v, (h & mask) * w);
+          h = (h + 1) | 0;
+          Atomics.store(hv, 0, h);
+          c++;
+          if (pv === null) break;       // disposed, killed or sealed from inside the callback
+        }
+      } catch (e) {
+        if (posting) posting = false;
+        else { watching = false; settle(); }
+        throw e;
+      } finally {
+        draining = false;
+        if (spv !== null) reseat();
+        if (nx !== null) adopt();
+      }
+      return c;
+    },
+    dispose: function () {
+      if (disposed) return;
+      // Read before the teardown. No bye after kill(), which has told the producer, or
+      // from a sealed lane. With an offer waiting, the producer served has ended and
+      // the one that waits has sent nothing. The offer of the producer served itself
+      // (see adopt()) is no such offer. It stays in nx until settle() is over: should
+      // that throw, the next drain() still answers it.
+      var say = !dead && !sealed && nx === null, took = pv !== null || fbTail !== 0;
+      watching = false; settle();
+      if (nx !== null && nx.gen === (cg || 1)) say = !dead && !sealed;
+      disposed = true; dead = true; vd = true;
+      nx = null;
+      // A sealed lane already freed its id; a new lane may hold it now.
+      if (!sealed) reg.delete(id);
+      if (i32 !== null) Atomics.store(i32, 65, 1);
+      sv = null;
+      i32 = null; pv = null; ring = null; spv = null; hc = null;
+      var os = offSab, orr = offRec; offSab = null; offRec = null;
+      // Once, after the teardown: the first throw reaches the caller, after every off().
+      if (say) {
+        if (!took) later(cg);
+        else try { transport.post("lw:mb:bye", { id: id, gen: cg }); } catch (e) {
+          offAll(os, orr, null, null, false);
+          throw e;
+        }
+      }
+      offAll(os, orr, null, null, true);
+    }
+  };
+  run = api.drain;
+  return api;
+}

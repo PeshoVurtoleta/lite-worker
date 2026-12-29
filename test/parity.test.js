@@ -99,8 +99,9 @@ test("MP ALLOWED_NEW: frozen ['mailbox', 'mpmc']; allowNew guards, filters, reje
   assert.throws(() => allowNew(badExport, g), /'mpmc' is not a function/);
 });
 
-// M5 adds mpmc() to Worker.js. Five older texts of it must stay as 1.6.1 has them: each is serialized into every worker or
-// runs both ends of a shipped channel. (Paths by node:path: harness.mjs replaces the global URL.) The golden holds their sums and says how each text is cut.
+// Five texts of Worker.js that are older than mpmc() change only on purpose: each is serialized into every worker or runs both
+// ends of a shipped channel. The golden holds their sums and says how each text is cut: the sums are those of 1.6.1, but for a
+// text with a `note` there, which was cut again. (Paths by node:path: harness.mjs replaces the global URL.)
 const BASE = JSON.parse(readFileSync(join(dirname(FROZEN_PATH), "..", "golden", "mpmc-base.json"), "utf8"));
 const OLD_TEXTS = ["makeFrameChannel", "makeCanvasControl", "makeMailbox", "defineMailboxCodes", "WORKER_RUNTIME"];
 function cutText(src, name) {
@@ -113,11 +114,11 @@ function cutText(src, name) {
 const sumOf = (text) => createHash("sha256").update(text).digest("hex");
 const changedTexts = (src) => OLD_TEXTS.filter((n) => sumOf(cutText(src, n)) !== BASE.texts[n].sha256);
 
-test("MQ-0. the five older texts of Worker.js equal 1.6.1; a one-character change in any of them is seen", T, () => {
+test("MQ-0. the five older texts of Worker.js have the sums of the golden; a one-character change in any of them is seen", T, () => {
   const live = readFileSync(join(dirname(FROZEN_PATH), "..", "..", "..", "Worker.js"), "utf8");
   assert.deepEqual(Object.keys(BASE.texts).sort(), OLD_TEXTS.slice().sort());
-  assert.deepEqual(changedTexts(live), [], "changed against " + BASE.commit + " (" + BASE.release +
-    "). If the change was made on purpose, cut test/torture/golden/mpmc-base.json again in the same commit");
+  assert.deepEqual(changedTexts(live), [], "changed against test/torture/golden/mpmc-base.json (" + BASE.commit +
+    ", " + BASE.release + ", or a later text where it has a note). If the change was made on purpose, cut that text again in the same commit");
   for (const n of OLD_TEXTS) {
     const text = cutText(live, n);
     assert.equal(Buffer.byteLength(text), BASE.texts[n].bytes, n);

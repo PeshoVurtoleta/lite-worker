@@ -81,18 +81,32 @@ export const L2 = Object.freeze({
 });
 /** The generator seed of lane `id`: both ends and the controls take it from here. */
 export const l2Key = (seed, id) => seed ^ SALT.L2_KEY ^ id;
-// L3: worker producer id 5 started at HEAD = TAIL = 2^31 - 4, ROUNDS x (CAP + 1) pushes.
-export const L3 = Object.freeze({ ID: 5, CAP: 8, W: 2, TYPE: "i32", START: 0x7ffffffc, ROUNDS: 4 });
+// The two edges of the wrapped rows, each start 4 records before its wrap. `old`: the lane
+// runs on 32-bit positions, as one with an end up to 1.7.0 (mb-layout.mjs oldRange()), and
+// 2^31 - 1 is followed by -2^31. Else both ends are new and 2^30 - 1 is followed by 0.
+export const EDGES = Object.freeze([
+  Object.freeze({ name: "2^31", start: 0x7ffffffc, old: true }),
+  Object.freeze({ name: "2^30", start: 0x3ffffffc, old: false }),
+]);
+/** Both sides idle: HEAD = TAIL = start, once word 71 says that the lane wraps where this edge is. */
+export function seedEdge(h, { start, old }, what) {
+  if (L.newRange(h) === old) throw new Error(what + ": the ends agreed on " + (old ? 30 : 32) + "-bit positions, this row needs " + (old ? 32 : 30));
+  L.setPositions(h, start);
+}
+/** "" when TAIL passed the wrap of its edge since `start`. */
+export const wrapWhy = (tail, { start, old }) => L.crossed(tail, start, old) ? "" : "TAIL " + tail + " never " + (old ? "went negative" : "wrapped at 2^30");
+// L3: worker producer id 5 started at HEAD = TAIL = the start of an edge, ROUNDS x (CAP + 1) pushes.
+export const L3 = Object.freeze({ ID: 5, CAP: 8, W: 2, TYPE: "i32", ROUNDS: 4 });
 // L5: worker producer id 6 pushes K records, half-writes one more and exits.
-export const L5 = Object.freeze({ ID: 6, CAP: 8, W: 4, TYPE: "i32", KS: Object.freeze([0, 1, 7]), WRAP_START: 0x7ffffffc, WRAP_K: 7 });
+export const L5 = Object.freeze({ ID: 6, CAP: 8, W: 4, TYPE: "i32", KS: Object.freeze([0, 1, 7]), WRAP_K: 7 });
 // L5R: main's producer id 15 fills the ring; the worker's consumer exits inside onRecord of record j.
-export const L5R = Object.freeze({ ID: 15, CAP: 8, W: 4, TYPE: "i32", JS: Object.freeze([0, 3, 7]), J: 3, WRAP_START: 0x7ffffffc });
+export const L5R = Object.freeze({ ID: 15, CAP: 8, W: 4, TYPE: "i32", JS: Object.freeze([0, 3, 7]), J: 3 });
 // Slab lanes (B6a, decisions/0003 T-02). WORDS is the layout's `words` (the
 // length is the record's last word, mb-layout.mjs), SLOT_WORDS its `slotWords`.
-// L3S: worker producer id 17 started at HEAD = TAIL = 2^31 - 4, ROUNDS x (pushSlab until FULL, main drains).
-export const L3S = Object.freeze({ ID: 17, CAP: 8, WORDS: 2, SLOT_WORDS: 3, TYPE: "f64", START: 0x7ffffffc, ROUNDS: 4 });
+// L3S: worker producer id 17 started at HEAD = TAIL = the start of an edge, ROUNDS x (pushSlab until FULL, main drains).
+export const L3S = Object.freeze({ ID: 17, CAP: 8, WORDS: 2, SLOT_WORDS: 3, TYPE: "f64", ROUNDS: 4 });
 // L5S: worker producer id 16 pushes K records by pushSlab, writes one more by hand (d4) and exits.
-export const L5S = Object.freeze({ ID: 16, CAP: 8, WORDS: 3, SLOT_WORDS: 5, TYPE: "i32", KS: Object.freeze([0, 1, 7]), WRAP_START: 0x7ffffffc, WRAP_K: 7 });
+export const L5S = Object.freeze({ ID: 16, CAP: 8, WORDS: 3, SLOT_WORDS: 5, TYPE: "i32", KS: Object.freeze([0, 1, 7]), WRAP_K: 7 });
 // L6S: the stamp lane, id 18; N records in phase A, N_CTRL on a control's mutant.
 export const L6S = Object.freeze({ ID: 18, CAP: 32, WORDS: 2, SLOT_WORDS: 16, TYPE: "i32", N: 32768, N_CTRL: 2048 });
 /** Word i of the record the L5 worker writes by hand, past push(). */
@@ -672,6 +686,12 @@ async function runL3S(ctl, seed) {
   signal(ctl, CTL.W_STAGE, W_DONE);
 }
 
+/** This thread's end of an L5 lane. workerData.old: its lanes stay on 32-bit positions. */
+function l5Transport() {
+  const t = nodeThreadTransport(parentPort);
+  return workerData.old ? L.oldRange(t) : t;
+}
+
 /**
  * L5: K real pushes, then one record written past push(), then a real exit. d4 is
  * the slab lane: runL5S. d3w and d3n are d3 under a watched consumer: the raw
@@ -684,7 +704,7 @@ async function runL5(ctl, seed, variant, k) {
   const watched = variant === "d3w" || variant === "d3n";
   if (variant !== "d1" && variant !== "d2" && variant !== "d3" && !watched) throw new Error("mb-entry L5: unknown variant '" + variant + "' (known: d1, d2, d3, d4, d3w, d3n)");
   const { ID, CAP, W, TYPE } = L5;
-  const t = nodeThreadTransport(parentPort), post = t.post;
+  const t = l5Transport(), post = t.post;
   let sab = null;
   t.post = (type, d, tr) => { if (type === "lw:mb:sab") sab = d.sab; post(type, d, tr); };
   const P = producerState(mailbox(t, { capacity: CAP, words: W, type: TYPE }, { role: "producer", mode: "shared", id: ID }),
@@ -720,7 +740,7 @@ async function runL5(ctl, seed, variant, k) {
  */
 async function runL5S(ctl, seed, k) {
   const { ID, CAP, WORDS, SLOT_WORDS, TYPE } = L5S;
-  const t = nodeThreadTransport(parentPort), post = t.post;
+  const t = l5Transport(), post = t.post;
   let sab = null;
   t.post = (type, d, tr) => { if (type === "lw:mb:sab") sab = d.sab; post(type, d, tr); };
   const P = slabProducerState(mailbox(t, { capacity: CAP, words: WORDS, type: TYPE, slotWords: SLOT_WORDS },
@@ -754,7 +774,7 @@ async function runL5S(ctl, seed, k) {
 async function runL5R(ctl, seed, variant, j, lmode) {
   if (variant !== "exit" && variant !== "after") throw new Error("mb-entry L5R: unknown variant '" + variant + "'");
   const { ID, CAP, W, TYPE } = L5R;
-  const t = nodeThreadTransport(parentPort), C = consumerState(seed ^ SALT.L5R_KEY, W, TYPE);
+  const t = l5Transport(), C = consumerState(seed ^ SALT.L5R_KEY, W, TYPE);
   let offers = 0, recs = 0;
   const onRecord = (v, off) => {
     C.onRecord(v, off);

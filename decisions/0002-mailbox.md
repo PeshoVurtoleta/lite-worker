@@ -97,6 +97,11 @@ names that package as the home of a SAB SPSC ring).
   unsigned distance puts a negative or too-large difference above CAP, so one
   compare covers [0, CAP]. The consumer's `drain` checks the same range with
   `(TAIL - HEAD) | 0`.
+  (2026-12-29, F39: when both ends can, positions wrap at 2^30, so 2^30 - 1 is
+  followed by 0. Beside an end up to 1.7.0 they are Int32 and wrap at 2^32
+  (2^31 - 1 is followed by -2^31). Word 71 settles which. The distance is
+  `(TAIL - HEAD) & pmask`, or-ed with the bits of either word that no position
+  has (`& ~pmask`), so a word out of range is never in [0, CAP]. LEDGER B51.)
 - **Header (Int32 words).** Word 0: HEAD (consumer-only writes). Word 32:
   TAIL (producer line; only the producer writes it). Word 33: FBN
   (fallback count, A4 / 0003). Word 34: the producer's copy of HEAD (B3-L; a
@@ -117,6 +122,21 @@ names that package as the home of a SAB SPSC ring).
   ships no ARMED writer yet (the waiter is B5); the wake-up cost was measured
   with a synthetic waiter. (B5b, 2026-12-15: `watch()` writes ARMED, M-07 and
   Amendment B5b.)
+  (2026-12-29, F39: word 71, WRAP, is new. Bit 0: the producer can wrap at
+  2^30, stored at construction. Bit 1: so can the consumer that attached; it
+  stores 3 after its views exist and before its ack, and the producer reads it
+  when it attaches. 3: wrap at 2^30. Else wrap at 2^32 (2^31 - 1 is followed
+  by -2^31): an end up to 1.7.0 does not know this word. It is settled once
+  per SAB, before the first TAIL store.)
+  (2026-12-29, Q-F39-1, a limit, ruled "Accept, document it (Recommended)":
+  the thread of a consumer that attached dies before the producer has handled
+  its ack, and a consumer of another release then attaches to the same SAB.
+  Three orders: the ack never sent; the ack overtaken by the next consumer's
+  hello, new release then old; the same, old then new. The two ends then wrap
+  at different places. The lane ends loudly at 2^30 (STATE 1, bye, `push`
+  returns RETIRED) and at most CAP accepted records are not delivered. It
+  needs a transport of the user's own that outlives the consumer. A corrupt
+  word 71 can split the two ends in the same way.)
 - **Slab lane (B5a, 2026-12-15).** `layout.slotWords` makes a slab lane. W (word 67) is the caller's
   `words` + 1: the last element of a ring record is the payload length in elements. SLOTS (word 69) is
   CAP and SLOT_BYTES (word 70) is exactly slotWords x element size, not rounded, so two ends with
@@ -147,6 +167,9 @@ names that package as the home of a SAB SPSC ring).
   Int32Array slot too, not a closure variable (B3-L). `full` takes a boolean,
   not the distance. Callbacks receive `(array, offset)`, never a computed
   double.
+  (2026-12-29, F39: `full()` takes the distance now, not a boolean: it answers
+  FULL when the distance is CAP and STATE is 0, else it retires the lane. The
+  distance is below 2^30 on a lane that wraps there, unless a word is corrupt.)
 
 ## M-04 -- FULL is a returned result
 
@@ -451,6 +474,8 @@ Lanes:
   except NaN payload bits). DETERMINISTIC.
 - **L2** fan-in N -> main and fan-out main -> N. DETERMINISTIC.
 - **L3** wrap: positions start at `2^31 - small`. DETERMINISTIC.
+  (2026-12-29, F39: at both edges, `2^31 - 4` on a lane kept on 32-bit
+  positions and `2^30 - 4` on a lane of two new ends.)
 - **L4** slow consumer: FULL and slab results are returned;
   accepted + FULL = attempted; exhaustion unreachable at `SLOTS >= CAP + 1`.
   DETERMINISTIC. (SPSC part changed by B5a, 2026-12-15, see 0003 T-02. The slab lane's
@@ -510,6 +535,7 @@ Controls (each must make its gate fail):
   pending M2 firing rate.
 - **C3** a `<` position compare in the wrap lane (single thread).
   DETERMINISTIC.
+  (2026-12-29, F39: at both edges, as L3.)
 - **C4** a producer that ignores FULL (single thread). DETERMINISTIC.
 - **C5** load + store instead of CAS on the MPMC claim, in L6 (real threads,
   probabilistic). Tier pending M2 firing rate. Precedent, not a firing rate:
@@ -634,6 +660,10 @@ each edit is marked B3-L. The maintainer ruled Q1-Q4 on 2026-12-12 (L1-plan).
   inside, it is not noticed, even if it was outside when it went wrong (TAIL
   can catch up with a HEAD that is ahead). A wrong TAIL that still shows room
   is not noticed either. In both cases unread records can be overwritten.
+  (2026-12-29, F39: the seeded-wrap case exists at 2^30 too. There the range
+  also refuses a HEAD or TAIL that is no position of the lane, and an offer
+  that arrives inside a pass over the SAB always waits, so `pmask` cannot
+  change under a running drain() loop.)
 - **B3-L-Q4. The sleeping consumer was probed before the code.** Reason: L0
   saturated the producer, so a consumer that mostly sleeps was unmeasured.
   Lost: (b) measure before the commit only; (c) a stated limit, measured

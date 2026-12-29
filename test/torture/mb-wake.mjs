@@ -3,8 +3,10 @@
 // (workerData.mode "wake").
 //
 //   M10 L10 on one thread: R = 100 bursts of 1000 records (CAP 1024, so no FULL) on a
-//       lane started at 2^31 - 50,500, so that burst 51 crosses the Int32 wrap and the
-//       consumer sleeps on a positive and on a negative TAIL. In the turn of each burst,
+//       lane started 50,500 records before the wrap, so that burst 51 crosses it and the
+//       consumer sleeps on both sides of it. All of it, controls included, at both edges
+//       (mb-entry.mjs EDGES): 2^31 on a lane kept on 32-bit positions, as with an end up
+//       to 1.7.0, and 2^30 on a lane of two new ends. In the turn of each burst,
 //       after its last push, one raw notify(TAIL, 1) must wake nobody (wakeOk). Three
 //       paths, each under the exact record oracle:
 //       watched   watch(), push(): R + 1 waitAsync calls, R waiters woken by push();
@@ -51,7 +53,7 @@
 //   - l10Why(): "after 64 turns with no delivery"; the count of woken waiters (wakeOk
 //     fails first); the value of watch(); ARMED on the manual path (the call count fails
 //     first); delivered != R x 1000 (only a push() that refuses a record gets there);
-//     TAIL < 0 (a check of this test's own start position); the rest after dispose();
+//     the wrap (a check of this test's own start position); the rest after dispose();
 //   - C10-s: the compare of the delivered record, the rescue (the notify wakes 1, then 1
 //     of 1), and the rest after dispose();
 //   - heldWhy(): "after 64 turns with no delivery"; the 64 OK + 1 FULL per round;
@@ -99,7 +101,7 @@ import { splice, importText } from "./parity-trace.mjs";
 import * as L from "./mb-layout.mjs";
 import { oracleOk, wakeOk } from "./mailbox.mjs";
 import {
-  LIMIT_MS, rawWord, until, producerState, consumerState, pushOne, drainOne,
+  LIMIT_MS, EDGES, seedEdge, wrapWhy, rawWord, until, producerState, consumerState, pushOne, drainOne,
   slabProducerState, slabConsumerState, pushSlabOne,
 } from "./mb-entry.mjs";
 
@@ -134,11 +136,12 @@ function fail(msg) {
 // ---------------------------------------------------------------------------
 // L10, one thread: R bursts on one path, over any mailbox factory (live or spliced).
 // ---------------------------------------------------------------------------
-/** path: "watched", "manual" or "slab". The caller judges the result with l10Why(). */
-export async function oneThread(mb, path, R) {
+/** path: "watched", "manual" or "slab"; old: an edge's. The caller judges the result with l10Why(). */
+export async function oneThread(mb, path, R, old) {
   const { ID, CAP, W, TYPE, BURST, WORDS, SLOT_WORDS, KEY, KEY_S } = L10;
   const slab = path === "slab", manual = path === "manual";
   const [pt, ct] = syncPair(true);
+  if (old) L.oldRange(ct);
   let sab = null;
   ct.on("lw:mb:sab", (m) => { if (m && m.id === ID) sab = m.sab; });   // the tap
   const layout = slab ? { capacity: CAP, words: WORDS, type: TYPE, slotWords: SLOT_WORDS } : { capacity: CAP, words: W, type: TYPE };
@@ -148,10 +151,10 @@ export async function oneThread(mb, path, R) {
   const pushRec = slab ? pushSlabOne : pushOne;
   C.lane = mb(ct, layout, { role: "consumer", mode: "shared", id: ID, onRecord: C.onRecord, ...(manual ? { wake: "manual" } : {}) });
   if (!C.lane.attached || sab === null) throw fail("M10 " + path + ": the lane never attached / the SAB was not tapped");
-  const h = L.hdr(sab), start = 2 ** 31 - (R / 2) * BURST - BURST / 2;
-  L.setPositions(h, start);                // both sides idle
+  const h = L.hdr(sab), start = 2 ** (old ? 31 : 30) - (R / 2) * BURST - BURST / 2;
+  seedEdge(h, { start, old }, "M10 " + path);   // both sides idle
 
-  const o = { path, R, watch: false, calls: 0, woken: 0, probed: 0, stranded: 0, armedSeen: 0, stuck: "",
+  const o = { path, R, start, old, watch: false, calls: 0, woken: 0, probed: 0, stranded: 0, armedSeen: 0, stuck: "",
     accepted: 0, full: 0, delivered: 0, mismatches: 0, firstBad: -1, tail: 0, waiters: 0, ids: 0 };
   const realNotify = Atomics.notify, realWait = Atomics.waitAsync;
   // true once every accepted record is delivered and the consumer sleeps again; false after TURNS turns with no delivery.
@@ -220,7 +223,7 @@ const restWhy = (o) => o.waiters + o.ids === 0 ? "" : "after dispose(): " + o.wa
 
 /** "" or the first L10 clause that fails; `as`: the path to judge the run as. */
 export function l10Why(o, as = o.path) {
-  const manual = as === "manual", calls = manual ? 0 : o.R + 1, woken = manual ? 0 : o.R, n = o.R * L10.BURST;
+  const manual = as === "manual", calls = manual ? 0 : o.R + 1, woken = manual ? 0 : o.R, n = o.R * L10.BURST, wrap = wrapWhy(o.tail, o);
   if (!wakeOk(o.probed)) return "wakeOk: the probe woke a waiter after " + o.stranded + " of " + o.R + " bursts";
   if (o.stuck !== "") return o.stuck;
   if (o.calls !== calls) return "calls " + o.calls + " != " + calls;
@@ -231,7 +234,7 @@ export function l10Why(o, as = o.path) {
     return "oracle accepted=" + o.accepted + " delivered=" + o.delivered + " mismatches=" + o.mismatches + " first bad record " + o.firstBad;
   }
   if (o.delivered !== n) return "delivered " + o.delivered + " != " + n;
-  if (!(o.tail < 0)) return "TAIL " + o.tail + " never went negative";
+  if (wrap !== "") return wrap;
   return restWhy(o);
 }
 
@@ -321,26 +324,32 @@ function mutate(text, anchor, to, id) {
 
 export async function m10Tier() {
   if (!WAIT_OK) throw fail("M10: no SharedArrayBuffer / Atomics.waitAsync (fail closed)");
-  const { R, R_CTRL, BURST } = L10, runs = {};
-  for (const path of ["watched", "manual", "slab"]) {
-    const o = runs[path] = await oneThread(mailbox, path, R), why = l10Why(o);
-    log("    M10 L10 " + path + ": " + l10Line(o) + " why='" + why + "'");
-    if (why !== "") throw fail("M10 L10 " + path + ": " + why);
-  }
-  for (const [path, as, want] of [["watched", "manual", "calls " + (R + 1) + " != 0"], ["manual", "watched", "calls 0 != " + (R + 1)]]) {
-    const why = l10Why(runs[path], as);
-    log("    M10 cross-judge " + path + " as " + as + ": why='" + why + "'");
-    if (why !== want) throw fail("M10 cross-judge " + path + " as " + as + ": why '" + why + "' != '" + want + "'" + (why === "" ? " (decorative)" : ""));
+  const { R, R_CTRL, BURST } = L10;
+  for (const { name, old } of EDGES) {
+    const runs = {};
+    for (const path of ["watched", "manual", "slab"]) {
+      const o = runs[path] = await oneThread(mailbox, path, R, old), why = l10Why(o), tag = "M10 L10 " + path + " " + name;
+      log("    " + tag + ": " + l10Line(o) + " why='" + why + "'");
+      if (why !== "") throw fail(tag + ": " + why);
+    }
+    for (const [path, as, want] of [["watched", "manual", "calls " + (R + 1) + " != 0"], ["manual", "watched", "calls 0 != " + (R + 1)]]) {
+      const why = l10Why(runs[path], as), tag = "M10 cross-judge " + path + " " + name + " as " + as;
+      log("    " + tag + ": why='" + why + "'");
+      if (why !== want) throw fail(tag + ": why '" + why + "' != '" + want + "'" + (why === "" ? " (decorative)" : ""));
+    }
   }
 
   // Controls. Spliced after the live runs, so a broken engine is judged by the gate, not by an anchor.
   const text = readFileSync(WORKER_JS, "utf8"), n = R_CTRL * BURST;
   const control = async (id, anchor, to, path, want, also) => {
-    const o = await oneThread((await importText(mutate(text, anchor, to, id))).mailbox, path, R_CTRL), why = l10Why(o);
-    log("    M10 control " + id + " " + path + ": " + l10Line(o) + " why='" + why + "'");
-    if (why !== want) throw fail("M10 control " + id + " " + path + ": why '" + why + "' != '" + want + "'" + (why === "" ? " (decorative)" : ""));
-    if (also && !also(o)) throw fail("M10 control " + id + " " + path + ": " + l10Line(o) + " (want calls " + (R_CTRL + 1) + ", woken 0, " + n + " delivered intact)");
-    if (restWhy(o) !== "") throw fail("M10 control " + id + " " + path + ": " + restWhy(o));
+    const mb = (await importText(mutate(text, anchor, to, id))).mailbox;
+    for (const { name, old } of EDGES) {
+      const o = await oneThread(mb, path, R_CTRL, old), why = l10Why(o), tag = "M10 control " + id + " " + path + " " + name;
+      log("    " + tag + ": " + l10Line(o) + " why='" + why + "'");
+      if (why !== want) throw fail(tag + ": why '" + why + "' != '" + want + "'" + (why === "" ? " (decorative)" : ""));
+      if (also && !also(o)) throw fail(tag + ": " + l10Line(o) + " (want calls " + (R_CTRL + 1) + ", woken 0, " + n + " delivered intact)");
+      if (restWhy(o) !== "") throw fail(tag + ": " + restWhy(o));
+    }
   };
   // Without the notify every burst leaves the consumer asleep, and the probe then wakes it: nothing is missing at the end.
   const asleepW = "wakeOk: the probe woke a waiter after " + R_CTRL + " of " + R_CTRL + " bursts";

@@ -16,7 +16,7 @@
 // its golden trace, with its own in-process dropped++ mutant control and a retention pass -- see
 // torture/parity-trace.mjs), then the mailbox tiers (decisions/0003, see
 // torture/mailbox.mjs): M1 (L1 uncontended, main + 1 real worker, 4 lanes),
-// M3 (mb-layout conformance + L3 Int32 wrap), M4 (L4 slow consumer, FULL
+// M3 (mb-layout conformance + L3 wrap at 2^31 and 2^30), M4 (L4 slow consumer, FULL
 // accounting, retention), M5 (L5, both directions: a producer thread that exits
 // mid-record, and a consumer thread that exits inside onRecord), M6 (L6: every
 // record of a slab lane stamped and checked in its callback, a producer on a real

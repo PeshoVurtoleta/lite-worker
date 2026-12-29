@@ -5,19 +5,22 @@
 //       directions), 100,000 records per lane, exact per-record oracle.
 //   M3  layout conformance of mb-layout.mjs against live lanes, four fixed and
 //       four slab, then L3 wrap:
-//       a worker producer started at HEAD = TAIL = 2^31 - 4 runs 4 x CAP
-//       records across the Int32 wrap (TAIL ends negative); then L3s, the same
-//       on a slab lane by pushSlab (f64, words 2, slotWords 3), and its control
-//       noWrap (start 0: the wrap check must fail).
+//       a worker producer started at HEAD = TAIL = 4 records before the wrap
+//       runs 4 x CAP records across it; then L3s, the same on a slab lane by
+//       pushSlab (f64, words 2, slotWords 3), and its control noWrap (start 0:
+//       the wrap check must fail). Each at both edges (mb-entry.mjs EDGES): at
+//       2^31 on a lane kept on 32-bit positions, as with an end up to 1.7.0
+//       (TAIL ends negative), and at 2^30 on a lane of two new ends.
 //   M4  L4 slow consumer: single thread, CAP accepted then FULL, 100,000 mixed
 //       ops, FULL accounting, RETIRED after dispose, the pin "no `slots` option",
 //       and two retention passes, fixed and slab, each with a pinned-lane control;
 //       then L4s, 100,000 mixed ops on a slab lane with bad lengths among them.
 //   MC  controls: SPLICE mutants of the live Worker.js text (C3 wrap compare,
-//       C3c the check against the HEAD copy made a signed `=== cap`, C4 FULL
-//       return removed; on L4s: noLenSab pushSlab's length check removed, full2
-//       its FULL returned as SLAB_EXHAUSTED), each against its unmutated twin. A
-//       control that does not fail its predicate is decorative and FAILs the tier.
+//       C3c the check against the HEAD copy made a signed `=== cap`, each at both
+//       edges; C4 FULL return removed; on L4s: noLenSab pushSlab's length check
+//       removed, full2 its FULL returned as SLAB_EXHAUSTED), each against its
+//       unmutated twin. A control that does not fail its predicate is decorative
+//       and FAILs the tier.
 //
 // The predicates below are shared by the tiers AND the controls (the
 // torture.mjs shared-predicate convention), so a control exercises the exact
@@ -32,7 +35,7 @@ import { syncPair, xorshift32, settleAll, makeTracker, NOOP_CLEANUP, nodeThreadT
 import { splice, importText } from "./parity-trace.mjs";
 import * as L from "./mb-layout.mjs";
 import {
-  CTL, CTL_WORDS, W_DONE, LIMIT_MS, SALT, L1, L3, L3S,
+  CTL, CTL_WORDS, W_DONE, LIMIT_MS, SALT, L1, L3, L3S, EDGES, seedEdge, wrapWhy,
   producerState, consumerState, pushOne, drainOne,
   slabProducerState, slabConsumerState, pushSlabOne,
 } from "./mb-entry.mjs";
@@ -47,12 +50,12 @@ const SAB_OK = typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "u
 const immediate = () => new Promise((r) => setImmediate(r));
 
 // SPLICE anchors (decisions/0003 B1 note), each exactly once in Worker.js.
-const A_FULL = "if (d >= cap) return full(d === cap);";
-const A_WRAP = "(t - h) >>> 0";
+const A_FULL = "if (d >= cap) return full(d);";
+const A_WRAP = "((t - h) & pmask | (t | h) & ~pmask) >>> 0";
 const A_CACHE = "if (((t - i32[34]) >>> 0) >= cap) {";
 // Slab lane anchors (B6a): pushSlab's SAB length check, and its FULL return.
 const A_LEN_SAB = "        if ((len >>> 0) !== len || len > slotW) return 3;\n        var at";
-const A_GAP = "if (gap >= cap) return full(gap === cap);";
+const A_GAP = "if (gap >= cap) return full(gap);";
 
 // ---------------------------------------------------------------------------
 // Shared predicates.
@@ -264,7 +267,7 @@ function conformance(cap, w, type) {
   const h = L.hdr(sab);
   const cold = [[L.GEN, 1, "GEN"], [L.STATE, 0, "STATE"], [L.CAP, cap, "CAP"], [L.W, w, "W"],
     [L.TYPE, L.typeCode(type), "TYPE"], [L.SLOTS, 0, "SLOTS"], [L.SLOT_BYTES, 0, "SLOT_BYTES"],
-    [L.FBN, 0, "FBN"], [L.HEAD, 0, "HEAD"], [L.TAIL, 0, "TAIL"], [L.HEADC, 0, "HEADC"], [L.ARMED, 0, "ARMED"]];
+    [L.FBN, 0, "FBN"], [L.HEAD, 0, "HEAD"], [L.TAIL, 0, "TAIL"], [L.HEADC, 0, "HEADC"], [L.POS_BITS, 3, "POS_BITS"], [L.ARMED, 0, "ARMED"]];
   for (const [ix, v, name] of cold) {
     const got = Atomics.load(h, ix);
     if (got !== v) throw fail(tag + ": " + name + " (word " + ix + ") = " + got + " != " + v);
@@ -320,7 +323,7 @@ function slabConformance(cap, words, type, slotWords) {
   const h = L.hdr(sab);
   for (const [ix, v, name] of [[L.GEN, 1, "GEN"], [L.STATE, 0, "STATE"], [L.CAP, cap, "CAP"], [L.W, w, "W"],
     [L.TYPE, L.typeCode(type), "TYPE"], [L.SLOTS, cap, "SLOTS"], [L.SLOT_BYTES, L.slotBytes(type, slotWords), "SLOT_BYTES"],
-    [L.FBN, 0, "FBN"], [L.HEAD, 0, "HEAD"], [L.TAIL, 0, "TAIL"], [L.HEADC, 0, "HEADC"], [L.ARMED, 0, "ARMED"]]) {
+    [L.FBN, 0, "FBN"], [L.HEAD, 0, "HEAD"], [L.TAIL, 0, "TAIL"], [L.HEADC, 0, "HEADC"], [L.POS_BITS, 3, "POS_BITS"], [L.ARMED, 0, "ARMED"]]) {
     const is = Atomics.load(h, ix);
     if (is !== v) throw fail(tag + ": " + name + " (word " + ix + ") = " + is + " != " + v);
   }
@@ -372,59 +375,69 @@ export async function m3Tier() {
   log("    M3 slab conformance strides=" + slabs.join("/"));
   if (slabs.join("/") !== "896/896/3456/10368") throw fail("M3: slab strides " + slabs.join("/") + " != 896/896/3456/10368");
 
-  // L3: worker producer id 5; main is the consumer and owns the start state.
-  const { ID, CAP, W, TYPE, START, ROUNDS } = L3;
+  for (const edge of EDGES) await l3Case(edge);
+
+  // L3s: the same wrap on a slab lane (worker producer id 17), then noWrap: start 0
+  // passes every clause but the wrap, so the gate's last word must be that one.
+  for (const edge of EDGES) {
+    const s = await l3sRun(edge), sw = l3sWhy(s);
+    log("    M3 L3s slab wrap: " + l3sLine(s) + " why='" + sw + "'");
+    if (sw !== "") throw fail("M3 L3s " + edge.name + ": " + sw);
+    const c = await l3sRun({ ...edge, start: 0 }), cw = l3sWhy(c);
+    const want = "TAIL " + L3S.ROUNDS * L3S.CAP + (edge.old ? " never went negative" : " never wrapped at 2^30");
+    log("    M3 L3s control noWrap: " + l3sLine(c) + " why='" + cw + "'");
+    if (cw !== want) throw fail("M3 L3s control noWrap " + edge.name + ": why '" + cw + "' != '" + want + "'" + (cw === "" ? " (decorative)" : ""));
+  }
+}
+
+/** L3 at one edge: worker producer id 5; main is the consumer and owns the start state. */
+async function l3Case(edge) {
+  const { ID, CAP, W, TYPE, ROUNDS } = L3, tag = "M3 L3 " + edge.name;
   const run = spawnEntry("L3");
   const { worker, transport: t, ctl } = run;
+  if (edge.old) L.oldRange(t);
   try {
     let sab = null;
     t.on("lw:mb:sab", (m) => { if (m && m.id === ID) sab = m.sab; });   // the tap
     const C = consumerState(SEED ^ SALT.L3_KEY, W, TYPE);
     C.lane = mailbox(t, { capacity: CAP, words: W, type: TYPE }, { role: "consumer", mode: "shared", id: ID, onRecord: C.onRecord });
-    await waitUntil(run, () => C.lane.attached && sab !== null && Atomics.load(ctl, CTL.W_STAGE) >= 1, "M3 L3 attach");
+    await waitUntil(run, () => C.lane.attached && sab !== null && Atomics.load(ctl, CTL.W_STAGE) >= 1, tag + " attach");
     const h = L.hdr(sab);
-    L.setPositions(h, START);              // both sides idle: the worker waits on M_STAGE
+    seedEdge(h, edge, tag);                // both sides idle: the worker waits on M_STAGE
     signal(ctl, CTL.M_STAGE, 1);
     for (let r = 1; r <= ROUNDS; r++) {
-      await waitUntil(run, () => Atomics.load(ctl, CTL.W_STAGE) >= 1 + r, "M3 L3 round " + r);
+      await waitUntil(run, () => Atomics.load(ctl, CTL.W_STAGE) >= 1 + r, tag + " round " + r);
       const n = drainOne(C);
-      if (n !== CAP) throw fail("M3 L3 round " + r + ": drained " + n + " != " + CAP, r);
+      if (n !== CAP) throw fail(tag + " round " + r + ": drained " + n + " != " + CAP, r);
       signal(ctl, CTL.M_STAGE, 1 + r);
     }
-    await waitUntil(run, () => Atomics.load(ctl, CTL.W_STAGE) === W_DONE, "M3 L3 done");
+    await waitUntil(run, () => Atomics.load(ctl, CTL.W_STAGE) === W_DONE, tag + " done");
     const acc = Atomics.load(ctl, CTL.ACCEPTED), full = Atomics.load(ctl, CTL.FULL);
-    const tail = Atomics.load(h, L.TAIL), head = Atomics.load(h, L.HEAD), endPos = (START + ROUNDS * CAP) | 0;
-    log("    M3 L3 wrap: start=" + START + " accepted=" + acc + " FULL=" + full + " delivered=" + C.delivered +
+    const tail = Atomics.load(h, L.TAIL), head = Atomics.load(h, L.HEAD), endPos = L.step(edge.start, ROUNDS * CAP, edge.old);
+    log("    M3 L3 wrap: start=" + edge.start + " accepted=" + acc + " FULL=" + full + " delivered=" + C.delivered +
       " mismatches=" + C.mismatches + " TAIL=" + tail + " HEAD=" + head);
-    if (!oracleOk(acc, C.delivered, C.mismatches)) throw fail("M3 L3: oracle accepted=" + acc + " delivered=" + C.delivered + " mismatches=" + C.mismatches);
-    if (C.delivered !== ROUNDS * CAP) throw fail("M3 L3: delivered " + C.delivered + " != " + ROUNDS * CAP);
-    if (full !== ROUNDS) throw fail("M3 L3: FULL " + full + " != " + ROUNDS);
-    if (tail !== endPos || head !== endPos) throw fail("M3 L3: TAIL=" + tail + " HEAD=" + head + " != " + endPos);
-    if (!(tail < 0)) throw fail("M3 L3: TAIL " + tail + " never went negative (the wrap was not crossed)");
+    if (!oracleOk(acc, C.delivered, C.mismatches)) throw fail(tag + ": oracle accepted=" + acc + " delivered=" + C.delivered + " mismatches=" + C.mismatches);
+    if (C.delivered !== ROUNDS * CAP) throw fail(tag + ": delivered " + C.delivered + " != " + ROUNDS * CAP);
+    if (full !== ROUNDS) throw fail(tag + ": FULL " + full + " != " + ROUNDS);
+    if (tail !== endPos || head !== endPos) throw fail(tag + ": TAIL=" + tail + " HEAD=" + head + " != " + endPos);
+    const why = wrapWhy(tail, edge);
+    if (why !== "") throw fail(tag + ": " + why);
     C.lane.dispose();
   } finally {
     await worker.terminate();
   }
-
-  // L3s: the same wrap on a slab lane (worker producer id 17), then noWrap: start 0
-  // passes every clause but the wrap, so the gate's last word must be that one.
-  const s = await l3sRun(L3S.START), sw = l3sWhy(s);
-  log("    M3 L3s slab wrap: " + l3sLine(s) + " why='" + sw + "'");
-  if (sw !== "") throw fail("M3 L3s: " + sw);
-  const c = await l3sRun(0), cw = l3sWhy(c), want = "TAIL " + ((L3S.ROUNDS * L3S.CAP) | 0) + " never went negative";
-  log("    M3 L3s control noWrap: " + l3sLine(c) + " why='" + cw + "'");
-  if (cw !== want) throw fail("M3 L3s control noWrap: why '" + cw + "' != '" + want + "'" + (cw === "" ? " (decorative)" : ""));
 }
 
 /**
  * L3s, one run: a fresh mb-entry worker producer (lane "L3S"), main the consumer
- * at HEAD = TAIL = `start`. TAIL / HEAD are read after the last drain while the
+ * at HEAD = TAIL = edge.start. TAIL / HEAD are read after the last drain while the
  * worker waits; __lwMb sizes after both ends are disposed.
  */
-async function l3sRun(start) {
+async function l3sRun(edge) {
   const { ID, CAP, WORDS, SLOT_WORDS, TYPE, ROUNDS } = L3S;
   const run = spawnEntry("L3S");
   const { worker, transport: t, ctl } = run;
+  if (edge.old) L.oldRange(t);
   try {
     let sab = null;
     t.on("lw:mb:sab", (m) => { if (m && m.id === ID) sab = m.sab; });   // the tap
@@ -433,7 +446,7 @@ async function l3sRun(start) {
       { role: "consumer", mode: "shared", id: ID, onRecord: C.onRecord });
     await waitUntil(run, () => C.lane.attached && sab !== null && Atomics.load(ctl, CTL.W_STAGE) >= 1, "M3 L3s attach");
     const h = L.hdr(sab);
-    L.setPositions(h, start);              // both sides idle: the worker waits on M_STAGE
+    seedEdge(h, edge, "M3 L3s");           // both sides idle: the worker waits on M_STAGE
     signal(ctl, CTL.M_STAGE, 1);
     let tail = 0, head = 0;
     for (let r = 1; r <= ROUNDS; r++) {
@@ -444,7 +457,7 @@ async function l3sRun(start) {
     }
     await waitUntil(run, () => Atomics.load(ctl, CTL.W_STAGE) === W_DONE, "M3 L3s done");
     C.lane.dispose();
-    return { start, accepted: Atomics.load(ctl, CTL.ACCEPTED), full: Atomics.load(ctl, CTL.FULL),
+    return { start: edge.start, old: edge.old, accepted: Atomics.load(ctl, CTL.ACCEPTED), full: Atomics.load(ctl, CTL.FULL),
       other: Atomics.load(ctl, CTL.ACCEPTED + 1), wSize: Atomics.load(ctl, CTL.FULL + 1),
       mSize: t.__lwMb.producer.size + t.__lwMb.consumer.size,
       delivered: C.delivered, mismatches: C.mismatches, badFixed: C.badFixed, badLen: C.badLen, badSlot: C.badSlot,
@@ -460,7 +473,7 @@ const l3sLine = (o) => "start=" + o.start + " accepted=" + o.accepted + " FULL="
 
 /** "" or the first L3s clause that fails. */
 export function l3sWhy(o) {
-  const { CAP, ROUNDS } = L3S, n = ROUNDS * CAP, end = (o.start + n) | 0;
+  const { CAP, ROUNDS } = L3S, n = ROUNDS * CAP, end = L.step(o.start, n, o.old), wrap = wrapWhy(o.tail, o);
   if (o.other !== 0) return "pushSlab returned a code other than OK / FULL " + o.other + " times";
   if (!oracleOk(o.accepted, o.delivered, o.mismatches)) {
     return "oracle accepted=" + o.accepted + " delivered=" + o.delivered + " mismatches=" + o.mismatches +
@@ -469,7 +482,7 @@ export function l3sWhy(o) {
   if (o.delivered !== n) return "delivered " + o.delivered + " != " + n;
   if (o.full !== ROUNDS) return "FULL " + o.full + " != " + ROUNDS;
   if (o.tail !== end || o.head !== end) return "TAIL=" + o.tail + " HEAD=" + o.head + " != " + end;
-  if (!(o.tail < 0)) return "TAIL " + o.tail + " never went negative";
+  if (wrap !== "") return wrap;
   if (o.wSize + o.mSize !== 0) return "__lwMb holds " + o.wSize + " ids on the worker, " + o.mSize + " on main after dispose()";
   return "";
 }
@@ -496,10 +509,11 @@ function l4Prologue(P, C) {
   return { accepted: P.accepted, full: P.full, attempted: P.pushes, delivered: C.delivered, mismatches: C.mismatches };
 }
 
-/** C3 / C3c / L3 single-thread: start at 2^31 - 4, `rounds` x (CAP + 1 pushes, drain). */
-function wrapRounds(mb, rounds) {
-  const { ID, CAP, W, TYPE, START } = L3;
+/** C3 / C3c / L3 single-thread at one edge: `rounds` x (CAP + 1 pushes, drain). */
+function wrapRounds(mb, rounds, edge) {
+  const { ID, CAP, W, TYPE } = L3;
   const [pt, ct] = syncPair(true);
+  if (edge.old) L.oldRange(ct);
   let sab = null;
   ct.on("lw:mb:sab", (m) => { if (m && m.id === ID) sab = m.sab; });
   const layout = { capacity: CAP, words: W, type: TYPE };
@@ -508,7 +522,7 @@ function wrapRounds(mb, rounds) {
   C.lane = mb(ct, layout, { role: "consumer", mode: "shared", id: ID, onRecord: C.onRecord });
   if (!C.lane.attached || sab === null) throw fail("C3 / C3c: the lane never attached");
   const h = L.hdr(sab);
-  L.setPositions(h, START);
+  seedEdge(h, edge, "C3 / C3c");
   for (let r = 0; r < rounds; r++) {
     for (let k = 0; k <= CAP; k++) pushOne(P);
     drainOne(C);
@@ -719,17 +733,19 @@ function mutate(text, anchor, to, id) {
   return m;
 }
 
-/** C3 / C3c: one wrapped round on the mutant MUST fail oracleOk; the twin runs L3's rounds clean. */
+/** C3 / C3c, at each edge: one wrapped round on the mutant MUST fail oracleOk; the twin runs L3's rounds clean. */
 function wrapControl(id, mutant, twin) {
-  const m = wrapRounds(mutant, 1), t = wrapRounds(twin, L3.ROUNDS);
-  log("    MC " + id + " mutant: accepted=" + m.accepted + " FULL=" + m.full + " delivered=" + m.delivered + " mismatches=" + m.mismatches +
-    " TAIL=" + m.tail + " HEAD=" + m.head + " | twin: accepted=" + t.accepted + " FULL=" + t.full +
-    " delivered=" + t.delivered + " mismatches=" + t.mismatches + " TAIL=" + t.tail + " HEAD=" + t.head);
-  if (oracleOk(m.accepted, m.delivered, m.mismatches)) throw fail("MC " + id + ": the mutant passed oracleOk (decorative)");
-  const end = (L3.START + L3.ROUNDS * L3.CAP) | 0;
-  if (!oracleOk(t.accepted, t.delivered, t.mismatches) || t.delivered !== L3.ROUNDS * L3.CAP || t.full !== L3.ROUNDS ||
-      t.tail !== end || t.head !== end) {
-    throw fail("MC " + id + " twin: accepted=" + t.accepted + " delivered=" + t.delivered + " FULL=" + t.full + " TAIL=" + t.tail + " (want " + (L3.ROUNDS * L3.CAP) + "/" + L3.ROUNDS + "/" + end + ")");
+  for (const edge of EDGES) {
+    const m = wrapRounds(mutant, 1, edge), t = wrapRounds(twin, L3.ROUNDS, edge), tag = "MC " + id + " " + edge.name;
+    log("    " + tag + " mutant: accepted=" + m.accepted + " FULL=" + m.full + " delivered=" + m.delivered + " mismatches=" + m.mismatches +
+      " TAIL=" + m.tail + " HEAD=" + m.head + " | twin: accepted=" + t.accepted + " FULL=" + t.full +
+      " delivered=" + t.delivered + " mismatches=" + t.mismatches + " TAIL=" + t.tail + " HEAD=" + t.head);
+    if (oracleOk(m.accepted, m.delivered, m.mismatches)) throw fail(tag + ": the mutant passed oracleOk (decorative)");
+    const end = L.step(edge.start, L3.ROUNDS * L3.CAP, edge.old);
+    if (!oracleOk(t.accepted, t.delivered, t.mismatches) || t.delivered !== L3.ROUNDS * L3.CAP || t.full !== L3.ROUNDS ||
+        t.tail !== end || t.head !== end) {
+      throw fail(tag + " twin: accepted=" + t.accepted + " delivered=" + t.delivered + " FULL=" + t.full + " TAIL=" + t.tail + " (want " + (L3.ROUNDS * L3.CAP) + "/" + L3.ROUNDS + "/" + end + ")");
+    }
   }
 }
 
@@ -745,15 +761,15 @@ export async function mcTier() {
   const c3c = (await importText(c3cText)).mailbox;
   const c4 = (await importText(c4Text)).mailbox;
 
-  // C3: the distance to the re-read HEAD made a plain `<`. From 2^31 - 4, push 4
-  // wraps TAIL to -2^31. Push 1 re-reads HEAD (the copy is still 0), pushes 2 to
-  // 8 have room by the copy, and push 9 is the first to re-read HEAD across the
-  // wrap: it must be FULL, the mutant accepts it.
+  // C3: the distance to the re-read HEAD made a plain `<`. Push 4 wraps TAIL, to
+  // -2^31 or to 0. Push 1 re-reads HEAD (the copy is still 0). Up to push 8 there
+  // is room: at 2^31 by the copy, at 2^30 pushes 5 to 8 re-read HEAD, since the
+  // copy's distance is not masked. Push 9 must be FULL, the mutant accepts it.
   wrapControl("C3", c3, twin);
 
-  // C3c: the check against the HEAD copy made a signed `=== cap`. At 2^31 - 4
-  // the copy is still 0, so no push ever matches CAP, HEAD is never re-read and
-  // push 9 overwrites an unread record.
+  // C3c: the check against the HEAD copy made a signed `=== cap`. At either
+  // start the copy is still 0, so no push of the round matches CAP, HEAD is never
+  // re-read and push 9 overwrites an unread record.
   wrapControl("C3c", c3c, twin);
 
   // C4: the FULL return removed, then the L4 prologue.

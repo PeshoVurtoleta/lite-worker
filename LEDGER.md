@@ -67,6 +67,7 @@ B49, C49, D56, E31, the closing of E30, and the updates of B45, C31, C39, C44, C
 C5 (5cb9dc5) and FX (5c78904), and from lane FD's own runs; folded in by lane FD (2026-12-27).
 The 2026-12-27 updates of C3, C32, D2 and D42 come from wave 10 lane Z10 (the preparation of 1.7.0).
 B50 and the closing of F42 come from wave 11 lane F42 (2026-12-28); the paths in B50 without a folder are under `.handoff/lanes-w11/F42/`.
+B51, the closing of F39 and E32 come from wave 11 lanes F39 (2026-12-29) and F42 (E32, its qa runs); the paths in B51 without a folder are under `.handoff/lanes-w11/F39/`.
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -98,7 +99,7 @@ plan.md = `.handoff/b3/plan.md` (its CURRENT section binds).
   the entry says "no provenance in the source". "By reading" means nothing was run.
 - Unless an entry says otherwise the host is one Apple M4 Pro with Node v26.8.2. No mailbox number
   here covers a browser, except the runs in A14 (Safari 27.2, Chrome 158, Firefox 153.0), B19
-  (Chromium 151), E2 (Chromium 156), B49, D53, D54, E26 and E31 (Chromium 151, Firefox 153). A number from Node 22 / 24 or another CPU appears only where
+  (Chromium 151), E2 (Chromium 156), B49, D53, D54, E26 and E31 (Chromium 151, Firefox 153), and B51 (Chromium 151). A number from Node 22 / 24 or another CPU appears only where
   its entry names that host (e.g. the "Hosted, 2026-12-14" paragraphs of B7, D11 and D12). Timings are REPORTED: they gate nothing.
   Correctness only: the three test files passed at ba40d8d on Linux arm64 with Node v22.23.5 and
   v24.23.0 (140 of 140 on each, two runs each, 2026-12-13).
@@ -1244,6 +1245,35 @@ In browsers, 2026-12-29, 5 rounds, a fresh page per build and fill, host PRELIMI
 **Source.** `.handoff/lanes-w11/F42/` (`coder/`, `helper/`, `rv1/`, NEXT-F42.md), `.handoff/lanes-w11/proposal/VERDICT.md`; `.handoff/m5/U7/probes/f42/`; `.handoff/lanes-w10/WM/seqlock/RESULT.md`.
 **Reopen only if:** a reader takes a mixed frame from a synchronous fill(), or a program shows that the 4 to 11 ns per frame matter, or V8 begins to inline through Reflect.apply (then the loops of fill() are slow again).
 
+### B51. mailbox: past 2^30 records push(), pushSlab() and drain() allocated where a small integer has 31 bits (was F39)
+
+**Found.** 2026-12-23, the lead of D43 (lane D11). No record was at risk from it: only garbage was made.
+**What happened.** The positions of a shared lane ran through all 32 bits. A position outside [-2^30, 2^30) is a heap number on an engine with 31-bit small integers (V8 with pointer compression, as in Chromium), so from 2^30 records on a lane each push() and drain() could allocate. Node's small integers have 32 bits, so no gate in Node sees it (D43). A new producer brings new memory and starts from 0. Reach, derived: 2^30 records are 30 hours at 10,000 records a second, 18 minutes at 1,000,000.
+**Evidence of the fault.** The released 1.6.1 (94848612), 2026-12-23, the V8 shell 15.7.37 with 31-bit small integers, capacity 1,024, 4 x i32, 2,000,000 records a row, 3 runs, all equal (`.handoff/lanes-w10/D11/probe/out.txt`): scavenges low, across 2^30 and past it: push() and pushSlab() 0, 23, 46; drain() and drain() on a slab lane 0, 34, 68; both ends 0, 57, 114; 100 records per drain() 0, 46, 92; control, one small object per record, 31. 1.7.0 (10a202f5), 2026-12-29, the same shell, 3 runs, across 2^30 (`s3/probe/out4.txt`): push() 23, pushSlab() 23, drain() 34 to 35, on a slab lane 34, both ends 57, 100 a drain 46. Chromium 151 (Playwright, one thread, 2026-12-29), collections per 2,000,000 records: 57 on b8e92c1 (3 runs, `s2/BB4/r1.log`) and 57 on the first new text (14067eb6, 10 runs) with the fix switched off. Node v26.8.2, 1.6.1, push(), drain() and both, low and past 2^30: 0; control 61. The harness must read positions from shared memory: a variable of its own, held across the call, added garbage (`.handoff/lanes-w10/D11/probe/first/`).
+**The trap.** A plain wrap at 2^30 beside an end of 1.6.1 or 1.7.0 is not safe (2026-12-28, one realm, CAP 16, 400 records, one run, `probe/out1.txt`). New producer, old consumer: the lane ends when TAIL goes to 0 and the records in the ring are lost, up to 16, loudly. Old producer, new consumer that ignores the top bits: a fixed lane delivers old ring contents again without end (the probe stopped it at 1,600 deliveries); a slab lane delivers all, then push() returns RETIRED. With the top bits refused: the lane ends, up to 16 records lost.
+**The fix.** An agreement in header word 71. The producer stores 1 at construction. A consumer that can wrap at 2^30 stores 3 after its views exist and before its ack. The producer reads bit 1 when it attaches. Both newer than 1.7.0: the positions stay in [0, 2^30). Else they are Int32, as before. One variable, `pmask` (-1 or 0x3FFFFFFF); the distance is `(x - y) & pmask | (x | y) & ~pmask`, so a word that is no position of the lane is never in [0, CAP] and fails closed.
+**Verdict.** FIXED after 1.7.0 (Worker.js b5aad7d9, 229,267 bytes of 229,376, 2026-12-29). The engine review rejected one text (E2, the trap below); the text with its fix was APPROVED on re-review, 2026-12-29 (`s3/rev3/go2.log`, `go3.log`).
+Q-F39-1, asked as a limit to name in the header comment and in decisions/0002: "The thread of a consumer that attached dies before the producer has handled its ack, and a consumer of another release then attaches to the same SAB." RULED 2026-12-28, "Accept, document it (Recommended)".
+Q-F39-2: RULED 2026-12-28, "5% on push + drain (Recommended)": "Judged on push() and drain() working together, in two runs, beyond the old build's own spread. push() alone is reported. The present text passes."
+Q-F39-3, asked when the one-function shape came out over 5 %: RULED 2026-12-29, "1" (`s3/hist/NEXT-F39-session2.md`), the first of three choices: "Take E2, and decide on a run with two real threads, old against E2 [...]: pass if it is below 5 %; the one-function shape is then documented as a cost." The run passed (at most 1.024), so the 6 to 10 % are documented.
+**The limit of Q-F39-1.** It has three orders: the ack never sent; the ack overtaken by the next consumer's hello, new release then old; the same, old then new. The two ends then disagree on the wrap. The lane ends loudly when TAIL reaches 2^30 (STATE 1, bye, push() returns RETIRED), what was delivered is a prefix, and at most CAP accepted records are not delivered; 1.7.0 would keep them. It needs a transport of the user's own that outlives the consumer. Test "limit: a second consumer of another release on one SAB", test/mailbox-wrap.test.js: 209 accepted, 198 delivered, on both lane kinds and in all three orders.
+**Refused.**
+- `pbad` as a second variable for the refused bits. It is always `~pmask`; one variable is shorter, saves a closure read, and the pair can never be half set.
+- A new field in the ack. decisions/0002 and a test fix the ack's fields, and a transport that rebuilds acks from that list would split every lane.
+- A shift that cuts a position to 30 bits, the first lead. It drops the top bits, so TAIL 2^30 beside HEAD 0 reads as distance 0 while `h !== end` stays true, and drain() would never stop (by reading, `.handoff/lanes-w11/proposal/VERDICT.md`).
+- A helper for the distance: V8 counts a callee's bytes too, and it would pass large numbers through a call on 32-bit lanes.
+- The full-lane check in a function of its own (1.098 of the old time, and it was not inlined). Fewer reads.
+- The catch block of drain() in a function of its own: a call can fail at the stack limit and leave `posting` or `watching` wrong.
+- A counted loop in drain() with a local mask: 389 and 391 bytes of bytecode, drain() lost its inlining, 1.069 and 1.094 of the old time.
+**Cost, REPORTED, PRELIMINARY** (the host was shared; Apple M4 Pro, Node v26.8.2, 2026-12-29; timed on E2, 130bc0b9, whose push(), pushSlab(), drain() and slabDrain() have the same text as in b5aad7d9). Two real threads (bench/mailbox-ab, mb-shared, 300 ms a run, interleaved, a fresh process each, F1 13 rounds, SC slow consumer 5 rounds, two runs, load1 3.1 to 4.3): time / old, medians 0.990 to 1.024; the old build against itself 0.948 to 1.024; slowed control 1.48 to 1.57. One function that calls both push() and drain() (bench/lite/mailbox/driver.mjs): 27 interleaved rounds, one process each, 23.50 -> 25.45 ns a record, ratio 1.098 (quartiles 1.03 to 1.14), old again 1.028; two runs of 9 rounds with the same code but for comments, 1.060 and 1.062; a later run of 27 rounds on a busy host 1.057, old again 0.974 (`s3/lu/`). Slab lanes, f64 and browsers were not timed on two threads.
+**The inlining budget.** V8 inlines up to 920 bytes of bytecode into one caller, each candidate charged 1.2 x its size, callees counted. Bytecode, old -> new: push() 251 -> 270, pushSlab() 352 -> 371, drain() 368 -> 384, slabDrain() 144 -> 150. push() and drain() are still inlined together on Node 22, 24 and 26 (`s3/go5.log`). In the driver above about 3 of 920 are left (derived from the sizes): any later byte in push() or drain() can lose the inlining again. Measure it with ONE caller of both. The first text (24a379bb, 935 needed) lost the inlining of drain() and cost 1.140 (1.09 to 1.17); the A/B of separate loops did not show it (1.039, 0.999). lite-utils 1.9.0, old -> E2 (`s3/lu/go.log`, `go2.log`): optimised code push() 1,332 -> 1,340 bytes, drain() 2,000 -> 2,072, pushSlab() 2,040 -> 2,064, slabDrain() 1,308 -> 1,348; 5 checks more in push() (and one call less), 4 in drain(), no new allocation, call or write barrier; deopts and shapes the same. In one caller of both, a second drain() call and onRecord() are refused for the budget, on the old build too.
+**Trap the engine review found.** The text before the last one (E2) was rejected: a foreign write made TAIL equal HEAD, a newer producer's offer came inside onRecord, adopt() took it at once and changed `pmask` under the running drain() loop, and drain() of a fixed lane could loop without end (50 of 392 cases, `s3/rev/run/eqs.mjs`). Now an offer that comes inside a pass over the SAB always waits: 0 of 392. A value that a running loop reads must not be changed by a callback of that loop.
+**Evidence of the fix.** The same V8 shell, 2026-12-29, 3 runs (`s3/probe/out4.txt`): 0 scavenges in all 48 rows of the new build, control one object per record 31. Chromium 151, one thread, collections per 2,000,000 records: new 0 on the first text (14067eb6, its mailbox code is that of 24a379bb; 10 runs a row, `s2/BB4/r1.log`) and 0 on b5aad7d9 (one run, `s3/logs/browser.log`); the rows are a gate in `npm run browser` (test/browser/garbage.mjs, limits 0 to 2, and three rows that must collect). test/mailbox-wrap.test.js, 46 tests on Node 22.23.4, 24.22.1 and 26.8.2; it runs the text of 1.7.0's makeMailbox (that of 1.6.1) at the other end. Probes with 1.5.0, 1.6.0, 1.6.1 and 1.7.0 at either end, across 2^30 and 2^31, 2026-12-28, on an earlier text of the same protocol (`probe/out2.txt`): 108 of 108 kept all, replaced producers 36 of 36. The torture tiers that start at a wrap now run at both edges.
+**Limits.** The two releases work together, but beside an end up to 1.7.0 the positions are Int32 and the garbage stays. The limit of Q-F39-1. HEADC written -1 by someone else on a full ring just after the wrap shows room and push() takes one record too many: 1.7.0 has it where its positions go from -1 to 0 (test "limit: HEADC -1 on a full ring just after the wrap shows room"). After a foreign write to TAIL, a newer producer whose offer waited is refused (nak 7) at the next drain(), because the lane fails closed; 1.7.0 served it.
+**What each gate cannot see.** Tests in Node see the range of the words, not the garbage. The browser rows: one thread, Chromium only, no watch() and no fallback, no Firefox or Safari. The timing is REPORTED and gates nothing; the last engine text was not timed on two threads (its change is in a cold function).
+**Source.** `.handoff/lanes-w11/F39/` (PLAN-F39.md, NEXT-F39.md, `s3/FACTS.md`, `probe/`, `s3/`); `.handoff/lanes-w10/D11/probe/`.
+**Reopen only if:** a record is lost or delivered twice across 2^30, a browser shows garbage on a lane whose ends are both newer than 1.7.0, a program meets the limit of Q-F39-1, or V8 changes its inlining budget so that push() or drain() loses its inlining.
+
 ---
 
 ## C. Gates given teeth
@@ -2336,11 +2366,11 @@ every one of 2026-12-20 to -22 up to Worker.js 64dc30e0 read 0.65 (a build padde
 ### D43. An allocation gate in Node cannot see what a position past 2^30 costs in another engine
 
 **Trap.** The first ring of `mpmc()` (c047a70, before its release) let its positions run through all 32 bits. push() and settle() read 0 GCs in 1,000,000 jobs a row on Node v26.8.2, at positions from 0 (`.handoff/m5/U1/probes/alloc.txt`, run on 40997725, the same code). Where a small integer has 31 bits, a value past 2^30 is a heap number, and each
-atomic that returns one can allocate. Node's small integers have 32 bits, so past 2^30 it would read 0 too (by reading for `mpmc()`; run for `mailbox()`, F39: 0).
+atomic that returns one can allocate. Node's small integers have 32 bits, so past 2^30 it would read 0 too (by reading for `mpmc()`; run for `mailbox()`, B51: 0).
 **Evidence.** 2026-12-23, the V8 shell 15.7.37 with 31-bit small integers, capacity 1,024, 2,000,000 jobs a row, 3 runs, all equal (`.handoff/m5/U1/probes/pos30/out.txt`): 0 scavenges at low positions, 91 across 2^30, 184 past it. With positions that wrap at 2^30 in push(): 0, 0 and 0.
 Control, one object per job: 31. The reviewer's own program read 0, 183 past 2^30, 183 past -2^30 and 31 (`review-r1/run3.log`, one run). No browser was run.
 **Verdict.** RULED 2026-12-23: positions wrap at 2^30 (M5 unit U2). A gate that runs in Node asserts the range of the words, not the allocation. Law 5.
-**The same in `mailbox()`.** Its positions run through all 32 bits too, and allocate past 2^30 records on such an engine: F39 (2026-12-23). Tier M9 runs in Node and cannot see it.
+**The same in `mailbox()`.** Its positions run through all 32 bits too, and allocate past 2^30 records on such an engine: F39 (2026-12-23). Tier M9 runs in Node and cannot see it. Since 2026-12-29 (B51) they wrap at 2^30 when both ends can, and a row in `npm run browser` counts the collections in Chromium.
 **Source.** `.handoff/m5/SPEC.md` C-7, A8.
 **Reopen only if:** the 31-bit shell shows a scavenge with every position below 2^30 and no object per job.
 
@@ -2798,6 +2828,13 @@ In browsers, 2026-12-26, 0a95f4fe, 32 MB with nearly all pages written, all proc
 **Source.** `.handoff/audit-m5/VERIFY.md` section 3 (A2).
 **Reopen only if:** the engine can use an old memory again after every end has said that it left it (a design, not tried), or the language can free one.
 
+### E32. frameChannel: a worker killed inside a publish leaves readInto() false until a new producer attaches
+
+**Limit.** In shared mode terminate() can stop the producer's thread in the middle of a publish, which leaves the sequence number of that slot odd. A consumer that stays then gets false from readInto() until a new producer attaches; read() gave a whole frame each time. In every release with shared mode that was run: 1.7.0 and the build after it.
+**Evidence.** Seen in runs; no test pins it. 300 random kills, one run a build, Node v26.8.2, 2026-12-29 (the log lines say 2026-12-28 22:25 UTC): readInto() false, sequence odd, 18 times on 1.7.0 (10a202f5) and 15 on 6c6c1c2d; a new producer cured 10 of 10. No mixed frame, and read() gave a whole frame each time (`.handoff/lanes-w11/F42/qa/logs/edge2-copy-red.log`, `edge2-copy.log`).
+**Verdict.** RULED 2026-12-29 (Q-F42-2) "Document it": no engine change. What a user does: call spawn() on the same handle and build the producer again (a consumer that stays hears only its own handle), or use read() meanwhile.
+**Reopen only if:** a program meets it and can do neither, or read() is seen to give a torn frame after such a kill.
+
 ---
 
 ## F. Open findings (not fixed after wave 3e)
@@ -3206,16 +3243,7 @@ tested in Worker.fixall.js: V15 and N024 HELD. N025's count moves 3 -> 4 (correc
 
 ### F39. mailbox: past 2^30 records push(), pushSlab() and drain() allocate where a small integer has 31 bits
 
-**Found.** 2026-12-23, the lead of D43. The positions of a shared lane run through all 32 bits (Worker.js "Positions are Int32 and wrap"). A position outside [-2^30, 2^30) is a heap number on an engine with 31-bit small integers. No record is at risk: the arithmetic is right, only garbage is made.
-**Evidence.** The V8 shell 15.7.37 (pointer compression, as in Chromium), the released 1.6.1 (94848612), capacity 1,024, 4 x i32, 2,000,000 records a row after a warm-up of 100,000, one process a row, 3 runs, all equal (`.handoff/lanes-w10/D11/probe/out.txt`). Scavenges with positions low, across 2^30 and past it:
-push() 0, 23, 46; pushSlab() the same; drain() of one record 0, 34, 68; drain() on a slab lane the same; both ends 0, 57, 114; 100 records per drain() 0, 46, 92. From -2^31: as past 2^30. From -2^30: 0. The harness alone: 0 in all places. Control, one small object per record: 31. The harness reads each position back from the shared memory: a variable of its own, held across the call, added its own garbage in a first version (`probe/first/`, found in review).
-Node v26.8.2, push(), drain() and both, low and past 2^30: 0; control 61. No browser was run, nor watch() or the fallback.
-**Cause, tried on a copy.** With the positions of push() and drain() of a fixed lane kept in [0, 2^30) (`probe/make.mjs`, not a whole fix): 0 across 2^30 in push(), drain(), both ends and 100 records per drain().
-**Reach.** Derived: 2^30 records are 30 hours at 10,000 records a second, 18 minutes at 1,000,000; from there a lane is outside the small range for half of its records. A new producer brings new memory, and its positions start at 0.
-**Verdict.** RULED 2026-12-23 "Fix later (Recommended)": positions wrap at 2^30, as those of `mpmc()`, in an engine unit of its own after M5's. It must look at a lane with 1.6.1 at one end, because both ends share the positions. Until then README and llms.txt say it.
-**Gate of a fix.** the probe reads 0 in every row but the control (its harness must wrap the positions it writes where the build does), and a lane with 1.6.1 at one end keeps its records across 2^30.
-**Source.** `.handoff/lanes-w10/D11/probe/`.
-**Reopen only if:** a record is lost across 2^30, or a run in Chromium shows no such garbage.
+FIXED after 1.7.0 (Worker.js b5aad7d9, 2026-12-29): see B51.
 
 ### F40. mpmc(): a push() that hits the stack limit after it has registered the ticket throws and loses its slot
 

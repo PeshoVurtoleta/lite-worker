@@ -264,6 +264,7 @@ in a later minor.
    and the docs written, 2026-12-26. Audited 2026-12-26; its engine
    finding is fixed in 5c78904 (LEDGER B49).)
 7. After M5, an engine unit of its own: `mailbox()` positions wrap at 2^30 (LEDGER F39).
+   (Done 2026-12-29, not released yet: LEDGER B51.)
    Beside it a small one, done 2026-12-28 and not released yet: `produce()` inside a `fill()` of
    its own `frameChannel` returns `false` in shared mode (LEDGER B50, was F42).
 

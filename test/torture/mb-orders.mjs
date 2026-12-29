@@ -295,11 +295,11 @@ export const SITES = [
 // ---------------------------------------------------------------------------
 const NO_THROW = "no throw";
 const S_COPY = "        for (var j = 0; j < len; j++) sv[e + j] = src[off + j];\n";
-const S_PUBLISH = "        Atomics.store(i32, 32, (at + 1) | 0);\n";
-const S_GIVE = "      onRecord(sl, q * slotW, ln, v, r);\n", S_NEXT = "      pos = (pos + 1) | 0;\n      Atomics.store(hv, 0, pos);\n";
+const S_PUBLISH = "        Atomics.store(i32, 32, (at + 1) & pmask);\n";
+const S_GIVE = "      onRecord(sl, q * slotW, ln, v, r);\n", S_NEXT = "      pos = (pos + 1) & pm;\n      Atomics.store(hv, 0, pos);\n";
 const COPY = "        for (var k = 0; k < w; k++) pv[b + k] = src[off + k];\n";
-const PUBLISH = "        Atomics.store(i32, 32, (t + 1) | 0);\n";
-const GIVE = "          onRecord(v, (h & mask) * w);\n", NEXT = "          h = (h + 1) | 0;\n          Atomics.store(hv, 0, h);\n";
+const PUBLISH = "        Atomics.store(i32, 32, (t + 1) & pmask);\n";
+const GIVE = "          onRecord(v, (h & mask) * w);\n", NEXT = "          h = (h + 1) & pmask;\n          Atomics.store(hv, 0, h);\n";
 const SEAL_TAIL = "      hc[32] = Atomics.load(i32, 32);\n", SEAL_FBN = "      hc[33] = Atomics.load(i32, 33);\n";
 const POST_HELLO = 'transport.post("lw:mb:hello", { id: id });';
 const POST_REC = 'transport.post("lw:mb:rec", { id: id, gen: gen, v: v });';
@@ -315,7 +315,7 @@ export const CONTROLS = [
   // One verdict per consumer life, as before PR-1.
   { id: "prePR1", row: "replace", want: "full", cut: [["if (g <= sg) return;", "if (sg !== 0) return;"]] },
   // A lane that ends when it is only full.
-  { id: "fullRetires", row: "steady1", want: "closed", cut: [["if (ok && Atomics.load(i32, 65) === 0) return 1; ", ""]] },
+  { id: "fullRetires", row: "steady1", want: "closed", cut: [["if (x === cap && Atomics.load(i32, 65) === 0) return 1; ", ""]] },
   // A throw at a post() that the engine forgets.
   { id: "swallowOffer", row: "tRepl", want: "full", need: ["sab makeMailbox@M before"],
     cut: [['\n      transport.post("lw:mb:sab", meta);\n', "\n      " + swallow('transport.post("lw:mb:sab", meta);') + "\n"]] },

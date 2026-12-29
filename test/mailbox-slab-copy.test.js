@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker as Thread } from "node:worker_threads";
 import { F64_EDGES, load, portWire, turn, wrongIn } from "./tools/slab-peer.mjs";
+import { newRange, oldRange, step } from "./torture/mb-layout.mjs";
 
 const NS = await import("../Worker.js");
 const TEXT = readFileSync(new URL("../Worker.js", import.meta.url), "utf8");
@@ -30,9 +31,9 @@ const SLOW_FIXED = "        for (var q = 0; q < uw; q++) r[q] = m[mo + q];\n";
 const SLOW_LEN = "      if (slab && ((len >>> 0) !== len || len > slotW)) return 3;\n";
 const SLOW_R = "      var r = null;\n";
 const HOT_FIXED = "        for (var k = 0; k < uw; k++) pv[r + k] = m[mo + k];\n        pv[r + uw] = len;";
-const PUBLISH = "Atomics.store(i32, 32, (at + 1) | 0);";
+const PUBLISH = "Atomics.store(i32, 32, (at + 1) & pmask);";
 const CACHE = "if (((at - i32[34]) >>> 0) >= cap) {";
-const RELOAD = "var hd = Atomics.load(i32, 0), gap = (at - hd) >>> 0;";
+const RELOAD = "var hd = Atomics.load(i32, 0), gap = ((at - hd) & pmask | (at | hd) & ~pmask) >>> 0;";
 const ARM = "if (Atomics.load(i32, 72) !== 0) { Atomics.notify(i32, 32, 1); }";
 const noSv = (tail) => [["sv = null;\n" + tail, tail.trimStart()]];
 const MUTANTS = {
@@ -62,8 +63,8 @@ const MUTANTS = {
   // pushSlab()'s protocol
   bareEq: [[CACHE, "if (((at - i32[34]) | 0) === cap) {"]],
   signedCache: [[CACHE, "if (((at - i32[34]) | 0) >= cap) {"]],
-  noReload: [[RELOAD, "var hd = Atomics.load(i32, 34), gap = (at - hd) >>> 0;"]],
-  plainHead: [[RELOAD, "var hd = i32[0], gap = (at - hd) >>> 0;"]],
+  noReload: [[RELOAD, "var hd = Atomics.load(i32, 34), gap = ((at - hd) & pmask | (at | hd) & ~pmask) >>> 0;"]],
+  plainHead: [[RELOAD, "var hd = i32[0], gap = ((at - hd) & pmask | (at | hd) & ~pmask) >>> 0;"]],
   armedEarly: [[PUBLISH, "var ar = Atomics.load(i32, 72); " + PUBLISH], [ARM, "if (ar !== 0) { Atomics.notify(i32, 32, 1); }"]],
   plainHeadStore: [["Atomics.store(hv, 0, pos);", "hv[0] = pos;"]],
   splitLimit: [["cap * (w + slotW) * elt > 0x40000000", "cap * slotW * elt > 0x40000000"]],
@@ -683,106 +684,131 @@ sentControl("sentFirst", "`sent` set before the copy) -> a source that throws en
 sentControl("sentLen", "`sent` set before the length test) -> a bad length ends the lane: 4",
   [["fixed", 2, GONE("T")], ["slab", 2, GONE("T")], ["slab", 3, GONE("3")]]);
 
-// ---- A8: pushSlab()'s own protocol, positions from 0 and from 2^31 - 4 ----
-const BIG = 2 ** 31 - 4;
-function protoLane(M, cap, onRecord) {
+// ---- A8: pushSlab()'s own protocol, positions from 0 and from 4 before each wrap ----
+// Two ends of this release wrap at 2^30; `old` makes the lane one with an end up to 1.7.0, which runs on 32 bits (wrap at 2^31).
+// A twin's far-behind cached HEAD is 2^29: 0 is only a few records behind a position that has just wrapped to 0.
+const BIG = 2 ** 31 - 4, BIG30 = 2 ** 30 - 4, FAR30 = 2 ** 29;
+function protoLane(M, cap, onRecord, old = false) {
   const w = wire(true), lay = { capacity: cap, words: 1, slotWords: 2 }, r = { w, recs: [] };
+  if (old) oldRange(w.a);
   r.c = M.mailbox(w.b, lay, { role: "consumer", mode: "shared", onRecord: onRecord ?? ((v, o, l, m, mo) => r.recs.push(l === 2 && v[o] === m[mo] && v[o + 1] === m[mo] ? m[mo] : "BAD")) });
   r.p = M.mailbox(w.a, lay, { role: "producer", mode: "shared" });
   r.h = new Int32Array(w.sab);
   r.put = (v) => r.p.pushSlab([v, v], 0, 2, [v], 0);
-  r.at = (head, tail, cache) => { Atomics.store(r.h, HEAD, head); Atomics.store(r.h, TAIL, tail); Atomics.store(r.h, HEADC, cache); };
+  r.at = (head, tail, cache) => {   // the range first: a seed means another thing on the other one
+    assert.equal(newRange(r.h), !old, "30-bit positions");
+    Atomics.store(r.h, HEAD, head); Atomics.store(r.h, TAIL, tail); Atomics.store(r.h, HEADC, cache);
+  };
   r.bytes = () => r.h.slice(96).join();
   return r;
 }
 const same = (got, want, what) => assert.deepEqual(got, want, what);
-function afterOneDrain(M, seed) {
+function afterOneDrain(M, seed, old) {
   let n = 0;
-  const r = protoLane(M, 8, () => { if (++n === 2) throw new Error("stop"); });
+  const r = protoLane(M, 8, () => { if (++n === 2) throw new Error("stop"); }, old);
   r.at(seed, seed, seed);
   for (let i = 0; i < 8; i++) same(r.put(i), 0, "fill");
   same(r.put(8), 1, "FULL");
   assert.throws(() => r.c.drain(), /stop/);
-  same(r.h[HEAD], (seed + 1) | 0, "HEAD");
+  same(r.h[HEAD], step(seed, 1, old), "HEAD");
   same([r.put(9), r.put(10)], [0, 1], "one slot free");
 }
-const PROTO = {
-  wrap(M) {   // 8 pushes over 2^31 from a cached HEAD of 0, then FULL; a cache that is far behind must not read as room
-    const r = protoLane(M, 8), codes = [];
-    r.at(BIG, BIG, 0);
-    for (let i = 0; i < 9; i++) codes.push(r.put(100 + i));
-    same(codes.join(""), "000000001", "codes");
-    same(r.h[HEADC], BIG, "the cached HEAD");
-    Atomics.store(r.h, HEADC, 0);
-    same([r.put(999), r.h[HEADC]], [1, 0], "still full");
-    same([r.p.pending, r.c.pending, r.c.drain()], [8, 8, 8], "pending, pending, drain");
-    same(r.recs, [100, 101, 102, 103, 104, 105, 106, 107], "records");
-    same(r.h[HEAD], (BIG + 8) | 0, "HEAD");
-  },
-  "reload at 0": (M) => afterOneDrain(M, 0),
-  "reload at 2^31 - 4": (M) => afterOneDrain(M, BIG),
-  armed(M) {   // ARMED is read after TAIL is stored: a consumer that arms between the two is woken
-    const { load: al, store: as, notify: an } = Atomics;
-    for (const seed of [0, BIG]) {
-      const ev = [], calls = [], r = protoLane(M, 4);
-      r.at(seed, seed, seed);
-      try {
-        Atomics.notify = (t, i, k) => { calls.push([i, k, t.buffer === r.w.sab]); ev.push("notify"); return 0; };
-        same([r.put(1), calls.length], [0, 0], "never armed");
-        Atomics.load = (t, i) => { if (i === ARMED) ev.push("load"); return al(t, i); };
-        Atomics.store = (t, i, v) => { const x = as(t, i, v); if (i === TAIL) { as(t, ARMED, -1); ev.length = 0; ev.push("store"); } return x; };
-        same(r.put(2), 0, "push");
-        same([calls.length, ev.join()], [1, "store,load,notify"], "notifies");
-        same(calls, [[TAIL, 1, true]], "notify(TAIL, 1) on the lane's SAB");
-      } finally { Atomics.load = al; Atomics.store = as; Atomics.notify = an; }
-    }
-  },
-  "bad HEAD"(M) {
-    for (const head of [5, -1]) {
-      const r = protoLane(M, 4);
-      for (let i = 0; i < 4; i++) r.put(11 + i);
-      const b = r.bytes();
-      Atomics.store(r.h, HEAD, head);
-      same(r.put(99), 4, "HEAD " + head);
-      same([r.bytes() === b, r.h[TAIL], r.h[STATE], r.w.a.__lwMb.producer.size, r.put(98), r.p.pending], [true, 4, 1, 0, 4, null], "retired");
-    }
-  },
-  "bad TAIL"(M) {
-    for (const tail of [2, 100]) {
-      const r = protoLane(M, 4);
-      for (let i = 0; i < 4; i++) r.put(11 + i);
-      r.c.drain(); r.put(15);
-      const b = r.bytes();
-      Atomics.store(r.h, TAIL, tail);
-      same([r.put(99), r.bytes() === b, r.h[TAIL], r.h[STATE]], [4, true, tail, 1], "TAIL " + tail);
-    }
-  },
-  // The consumer releases each slot with Atomics.store(HEAD): a plain write is not ordered after the reads of the record, and no count shows that.
-  // 3 records from HEAD 0, from 2^31 - 4 and from 2^31 - 2 (the last one wraps).
-  "HEAD stores"(M) {
-    const as = Atomics.store;
-    for (const seed of [0, BIG, BIG + 2]) {
-      const r = protoLane(M, 4), heads = [];
-      r.at(seed, seed, seed);
-      for (let i = 1; i <= 3; i++) r.put(i);
-      try {
-        Atomics.store = (t, i, v) => { if (i === HEAD && t.buffer === r.w.sab) heads.push(v); return as(t, i, v); };
-        same(r.c.drain(), 3, "drain from " + seed);
-      } finally { Atomics.store = as; }
-      same(heads, [1, 2, 3].map((k) => (seed + k) | 0), "HEAD stores from " + seed);
-      same([r.h[HEAD], r.recs], [(seed + 3) | 0, [1, 2, 3]], "HEAD and records from " + seed);
-    }
-  },
-  "HEAD loads"(M) {
-    const al = Atomics.load, r = protoLane(M, 4);
-    let n = 0;
+// 8 pushes over the wrap from a cached HEAD far behind, then FULL; a cache that is far behind must not read as room
+function overWrap(M, seed, far, old) {
+  const r = protoLane(M, 8, undefined, old), codes = [];
+  r.at(seed, seed, far);
+  for (let i = 0; i < 9; i++) codes.push(r.put(100 + i));
+  same(codes.join(""), "000000001", "codes");
+  same(r.h[HEADC], seed, "the cached HEAD");
+  Atomics.store(r.h, HEADC, far);
+  same([r.put(999), r.h[HEADC]], [1, far], "still full");
+  same([r.p.pending, r.c.pending, r.c.drain()], [8, 8, 8], "pending, pending, drain");
+  same(r.recs, [100, 101, 102, 103, 104, 105, 106, 107], "records");
+  same(r.h[HEAD], step(seed, 8, old), "HEAD");
+}
+// ARMED is read after TAIL is stored: a consumer that arms between the two is woken
+function armedAt(M, seeds, old) {
+  const { load: al, store: as, notify: an } = Atomics;
+  for (const seed of seeds) {
+    const ev = [], calls = [], r = protoLane(M, 4, undefined, old);
+    r.at(seed, seed, seed);
     try {
-      Atomics.load = (t, i) => { if (i === HEAD && t.buffer === r.w.sab) n++; return al(t, i); };
-      for (let i = 0; i < 4; i++) r.put(i);
-      same(n, 0, "the cache has room");
-      same([r.put(9), n], [1, 1], "reload");
-    } finally { Atomics.load = al; }
-  },
+      Atomics.notify = (t, i, k) => { calls.push([i, k, t.buffer === r.w.sab]); ev.push("notify"); return 0; };
+      same([r.put(1), calls.length], [0, 0], "never armed");
+      Atomics.load = (t, i) => { if (i === ARMED) ev.push("load"); return al(t, i); };
+      Atomics.store = (t, i, v) => { const x = as(t, i, v); if (i === TAIL) { as(t, ARMED, -1); ev.length = 0; ev.push("store"); } return x; };
+      same(r.put(2), 0, "push");
+      same([calls.length, ev.join()], [1, "store,load,notify"], "notifies");
+      same(calls, [[TAIL, 1, true]], "notify(TAIL, 1) on the lane's SAB");
+    } finally { Atomics.load = al; Atomics.store = as; Atomics.notify = an; }
+  }
+}
+// The consumer releases each slot with Atomics.store(HEAD): a plain write is not ordered after the reads of the record, and no count shows that.
+// 3 records from each seed; from 2 before a wrap, HEAD passes it.
+function headStores(M, seeds, old) {
+  const as = Atomics.store;
+  for (const seed of seeds) {
+    const r = protoLane(M, 4, undefined, old), heads = [];
+    r.at(seed, seed, seed);
+    for (let i = 1; i <= 3; i++) r.put(i);
+    try {
+      Atomics.store = (t, i, v) => { if (i === HEAD && t.buffer === r.w.sab) heads.push(v); return as(t, i, v); };
+      same(r.c.drain(), 3, "drain from " + seed);
+    } finally { Atomics.store = as; }
+    same(heads, [1, 2, 3].map((k) => step(seed, k, old)), "HEAD stores from " + seed);
+    same([r.h[HEAD], r.recs], [step(seed, 3, old), [1, 2, 3]], "HEAD and records from " + seed);
+  }
+}
+function badHead(M, old) {
+  for (const head of [5, -1]) {
+    const r = protoLane(M, 4, undefined, old);
+    assert.equal(newRange(r.h), !old, "30-bit positions");
+    for (let i = 0; i < 4; i++) r.put(11 + i);
+    const b = r.bytes();
+    Atomics.store(r.h, HEAD, head);
+    same(r.put(99), 4, "HEAD " + head);
+    same([r.bytes() === b, r.h[TAIL], r.h[STATE], r.w.a.__lwMb.producer.size, r.put(98), r.p.pending], [true, 4, 1, 0, 4, null], "retired");
+  }
+}
+function badTail(M, old) {
+  for (const tail of [2, 100]) {
+    const r = protoLane(M, 4, undefined, old);
+    assert.equal(newRange(r.h), !old, "30-bit positions");
+    for (let i = 0; i < 4; i++) r.put(11 + i);
+    r.c.drain(); r.put(15);
+    const b = r.bytes();
+    Atomics.store(r.h, TAIL, tail);
+    same([r.put(99), r.bytes() === b, r.h[TAIL], r.h[STATE]], [4, true, tail, 1], "TAIL " + tail);
+  }
+}
+function headLoads(M, old) {
+  const al = Atomics.load, r = protoLane(M, 4, undefined, old);
+  assert.equal(newRange(r.h), !old, "30-bit positions");
+  let n = 0;
+  try {
+    Atomics.load = (t, i) => { if (i === HEAD && t.buffer === r.w.sab) n++; return al(t, i); };
+    for (let i = 0; i < 4; i++) r.put(i);
+    same(n, 0, "the cache has room");
+    same([r.put(9), n], [1, 1], "reload");
+  } finally { Atomics.load = al; }
+}
+const PROTO = {
+  wrap: (M) => overWrap(M, BIG, 0, true),
+  "wrap at 2^30": (M) => overWrap(M, BIG30, FAR30, false),
+  "reload at 0": (M) => afterOneDrain(M, 0, false),
+  "reload at 0, 32 bits": (M) => afterOneDrain(M, 0, true),
+  "reload at 2^31 - 4": (M) => afterOneDrain(M, BIG, true),
+  "reload at 2^30 - 4": (M) => afterOneDrain(M, BIG30, false),
+  armed: (M) => armedAt(M, [0, BIG], true),
+  "armed at 2^30 - 4": (M) => armedAt(M, [BIG30], false),
+  "bad HEAD": (M) => badHead(M, true),
+  "bad HEAD, 30 bits": (M) => badHead(M, false),
+  "bad TAIL": (M) => badTail(M, true),
+  "bad TAIL, 30 bits": (M) => badTail(M, false),
+  "HEAD stores": (M) => headStores(M, [0, BIG, BIG + 2], true),
+  "HEAD stores at 2^30": (M) => headStores(M, [BIG30, BIG30 + 2], false),
+  "HEAD loads": (M) => headLoads(M, true),
+  "HEAD loads, 30 bits": (M) => headLoads(M, false),
 };
 // gate -> the first failed check and what it read, for the gates that fail
 function protoFails(M) {
@@ -795,22 +821,29 @@ function protoFails(M) {
   }
   return out;
 }
-test("B5a A8: pushSlab()'s protocol, 8 gates from 0 and 2^31 - 4: cached HEAD, reload, ARMED after TAIL, bad HEAD and TAIL, HEAD stores", T, () => {
+test("B5a A8: pushSlab()'s protocol at both wraps: cached HEAD, reload, ARMED after TAIL, bad HEAD and TAIL, HEAD stores", T, () => {
   for (const g of Object.keys(PROTO)) PROTO[g](NS);
 });
 const protoControl = (name, what, want) => test("B5a A8 control: " + name + " (" + what, T, async () => {
   assert.deepEqual(protoFails(await mutant(name)), want);
 });
 const TAIL2 = "TAIL 2 [0,false,3,0]";
-protoControl("bareEq", "the cache is compared with ===) -> 9 times OK on 8 slots", { wrap: 'codes "000000000"', "bad TAIL": TAIL2 });
-protoControl("signedCache", "a signed compare with the cache) -> a full lane takes a record, TAIL 2 passes", { wrap: "still full [0,0]", "bad TAIL": TAIL2 });
-protoControl("noReload", "HEAD is reloaded from the cache) -> 1, 1 after a drained record, at both seeds", {
-  wrap: 'codes "444444444"', "reload at 0": "one slot free [1,1]", "reload at 2^31 - 4": "one slot free [1,1]",
-  "bad HEAD": "HEAD 5 1", "bad TAIL": TAIL2, "HEAD loads": "reload [1,0]",
+// Past the 30-bit wrap the position is below the cached HEAD: a compare of the signed difference, or with ===, does not reload there.
+protoControl("bareEq", "the cache is compared with ===) -> 9 times OK on 8 slots", {
+  wrap: 'codes "000000000"', "wrap at 2^30": 'codes "000000000"', "reload at 2^30 - 4": "FULL 0", "bad TAIL": TAIL2, "bad TAIL, 30 bits": TAIL2,
 });
-protoControl("armedEarly", "ARMED is read before TAIL is stored) -> 0 notifies", { armed: 'notifies [0,"store"]' });
-protoControl("plainHead", "HEAD is reloaded without Atomics.load) -> 0 atomic loads", { "HEAD loads": "reload [1,0]" });
-protoControl("plainHeadStore", "slabDrain() releases a slot with a plain write) -> no HEAD store seen", { "HEAD stores": "HEAD stores from 0 []" });
+protoControl("signedCache", "a signed compare with the cache) -> a full lane takes a record, TAIL 2 passes", {
+  wrap: "still full [0,0]", "wrap at 2^30": 'codes "000000000"', "reload at 2^30 - 4": "FULL 0", "bad TAIL": TAIL2, "bad TAIL, 30 bits": TAIL2,
+});
+protoControl("noReload", "HEAD is reloaded from the cache) -> 1, 1 after a drained record, at every seed", {
+  wrap: 'codes "444444444"', "wrap at 2^30": 'codes "444444444"',
+  "reload at 0": "one slot free [1,1]", "reload at 0, 32 bits": "one slot free [1,1]", "reload at 2^31 - 4": "one slot free [1,1]", "reload at 2^30 - 4": "one slot free [1,1]",
+  "bad HEAD": "HEAD 5 1", "bad HEAD, 30 bits": "HEAD 5 1", "bad TAIL": TAIL2, "bad TAIL, 30 bits": TAIL2, "HEAD loads": "reload [1,0]", "HEAD loads, 30 bits": "reload [1,0]",
+});
+protoControl("armedEarly", "ARMED is read before TAIL is stored) -> 0 notifies", { armed: 'notifies [0,"store"]', "armed at 2^30 - 4": 'notifies [0,"store"]' });
+protoControl("plainHead", "HEAD is reloaded without Atomics.load) -> 0 atomic loads", { "HEAD loads": "reload [1,0]", "HEAD loads, 30 bits": "reload [1,0]" });
+protoControl("plainHeadStore", "slabDrain() releases a slot with a plain write) -> no HEAD store seen",
+  { "HEAD stores": "HEAD stores from 0 []", "HEAD stores at 2^30": "HEAD stores from 1073741820 []" });
 
 // The limit is on payload and slab together. No SharedArrayBuffer is made: in "transfer" only the number is computed.
 const bytesOf = (M, capacity, words, slotWords, type) => ["producer", "consumer"].map((role) => {
