@@ -5,7 +5,11 @@ All notable changes to `@zakkster/lite-worker` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.7.1] - 2026-12-30
+
+Two fixes in shared mode, one in `frameChannel` and one in `mailbox()`; 1.6.1 and 1.7.0 have both
+faults, and by reading so do older releases (the first since 1.3.0, the second since 1.5.0). The
+API has nothing new and lost nothing.
 
 ### Fixed
 
@@ -31,11 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   producer is made: 4 to 11 ns more per frame for a small `fill`, by engine (most on Node 22).
   With a direct call the fix would have made a `fill` that loops take up to 2.9 times as long in
   V8.
-  Medians of `produce()`, 1.7.0 and now: 29.6 and 34.6 ns for a `fill` of one write, 48.0 and
-  53.3 ns for 64 writes, 1,058 and 1,072 ns for 4,096 (5 rounds, one process each, Apple M4 Pro,
-  Node 26.8.2, 2026-12-28). One write: 25.6 and 31.7 ns in Chromium 151, 6.7 and 12.2 ns in
-  Firefox 153, where a direct call has no such cost for loops (5 rounds, 2026-12-29). All preliminary;
-  reported, not gated.
+  Medians of `produce()`, 1.7.0 and the first text of this fix: 29.6 and 34.6 ns for a `fill` of
+  one write, 48.0 and 53.3 ns for 64 writes, 1,058 and 1,072 ns for 4,096 (5 rounds, one process
+  each, Apple M4 Pro, Node 26.8.2, 2026-12-28). One write: 25.6 and 31.7 ns in Chromium 151, 6.7
+  and 12.2 ns in Firefox 153, where a direct call has no such cost for loops (5 rounds,
+  2026-12-29). The released text, which reads `Reflect.apply` only once, took the same time as
+  that first text on Node and was not timed in browsers. All preliminary; reported, not gated.
 - In shared mode `produce()` with a value that is no function still throws a `TypeError`, with
   another text. Inside a `fill` of the same channel it returns `false`, like every nested call.
 - Making a `frameChannel` producer that can share memory now needs `Reflect`: where a page has
@@ -44,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took 0.99 to 1.02 of the time without it (medians), and one function that calls both `push()`
   and `drain()` was 6 to 10 % slower. Preliminary (Apple M4 Pro, Node 26.8.2, 2026-12-29, a
   shared machine); reported, not gated.
+- `Worker.js` is 229,256 bytes; 227,014 in 1.7.0. Minified and gzipped it is 22.8 KB (22.6),
+  17.3 KB with `defineWorker` alone (17.1) and 11.0 KB with `mailbox` alone (10.9). The text that
+  each worker loads is 109,539 characters for an empty module, not minified (108,320).
 
 ### Documentation
 
@@ -1050,6 +1058,7 @@ Initial release -- the inline worker core.
 - Phosphor oscilloscope demo: off-thread waveform synthesis with double-buffered
   transferable ping-pong and a zero-allocation render loop.
 
+[1.7.1]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.7.1
 [1.7.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.7.0
 [1.6.1]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.6.1
 [1.6.0]: https://github.com/PeshoVurtoleta/lite-worker/releases/tag/v1.6.0

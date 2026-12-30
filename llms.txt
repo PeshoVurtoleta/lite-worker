@@ -35,7 +35,7 @@ There is ONE Worker with TWO transports, discriminated on receipt by a single
 
 ## Core API (main thread)
 
-- `VERSION: string` -- the package version constant (currently `"1.7.0"`), kept in
+- `VERSION: string` -- the package version constant (currently `"1.7.1"`), kept in
   three-place sync with package.json and CHANGELOG.md. Named export from Worker.js.
 - `defineWorker(moduleFn, options?) -> WorkerHandle`
   - `moduleFn(ctx)` is `.toString()`-serialized into a Blob URL. It MUST be
@@ -237,7 +237,8 @@ of queueing, so a slow consumer cannot make memory grow.
   at one end and 1.5.0 or later at the other, a channel whose ends are replaced can stop; beside
   1.6.1 or later a "transfer" consumer of an "auto" or "shared" producer gets no frame while
   produce() returns true, with no error (seen in runs of 1.5.0 and 1.6.1, not pinned by a test;
-  1.7.0 has the frameChannel code of 1.6.1; other pairs not run).
+  1.7.0 has the frameChannel code of 1.6.1, and 1.7.1 changed nothing in it that passes between the two ends; other pairs not run).
+  A mailbox lane with two releases: see mailbox below.
 - Both expose `role`, `kind` ("f32"|"bytes"), `stride`, `capacity`, `byteLength`, `count`.
 - Wire protocol: direction carries meaning (no tag/envelope) -- a raw buffer at the
   consumer is a fresh frame; at the producer it is a recycle. So a frameChannel OWNS
@@ -279,8 +280,8 @@ the producer sends its newest frame again, on the ring).
 - Measured (`npm run gate`; reported, not gated, one unpaired reading per run): shared ran at
   about 1.2-1.7x the ring's throughput in some 40 runs of December 2026 on one Apple M4 Pro,
   0.97-1.70x in 27 more on 2026-12-27 with the machine busy, up to about 2.1x in August (machine- and load-dependent, not a fixed figure). NOTE retention is
-  NOT lower -- the ring's per-hop view header is transient garbage, not retained: the gate reads
-  0.13 B/frame for the ring and 0.65 for shared (1.7.0, 2026-12-27), both far under its 8 B/frame
+  no reason to choose it: neither mode retains anything per frame, and the ring's per-hop view header is transient garbage, not retained. The gate reads
+  0.13 B/frame for the ring and 0.65 for shared (1.7.0, 2026-12-27), 0.13 and 0.07 on 1.7.1 (3 runs, 2026-12-30), all far under its 8 B/frame
   limit (run it alone: on a busy machine it can fail as "inconclusive", or read too much, with nothing retained). The win is throughput + no message traffic, not retained bytes.
 
 ## mailbox (since 1.5.0) -- lossless, bounded records

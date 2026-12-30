@@ -1,9 +1,10 @@
 # lite-worker roadmap
 
-Baseline: 1.7.0 (tag `v1.7.0`, `Worker.js` sha256 `10a202f5`) is the last release:
-`mpmc()`, M5 of track M (CHANGELOG [1.7.0]). Before it: 1.6.1 (`7adb4fa`, `Worker.js`
-sha256 `94848612`), the fixes of wave 9; 1.6.0 (`62b3b73`, `ff9a4777`), those of wave 8 and of
-its prerelease audit; 1.5.0 (`ab1e9ca`, `9ee37b9a`), the SPSC mailbox of track M.
+Baseline: 1.7.1 (tag `v1.7.1`, `Worker.js` sha256 `a639037b`) is the last release: the
+two fixes of wave 11 (CHANGELOG [1.7.1]). Before it: 1.7.0 (`90711c3`, `10a202f5`),
+`mpmc()`, M5 of track M; 1.6.1 (`7adb4fa`, `94848612`), the fixes of wave 9; 1.6.0
+(`62b3b73`, `ff9a4777`), those of wave 8 and of its prerelease audit; 1.5.0 (`ab1e9ca`,
+`9ee37b9a`), the SPSC mailbox of track M.
 
 Positioning: one persistent off-thread loop with a clean main thread
 (`defineWorker`, RPC `call` / `post` / `on`, `frameChannel`, `adoptCanvas`).
@@ -171,11 +172,12 @@ From `RESEARCH.md` section 3:
 
 DETERMINISTIC tier, gated on every run by three separate scripts: `npm test`
 (`test/Worker.test.js`, `test/parity.test.js`, `test/mailbox.test.js`,
-`test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/handlers.test.js`,
+`test/mailbox-slab.test.js`, `test/mailbox-slab-copy.test.js`, `test/mailbox-wrap.test.js`,
+`test/handlers.test.js`,
 `test/boundary.test.js`, `test/readme.test.js`, `test/frame-switch.test.js`, `test/mpmc.test.js`,
 `test/mpmc-worker.test.js`, `test/mpmc-recovery.test.js`, `test/mpmc-fallback.test.js`,
-`test/mpmc-fallback-mutants.test.js`, `test/mpmc-edges.test.js`, `test/mpmc-wake.test.js`; 1,992
-tests in the gate log of 2026-12-27 at 5c78904),
+`test/mpmc-fallback-mutants.test.js`, `test/mpmc-edges.test.js`, `test/mpmc-wake.test.js`; 2,061
+tests in the gate log of 2026-12-30 at 1a50724),
 `npm run torture` (`node --expose-gc test/torture.mjs`, 31 tiers) and `npm run import-audit`
 (its bullet is below); the last two are not part of `npm test`. Full list of the mailbox gates in decisions/0002
 M-12; design in decisions/0003:
@@ -264,8 +266,8 @@ in a later minor.
    and the docs written, 2026-12-26. Audited 2026-12-26; its engine
    finding is fixed in 5c78904 (LEDGER B49).)
 7. After M5, an engine unit of its own: `mailbox()` positions wrap at 2^30 (LEDGER F39).
-   (Done 2026-12-29, not released yet: LEDGER B51.)
-   Beside it a small one, done 2026-12-28 and not released yet: `produce()` inside a `fill()` of
+   (Done 2026-12-29, released in 1.7.1: LEDGER B51.)
+   Beside it a small one, done 2026-12-28 and released in 1.7.1: `produce()` inside a `fill()` of
    its own `frameChannel` returns `false` in shared mode (LEDGER B50, was F42).
 
 ## Doc errata found during the research
