@@ -269,6 +269,8 @@ in a later minor.
    (Done 2026-12-29, released in 1.7.1: LEDGER B51.)
    Beside it a small one, done 2026-12-28 and released in 1.7.1: `produce()` inside a `fill()` of
    its own `frameChannel` returns `false` in shared mode (LEDGER B50, was F42).
+8. Open idea, not planned: workers from a file, beside `defineWorker(fn)`, whose text is serialized.
+   Asked by lite-worker-pool's data jobs; ruled 2026-12-29 (Q-DJ-3), "Note in roadmap (Recommended)".
 
 ## Doc errata found during the research
 
