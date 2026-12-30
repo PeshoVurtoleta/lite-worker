@@ -372,7 +372,7 @@ onRecord(view, offset, length, meta, metaOffset) {
 }
 ```
 
-Offsets and lengths are in elements of the lane's type. Each record owns one slot of `slotWords`, so there are always as many slots as records. On a lane with `words: 0` leave the last two `pushSlab()` arguments out.
+Offsets and lengths are in elements of the lane's type. Each record owns one slot of `slotWords`, so there are always as many slots as records. On a lane with `words: 0` leave the last two `pushSlab()` arguments out. `subarray()` makes a short-lived view for each record; a plain loop makes no garbage once V8 has optimized it. Time per record with `set()` against the loop: 4 elements under `watch()` 2.8 times as long; 64 elements 0.63 to 0.64 in a loop on `drain()`, but 1.15 to 1.47 under `watch()` or with 64 records per `drain()`; 256 elements 0.41 to 1.01 (medians, two runs, `i32`, Apple M4 Pro, Node 26.8.2, 2026-12-30, a shared machine).
 
 ### When one end goes away
 
