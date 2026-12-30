@@ -213,4 +213,4 @@ own reports are not published here. What this article uses from them, in our wor
 | A150 | 6 | Firefox, round 3, b-ref, at once: 49973514 records delivered, longest frame 146.9 ms | `probes/browser-wake/wake3d-firefox.txt:17` | prototypes, one session | REPORTED, PRELIMINARY |
 | A151 | 6 | Firefox, round 3, c, a task of its own: 31543673 records delivered, longest frame 66.6 ms | `probes/browser-wake/wake3d-firefox.txt:18` | prototypes, one session | REPORTED, PRELIMINARY |
 | A152 | 10 | no sabcom write timed out in the speed tests: 0 invalid runs (one of nine such logs) | `bench-logs/out/s1-node-1.txt:25` | bench 6e2f80b2 | REPORTED |
-| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2516` | prototype, the same at 9ce3052 | REPORTED |
+| A153 | 3 | a consumer that ends can lose one full lane on each path, 2 x CAP in all: 8 records with CAP 4 | `../../LEDGER.md:2524` | prototype, the same at 9ce3052 | REPORTED |

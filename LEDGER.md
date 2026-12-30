@@ -69,7 +69,7 @@ The 2026-12-27 updates of C3, C32, D2 and D42 come from wave 10 lane Z10 (the pr
 B50 and the closing of F42 come from wave 11 lane F42 (2026-12-28); the paths in B50 without a folder are under `.handoff/lanes-w11/F42/`.
 B51, the closing of F39 and E32 come from wave 11 lanes F39 (2026-12-29) and F42 (E32, its qa runs); the paths in B51 without a folder are under `.handoff/lanes-w11/F39/`.
 The 2026-12-30 updates of B50 and B51 come from the audit of 1.7.1 and wave 11 lane FA; their paths are given in full.
-The 2026-12-30 updates of C32 and D42 come from wave 11 lane Z11 (the preparation of 1.7.1).
+C50 and the 2026-12-30 updates of C32 and D42 come from wave 11 lane Z11 (the preparation of 1.7.1).
 The B7 read-budget paragraph, C26 to C28, D37, D38 and the 2026-12-20 line of D11 come from wave 8 lane G's 5f9cd95 (tooling, no Worker.js); folded in by lane Z.
 
 Sources: `git log`; `decisions/0001..0003`; `CHANGELOG.md`; `RESEARCH.md`; `ROADMAP.md`;
@@ -1831,6 +1831,14 @@ Only LitePick live's browser smoke failed, as it should. Browser rows written fo
 **Evidence.** 2026-12-26, wave 10 lane DQ2. Review round 1: an engine that raised one unhandled rejection at each turn stayed green (`.handoff/m5/U8/review-b/mutants.md`, S11). The repair had one "looked at" flag for both lists, so a look at one hid the other; round 2 found that. Closed in 07320cb.
 **Verdict.** The rig fails a row at its end for every error that the row did not read, counted per list. Errors in the clean-up after that check are still not seen. Law 4.
 **Source.** `.handoff/m5/U8/NEXT-DQ.md`; `test/mpmc-edges.test.js`.
+**Reopen only if:** (a rule, nothing to reopen).
+
+### C50. Handlers for stray errors that also took the failure of the file to load
+
+**Trap.** test/mailbox-wrap.test.js set its `unhandledRejection` and `uncaughtException` handlers at the top, before it imported the engine. With an engine that throws on import the import failed, the handlers took the error, and node:test reported the file as passed: rc 0, "1 test", and none of its 46 tests had run.
+**Evidence.** 2026-12-30, qa of wave 11 lane Z11, on a copy. Then three texts of the file on Node 22.23.4, 24.22.1 and 26.8.2, one run each, the same on all three (`.handoff/lanes-w11/Z11/t1/p1/table.txt`). With an engine that does not parse, throws, or has no makeMailbox: the old text rc 0, the new one rc 1. Handlers moved only to just after the imports still gave rc 0 when a later line of the file threw before the first test. In the last place, before the last test, that is red too, and a stray rejection, exception and timer error in the first test are still found.
+**Verdict.** Set such handlers after the last line that can throw while the file loads. Nothing then passes unseen if the file awaits nothing after its imports: an error that Node reports during them ends the file, red (`.handoff/lanes-w11/Z11/t1/review/r2/table.txt`, imp-micro and slow-*). A pass count is read together with the number of tests. Laws 4 and 5; see C49, and C32 for the same fault in a consumer's suite.
+**Source.** `.handoff/lanes-w11/Z11/t1/probe.sh`; `test/mailbox-wrap.test.js`.
 **Reopen only if:** (a rule, nothing to reopen).
 
 ---

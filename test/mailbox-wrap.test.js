@@ -24,11 +24,6 @@ const LAYOUT = { fixed: { capacity: CAP, words: WORDS }, slab: { capacity: CAP, 
 const KINDS = ["fixed", "slab"], DRIVES = ["step", "burst", "watch"];
 const SAB = "lw:mb:sab", ACK = "lw:mb:ack", HELLO = "lw:mb:hello", REC = "lw:mb:rec";
 
-// An error that no cell asked for: the last test of this file fails on it, whichever test ran by then.
-const strays = [];
-process.on("unhandledRejection", (e) => strays.push("rejection: " + (e && e.message)));
-process.on("uncaughtException", (e) => strays.push("exception: " + (e && e.message)));
-
 // ---- the builds ----
 const TEXT = readFileSync(new URL("../Worker.js", import.meta.url), "utf8");
 const FROZEN = readFileSync(new URL("./torture/frozen/mailbox-1.7.0.txt", import.meta.url), "utf8");
@@ -735,6 +730,12 @@ for (const [name, splices, red, green] of MUTANTS) test("mutant: " + name, T, as
   assert.deepEqual(await verdicts(ids, M), clean(ids));
 });
 
+// An error that no cell asked for: the last test fails on it if it came by then. The handlers stand down here because they also take
+// an error of this file's own loading, and node:test then reports the file as passed with no test run. Nothing passes unseen by that:
+// after its imports the file awaits nothing, and an error that Node reports during them ends the file, red.
+const strays = [];
+process.on("unhandledRejection", (e) => strays.push("rejection: " + (e && e.message)));
+process.on("uncaughtException", (e) => strays.push("exception: " + (e && e.message)));
 test("no error that nobody asked for", T, async () => {
   for (let i = 0; i < 10; i++) await turn();
   assert.deepEqual(strays, []);
