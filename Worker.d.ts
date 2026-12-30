@@ -367,8 +367,11 @@ export interface ProducerFrameChannel extends FrameChannelBase {
    * `post` / `on` cannot do that.
    * In shared mode the writer always has a slot, so it returns `true` and an unread frame is
    * simply superseded in place. Either way nothing queues. In shared mode it returns `false`
-   * only after dispose(), with `mode: "shared"` once a `mode: "transfer"` consumer has refused the
-   * memory, until some consumer has taken it, or inside a `fill` of the same channel.
+   * after dispose(), with `mode: "shared"` once a `mode: "transfer"` consumer has refused the
+   * memory, until some consumer has taken it, or inside a `fill` of the same channel. With
+   * `mode: "auto"` it also does so when the ring's buffers could not be allocated for a
+   * `mode: "transfer"` consumer and no consumer has taken the memory; the next consumer that is
+   * built makes it try again.
    *
    * In shared mode a `produce()` of the same channel inside `fill`, directly or through a
    * callback, returns `false`: its `fill` is not called, and the outer frame is published

@@ -9,9 +9,9 @@
     "makeFrameChannel": {
       "start": "function makeFrameChannel(",
       "end": "\n}\n",
-      "note": "Not the text of 1.6.1: cut again after 1.7.0, with the change of produce() for F42.",
-      "bytes": 22602,
-      "sha256": "e21b90735ea350065fbf42652041462837b907c85a7d6ff32acff8ef9ed02fc3"
+      "note": "Not the text of 1.6.1: cut again after 1.7.0, with the change of produce() for F42, and on 2026-12-30, with Reflect.apply read once and the view stored inside the try (LEDGER B50).",
+      "bytes": 22615,
+      "sha256": "7ed49232daa8a3e17ade4c10f9d98b33419132d260308b12c58661e68b083bc2"
     },
     "makeCanvasControl": {
       "start": "function makeCanvasControl(",

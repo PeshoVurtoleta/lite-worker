@@ -379,6 +379,7 @@ for (const kind of KINDS) for (const [when, inside] of [["before a drain", false
 //   "view 1", "view 2"  its payload view, or its slab view, cannot be made: mailbox() throws and nothing was attached
 //   "unsent"            its thread dies after it has attached and before its ack goes out
 //   "late"              the same, with its ack still on the way: the producer handles it after the hello of the second consumer
+//   "handled"           its thread dies after the producer has handled its ack, with a second copy of the offer still on the way
 // Returns the producer and the second consumer, as lane() does.
 async function twice(P, first, second, kind, how) {
   const a = end(), b1 = end(), b2 = end(), log = newLog(kind), lost = newLog(kind);
@@ -402,10 +403,17 @@ async function twice(P, first, second, kind, how) {
     assert.ok(ack !== null && ack.attached === true, "setup: the first consumer has attached");
   }
   assert.equal(p.attached, false, "setup: the producer has no answer yet");
+  let offer = null;
+  if (how === "handled") {
+    a.tap = (t, d) => { if (t !== SAB) return true; offer = d; return false; };
+    a.emit(HELLO, { id: 0 });
+    a.tap = null;
+    a.emit(ACK, ack);
+    assert.ok(offer !== null && p.attached, "setup: the offer went out twice, the producer has its answer");
+  }
   a.to = null;
   await turn();               // a consumer that failed says so a microtask later
   a.to = b2;
-  let offer = null;
   if (how === "late") a.tap = (t, d) => { if (t !== SAB) return true; offer = d; return false; };
   const c = consumer(second, b2, log, "manual");
   if (how === "late") {
@@ -414,6 +422,7 @@ async function twice(P, first, second, kind, how) {
     a.emit(ACK, ack);
     b2.emit(SAB, offer);
   }
+  if (how === "handled") b2.emit(SAB, offer);
   assert.ok(p.attached && c.attached, "setup: the second consumer is attached");
   return { p, c, h: hdr(a.sab), log };
 }
@@ -590,16 +599,15 @@ test("limit: HEADC -1 on a full ring just after the wrap shows room", T, () => {
   }
 });
 
-// The thread of a consumer that attached dies before the producer has handled its ack, and a consumer of another release attaches to the
-// same SAB. The two ends then wrap at different places, and nothing in the lane can tell before TAIL gets there. Accepted (decisions/0002):
+// The thread of a consumer that attached dies, and a consumer of another release attaches to the same SAB. The two ends then wrap at different places, and nothing in the lane can tell before TAIL gets there. Accepted (decisions/0002):
 // the lane ends loudly, at most CAP accepted records are not delivered.
 test("limit: a second consumer of another release on one SAB: the lane ends at 2^30, up to CAP accepted records are lost", T, async () => {
-  for (const kind of KINDS) for (const [how, first, second] of [["unsent", NEW, OLD], ["late", NEW, OLD], ["late", OLD, NEW]]) {
+  for (const kind of KINDS) for (const [how, first, second] of [["unsent", NEW, OLD], ["late", NEW, OLD], ["late", OLD, NEW], ["handled", NEW, OLD], ["handled", OLD, NEW]]) {
     const r = await twice(NEW, first, second, kind, how);
     assert.deepEqual(split(r, P30 - 200, N, 11), { verdict: "", accepted: 209, delivered: 198 }, `${kind} ${how} ${first === OLD ? "old" : "new"} first`);
   }
   // With both consumers of one release nothing is lost.
-  for (const kind of KINDS) for (const how of ["unsent", "late"]) for (const [M, word71] of [[NEW, 3], [OLD, 0]]) {
+  for (const kind of KINDS) for (const how of ["unsent", "late", "handled"]) for (const [M, word71] of [[NEW, 3], [OLD, 0]]) {
     assert.equal((await drive(await twice(M, M, M, kind, how), "burst", P30 - 200, word71)).verdict, "", `${kind} ${how} word 71 = ${word71}`);
   }
 });

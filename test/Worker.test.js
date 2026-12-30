@@ -5224,7 +5224,7 @@ test("F42-1. shared fill(): a nested produce() at the start, half way or after t
     const inner = [], between = [];
     const outer = p.produce((s) => {
       for (let i = 0; i <= F42N; i++) {
-        if (i === at) { f42nest(p, inner); between.push(f42look(c)); }
+        if (i === at) { f42nest(p, inner); assert.equal(p.produce(1), false, tag + ": a nested value that is no function"); between.push(f42look(c)); }
         if (i < F42N) s[i] = 2;
       }
     });
@@ -5621,6 +5621,53 @@ test("F42-9. a reader on a real thread, 4,096 values: the outer fill() writes ha
 });
 
 // How fill() is called: through one argument list made at construction.
+// Reflect.apply is read once, when the producer is made: what is done to it later does not reach the channel.
+test("F42-11. Reflect deleted, or Reflect.apply replaced by a stub or by a wrapper that empties or freezes the list, after the producer was made: each produce() is true, its fill gets (view, buffer), the frame is whole, no wrapper is called (guard)", { skip: !SAB_OK }, () => {
+  const R = globalThis.Reflect, real = R.apply;
+  let cells = 0;
+  const swap = (f) => () => { R.apply = f; };
+  const ours = (a) => Array.isArray(a) && a[1] instanceof SharedArrayBuffer;
+  let hits = 0;
+  const ROWS = {
+    "deleted": () => { delete globalThis.Reflect; },
+    "a stub": swap(() => { hits++; }),
+    "empties": swap((f, t, a) => { const r = real(f, t, a); if (ours(a)) { hits++; a.length = 0; } return r; }),
+    "freezes": swap((f, t, a) => { if (ours(a)) { hits++; Object.freeze(a); } return real(f, t, a); }),
+  };
+  for (const [name, set] of Object.entries(ROWS)) {
+    const { p, c } = f42pair(2), seen = [], out = [];
+    hits = 0;
+    try {
+      set();
+      for (let i = 2; i <= 4; i++) {
+        try { out.push(p.produce(function (v, b) { seen.push(arguments.length, b === v.buffer); v.fill(i); })); } catch (e) { out.push(String(e)); }
+      }
+    } finally { globalThis.Reflect = R; R.apply = real; }
+    assert.deepEqual(out, [true, true, true], name + ": produce()");
+    assert.deepEqual(seen, [2, true, 2, true, 2, true], name + ": what fill got");
+    assert.equal(hits, 0, name + ": the replacement was called");
+    assert.deepEqual(f42look(c), [4, 4, 4], name + ": the reader");
+    p.dispose(); c.dispose(); cells++;
+  }
+  assert.equal(cells, 4);
+});
+test("F42-12. a Reflect.apply that was wrapped before the producer was made and freezes the list: every later produce() throws a TypeError, none returns false without an error, and the reader keeps the last whole frame; with no Reflect when it is made, the constructor throws and leaves nothing behind", { skip: !SAB_OK }, () => {
+  const real = Reflect.apply;
+  Reflect.apply = (f, t, a) => { if (Array.isArray(a) && a[1] instanceof SharedArrayBuffer) Object.freeze(a); return real(f, t, a); };
+  let x;
+  try { x = f42pair(2); } finally { Reflect.apply = real; }        // frame 1 has gone through the wrapper
+  for (let i = 0; i < 3; i++) assert.throws(() => f42put(x.p, 2), TypeError, "call " + i);
+  assert.deepEqual(f42look(x.c), [1, 1, 1], "the reader");
+  assert.equal(x.p.published, 1, "published");
+  x.p.dispose(); x.c.dispose();
+  // Read when the producer is made, not at its first frame: with no Reflect then, the constructor throws and leaves nothing behind.
+  const R = globalThis.Reflect, left = [], t = { send() {}, onRaw: () => () => {}, post() { left.push("post"); }, on() { left.push("on"); return () => {}; } };
+  let err = null;
+  delete globalThis.Reflect;
+  try { frameChannel(t, F42L, u2o("producer", "auto", 2)); } catch (e) { err = e; } finally { globalThis.Reflect = R; }
+  assert.ok(err instanceof ReferenceError, "no Reflect: the constructor throws a ReferenceError");
+  assert.deepEqual(left, [], "no Reflect: no listener and no message is left");
+});
 test("F42-10. a shared fill() gets (view, the SharedArrayBuffer) and `this` undefined in every slot; after a fill that is no function (TypeError) or that returns a promise the next produce() is true and whole (guard)", { skip: !SAB_OK }, () => {
   let cells = 0;
   for (const count of [2, 3, 4]) {

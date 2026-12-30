@@ -138,8 +138,11 @@ of queueing, so a slow consumer cannot make memory grow.
   consumer, read `mode` after the first frame.
 - Producer: `produce(fill) -> boolean` (fill(view, buffer); in transfer mode returns
   false when the pool is momentarily empty = frame dropped, sim just advances; in
-  shared mode the writer always has a slot so it returns true (false only after
-  dispose(), from a mode "shared" producer that was refused, or inside a fill of the same
+  shared mode the writer always has a slot so it returns true (false after
+  dispose(); while no consumer has taken the memory, from a mode "shared" producer that a
+  mode "transfer" consumer has refused and from a mode "auto" one that could not allocate
+  the ring's buffers for such a consumer (the next consumer that is built makes the "auto"
+  one try again); or inside a fill of the same
   channel, directly or through a callback: that inner fill is not called and the outer frame
   is published whole) and an unread frame is superseded in place. Up to 1.7.0 a nested
   produce() in shared mode let a consumer read a mix of two frames, and `torn` did not count
@@ -370,10 +373,10 @@ plane only (reserved `lw:mb:*`), frameChannel owns the raw one.
   (positions wrap at 2^30). Up to 1.7.0, and with one such end, short-lived garbage there; a
   new producer starts from 0 again (seen in the V8 shell and in Chromium 151; Node could never
   show it). The change of release loses no record, with one exception: a consumer's thread
-  dies after it attached and before the producer has handled its answer, and then a
-  consumer of another release attaches to the same producer (needs a transport of your own
-  that outlives the consumer). That lane ends at 2^30 records (push() returns RETIRED) and up
-  to `capacity` accepted records are not delivered. On the fallback each push is one typed
+  dies after it attached, and then a consumer of another release attaches to the same
+  producer (needs a transport of your own that outlives the consumer). That lane can end
+  at 2^30 records (push() returns RETIRED), with up
+  to `capacity` accepted records not delivered. On the fallback each push is one typed
   array and one message. watch() allocates per wait (a waitAsync result and its promise); on the fallback it
   sends about one ack message per record. For the least garbage call drain() from your loop.
   A consumer that can use shared memory allocates 384 bytes when it is built; if it cannot,

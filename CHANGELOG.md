@@ -19,23 +19,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `drain()` left short-lived garbage where a small integer has 31 bits, as in Chromium. With
   both ends newer than 1.7.0 the positions now wrap at 2^30 and there is none. With one end up
   to 1.7.0 the lane runs as before. That mix loses no record, except when a consumer's
-  thread dies after it attached and before the producer has handled its answer, and a consumer
-  of another release then attaches to the same producer: that lane ends at 2^30 records
-  (`push()` returns `RETIRED`) and up to `capacity` accepted records are not delivered. It
+  thread dies after it attached, and a consumer of another release then attaches to the same
+  producer: that lane can end at 2^30 records
+  (`push()` returns `RETIRED`), with up to `capacity` accepted records not delivered. It
   needs a transport of your own that outlives the consumer. Seen in the V8 shell and in
   Chromium 151; Node could never show it (LEDGER B51, was F39).
 
 ### Changed
 
-- `frameChannel` in shared mode calls `fill` through `Reflect.apply`: 4 to 11 ns more per
-  frame for a small `fill`, by engine (most on Node 22). With a direct call the fix would have
-  made a `fill` that loops take up to 2.9 times as long in V8.
+- `frameChannel` in shared mode calls `fill` through `Reflect.apply`, read once when the
+  producer is made: 4 to 11 ns more per frame for a small `fill`, by engine (most on Node 22).
+  With a direct call the fix would have made a `fill` that loops take up to 2.9 times as long in
+  V8.
   Medians of `produce()`, 1.7.0 and now: 29.6 and 34.6 ns for a `fill` of one write, 48.0 and
   53.3 ns for 64 writes, 1,058 and 1,072 ns for 4,096 (5 rounds, one process each, Apple M4 Pro,
   Node 26.8.2, 2026-12-28). One write: 25.6 and 31.7 ns in Chromium 151, 6.7 and 12.2 ns in
   Firefox 153, where a direct call has no such cost for loops (5 rounds, 2026-12-29). All preliminary;
   reported, not gated.
-- In shared mode `produce()` with a value that is no function still throws a `TypeError`, with another text.
+- In shared mode `produce()` with a value that is no function still throws a `TypeError`, with
+  another text. Inside a `fill` of the same channel it returns `false`, like every nested call.
+- Making a `frameChannel` producer that can share memory now needs `Reflect`: where a page has
+  deleted it, the constructor throws a `ReferenceError`. 1.7.0 did not use it.
 - The wrap of `mailbox()` positions at 2^30 costs some speed: two threads on a fixed `i32` lane
   took 0.99 to 1.02 of the time without it (medians), and one function that calls both `push()`
   and `drain()` was 6 to 10 % slower. Preliminary (Apple M4 Pro, Node 26.8.2, 2026-12-29, a
@@ -49,16 +53,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README, llms.txt and the typings say that a worker killed in the middle of a `frameChannel`
   publish can leave `readInto()` returning `false` until a new producer is attached. It was so in
   1.7.0 too (LEDGER E32).
+- README, llms.txt and the typings name one more case in which `produce()` returns `false` in
+  shared mode: an `"auto"` producer that could not allocate the ring's buffers for a
+  `mode: "transfer"` consumer. It was so in 1.7.0 too.
 
 ### Tests
 
 - 49 new tests of the positions of a `mailbox()` lane around 2^30, 46 of them in
   `test/mailbox-wrap.test.js`. Among them are lanes with the `mailbox()` text of 1.7.0 (the same
-  as that of 1.6.1) at one end.
+  as that of 1.6.1) at one end. One holds the exception named under Fixed, in its four orders.
 - `npm run browser` counts the garbage collections of a lane that passes 2^30 records, in
   Chromium.
-- 18 new tests of a `produce()` inside `fill()`, one of them with a reader on a real thread; nine
-  are red on 1.7.0, the others hold what must not change. Torture tier T7 has one more control.
+- 20 new tests of a `produce()` inside `fill()` and of how `fill` is called, one of them with a
+  reader on a real thread; ten are red on 1.7.0, the others hold what must not change. Torture
+  tier T7 has one more control.
 
 ## [1.7.0] - 2026-12-28
 

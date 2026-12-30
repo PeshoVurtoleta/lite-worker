@@ -295,7 +295,7 @@ function makeFrameChannel(transport, layout, options) {
       attachShared(new SharedArrayBuffer(HDR_BYTES + count * byteLength), count);
       var meta = { sab: sab, stride: stride, capacity: capacity, kind: kind, count: count, byteLength: byteLength };
       // own: the memory while it is ours. hdr: null while produce() may not publish there.
-      var own = hdr, ring = null, sent = 0, filling = false, args = [null, sab];
+      var own = hdr, ring = null, sent = 0, filling = false, args = [null, sab], call = Reflect.apply;
 
       // Out here: a closure inside produce() would allocate on every call.
       var back = function () {
@@ -362,9 +362,9 @@ function makeFrameChannel(transport, layout, options) {
           if (filling) return false;
           if (hdr === null && !back()) return onRing(fill);
           var w = (Atomics.load(hdr, PUB) + 1) % count, v = slots[w];
-          filling = true; args[0] = v;
+          filling = true;
           // Not fill(v, sab): V8 would inline it into the try block, where its loops run slower.
-          try { Reflect.apply(fill, undefined, args); } finally { filling = false; }
+          try { args[0] = v; call(fill, undefined, args); } finally { filling = false; }
           if (hdr === null && !back()) return onRing(copy(v));
           Atomics.add(hdr, SEQ, 1);      // -> odd: publish in progress
           Atomics.store(hdr, PUB, w);
@@ -728,8 +728,8 @@ function makeFrameChannel(transport, layout, options) {
 // TAIL store: the consumer reads it in serve(), the producer in attach(), once
 // per SAB. Corrupt by then, it can split the two: drain() fails closed when
 // TAIL passes 2^30 - 1, and at most CAP accepted records are not delivered. So
-// can a consumer whose thread dies before the producer has handled its ack,
-// when one of another release attaches after it.
+// can a consumer whose thread dies, when one of another release attaches to the
+// same SAB after it.
 // They are compared by difference, never with <. Empty is TAIL === HEAD. The
 // distance is (TAIL - HEAD) & pmask, or-ed with the bits of either word that no
 // position has (& ~pmask): with a word out of range it is never in [0, CAP].

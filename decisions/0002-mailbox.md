@@ -129,14 +129,18 @@ names that package as the home of a SAB SPSC ring).
   by -2^31): an end up to 1.7.0 does not know this word. It is settled once
   per SAB, before the first TAIL store.)
   (2026-12-29, Q-F39-1, a limit, ruled "Accept, document it (Recommended)":
-  the thread of a consumer that attached dies before the producer has handled
-  its ack, and a consumer of another release then attaches to the same SAB.
-  Three orders: the ack never sent; the ack overtaken by the next consumer's
-  hello, new release then old; the same, old then new. The two ends then wrap
-  at different places. The lane ends loudly at 2^30 (STATE 1, bye, `push`
+  the thread of a consumer that attached dies, and a consumer of another
+  release then attaches to the same SAB. Four orders: the ack never sent; the
+  ack overtaken by the next consumer's hello, new release then old; the same,
+  old then new; the ack handled, with a repeated offer still on its way, new
+  then old or old then new. The two ends then
+  wrap at different places. The lane ends loudly at 2^30 (STATE 1, bye, `push`
   returns RETIRED) and at most CAP accepted records are not delivered. It
-  needs a transport of the user's own that outlives the consumer. A corrupt
-  word 71 can split the two ends in the same way.)
+  needs a transport of the user's own that outlives the consumer. The question
+  of that ruling said "before the producer has handled its ack", which leaves
+  the fourth order out; the audit of 1.7.1 found it. Asked 2026-12-30: "Does
+  ruling Q-F39-1 stand with the wider wording?" Ruled 2026-12-30: "Yes". A
+  corrupt word 71 can split the two ends in the same way.)
 - **Slab lane (B5a, 2026-12-15).** `layout.slotWords` makes a slab lane. W (word 67) is the caller's
   `words` + 1: the last element of a ring record is the payload length in elements. SLOTS (word 69) is
   CAP and SLOT_BYTES (word 70) is exactly slotWords x element size, not rounded, so two ends with
